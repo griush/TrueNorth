@@ -24,6 +24,11 @@ ECCENTRICITY_2 :: FLATTENING * (2 - FLATTENING) // squared
 // move around the Sun, and have to turn a bit further to face it again.
 ROTATION_SPEED :: 7.292115e-5
 
+// Mass of the Earth times the gravitational constant, in m³/s². Satellites tell us this product far more
+// precisely than either of the two.
+MASS_G :: 3.986004418e14
+J2     :: 1.08262982e-3 // how much its flattening changes the pull
+
 // "Geodetic" coordinates, those on maps.
 Location :: struct {
 	latitude:  f64, // positive is north
@@ -100,18 +105,25 @@ orientation :: proc(axes: Axes) -> quaternion256 {
 }
 
 /*
-What a scale measures, in m/s². The Earth's rotation pushes outwards, most at the equator, and that is
-included here: 9.780 at the equator, and 9.832 at the poles. (Somigliana's formula)
+What a scale measures, in m/s²: 9.780 at the equator, and 9.832 at the poles. It's two things together.
+
+The Earth pulls, weaker with the square of the distance to its center. It also pulls a bit extra towards the
+equator, where there is more of it (J2), which slowly turns the orbits of satellites.
+
+And as our axes turn, everything seems to be pushed away from the z axis, stronger further out: the centrifugal
+force. At 35,786 km above the equator the two are equal, and a satellite hangs still in the sky.
 */
 gravity :: proc(position: [3]f64) -> [3]f64 {
-	l := location(position)
-	s := math.sin(l.latitude)
-	surface := 9.7803253359 * (1 + 0.00193185265241 * s * s) / math.sqrt(1 - ECCENTRICITY_2 * s * s)
+	distance := linalg.length(position)
+	up       := position / distance // away from the center, which is not exactly what `axes` calls up
 
-	// Weaker with height, with the square of the distance to the center.
-	from_center := linalg.length(position)
-	ratio := (from_center - l.height) / from_center
-	return -axes(position).up * surface * ratio * ratio
+	flattening := 1.5 * J2 * (EQUATOR_RADIUS / distance) * (EQUATOR_RADIUS / distance)
+	pull := up * (1 + flattening * (1 - 5 * up.z * up.z))
+	pull.z += 2 * flattening * up.z
+	pull *= -MASS_G / (distance * distance)
+
+	centrifugal := [3]f64{position.x, position.y, 0} * ROTATION_SPEED * ROTATION_SPEED
+	return pull + centrifugal
 }
 
 // Our axes turn with the Earth, so something moving in a straight line through space seems to curve.

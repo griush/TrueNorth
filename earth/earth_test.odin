@@ -52,7 +52,7 @@ axes_point_the_right_way :: proc(t: ^testing.T) {
 @(test)
 gravity_matches_measurements :: proc(t: ^testing.T) {
 	near(t, linalg.length(gravity(position({0, 0, 0}))), 9.7803, 0.0001, "gravity at the equator")
-	near(t, linalg.length(gravity(position({math.PI / 2, 0, 0}))), 9.8322, 0.0001, "gravity at the pole")
+	near(t, linalg.length(gravity(position({math.PI / 2, 0, 0}))), 9.8322, 0.00015, "gravity at the pole") // we leave out terms smaller than J2
 	near(t, linalg.length(gravity(position(location_degrees(45, 0, 10_000)))), 9.7755, 0.001, "gravity at 45 degrees and 10 km")
 }
 
@@ -60,4 +60,50 @@ gravity_matches_measurements :: proc(t: ^testing.T) {
 coriolis_turns_right_in_the_north :: proc(t: ^testing.T) {
 	a := axes(position(location_degrees(45, 0, 0)))
 	testing.expect(t, linalg.dot(coriolis(a.north * 100), a.east) > 0, "moving north, it should pull east")
+}
+
+// Something at rest must not slide away over the sea.
+@(test)
+gravity_points_down_at_sea_level :: proc(t: ^testing.T) {
+	for lat := -90.0; lat <= 90; lat += 7.5 {
+		p := position(location_degrees(lat, 30, 0))
+		down := -linalg.normalize(gravity(p))
+		near(t, linalg.distance(down, axes(p).up), 0, 1e-5, "difference between up and against gravity")
+	}
+}
+
+// Falls for some time, and returns the lowest and highest distance to the center of the Earth.
+@(private="file")
+fall :: proc(p, v: ^[3]f64, seconds: int) -> (low, high: f64) {
+	low = math.inf_f64(1)
+	STEPS :: 20 // per second. Fewer are less precise: with 1, the orbit below dips 16 km.
+	for _ in 0..<seconds * STEPS {
+		v^ += (gravity(p^) + coriolis(v^)) / STEPS
+		p^ += v^ / STEPS
+		distance := linalg.length(p^)
+		low, high = min(low, distance), max(high, distance)
+	}
+	return
+}
+
+@(test)
+satellites_stay_in_orbit :: proc(t: ^testing.T) {
+	// Three rounds at the height of the Space Station, above the equator. In a circle, all of the Earth's pull
+	// goes into turning: speed² / radius. We move along with the ground, so that part of the speed comes for free.
+	RADIUS :: EQUATOR_RADIUS + 400_000
+	p := [3]f64{RADIUS, 0, 0}
+	pull  := linalg.length(gravity(p)) + ROTATION_SPEED * ROTATION_SPEED * RADIUS
+	speed := math.sqrt(pull * RADIUS)
+	near(t, speed, 7673, 5, "speed of the Space Station")
+	v := [3]f64{0, speed - ROTATION_SPEED * RADIUS, 0}
+	low, high := fall(&p, &v, 3 * 5554)
+	near(t, low,  RADIUS, 1000, "lowest point")
+	near(t, high, RADIUS, 1000, "highest point")
+
+	// A television satellite turns together with the Earth, so for us it does nothing at all.
+	start := position({0, 0, 35_786_000})
+	p, v = start, {}
+	fall(&p, &v, 24 * 3600)
+	near(t, linalg.distance(p, start), 0, 25_000, // it is 42,000 km from the center
+		"movement of a geostationary satellite in a day")
 }
