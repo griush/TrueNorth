@@ -1,0 +1,53 @@
+package fsim
+
+import "core:math"
+import "flight"
+import "forge:debug_ui"
+import mu "vendor:microui"
+
+// Shows what the plane is doing, and changes how it flies while flying. Drag a slider, or shift + click to type.
+flight_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation) {
+	ctx := &ui.ctx
+
+	// The window ends together with this block, so everything in it must be inside.
+	if mu.window(ctx, "Flight", {20, 20, 340, 640}, {.NO_CLOSE}) {
+		mu.layout_row(ctx, {-1})
+
+		if .ACTIVE in mu.header(ctx, "State", {.EXPANDED}) {
+			state := sim.current
+			r := flight.readings(state, flight.air_at(state.position))
+			stalled := abs(r.angle_of_attack) > sim.params.stall_angle
+
+			debug_ui.value(ui, "Airspeed",        "%.1f m/s", r.airspeed)
+			debug_ui.value(ui, "Altitude",        "%.0f m", flight.altitude(state.position))
+			debug_ui.value(ui, "Climb",           "%+.1f m/s", state.velocity.z)
+			debug_ui.value(ui, "Angle of attack", "%.1f deg%s", math.to_degrees(r.angle_of_attack), "  STALL" if stalled else "")
+			debug_ui.value(ui, "Sideslip",        "%.1f deg", math.to_degrees(r.sideslip))
+			debug_ui.value(ui, "Throttle",        "%.0f %%", sim.controls.throttle * 100)
+		}
+
+		// Limits stay away from 0 where the simulation divides by the value.
+		p := &sim.params
+		if .ACTIVE in mu.header(ctx, "Params", {.EXPANDED}) {
+			debug_ui.slider(ui, "Mass",            &p.mass,                 300,  3000,    "%.0f kg")
+			debug_ui.slider(ui, "Wing area",       &p.wing_area,            4,    40,      "%.1f m2")
+			debug_ui.slider(ui, "Lift slope",      &p.lift_slope,           1,    8,       "%.2f")
+			debug_ui.slider(ui, "Stall angle",     &p.stall_angle,          0.05, 0.6,     "%.3f rad")
+			debug_ui.slider(ui, "Zero lift drag",  &p.zero_lift_drag,       0,    0.2,     "%.3f")
+			debug_ui.slider(ui, "Max power",       &p.max_power,            0,    500_000, "%.0f W")
+			debug_ui.slider(ui, "Max thrust",      &p.max_static_thrust,    0,    15_000,  "%.0f N")
+
+			debug_ui.slider(ui, "Pitch rate",      &p.max_pitch_rate,       0,    3,       "%.2f rad/s")
+			debug_ui.slider(ui, "Roll rate",       &p.max_roll_rate,        0,    6,       "%.2f rad/s")
+			debug_ui.slider(ui, "Yaw rate",        &p.max_yaw_rate,         0,    2,       "%.2f rad/s")
+			debug_ui.slider(ui, "Pitch stability", &p.pitch_stability,      0,    10,      "%.1f")
+			debug_ui.slider(ui, "Yaw stability",   &p.yaw_stability,        0,    10,      "%.1f")
+			debug_ui.slider(ui, "Trim angle",      &p.trim_angle,           -0.1, 0.2,     "%.3f rad")
+			debug_ui.slider(ui, "Response time",   &p.rotation_response,    0.02, 1,       "%.2f s")
+
+			if .SUBMIT in mu.button(ctx, "Reset") {
+				p^ = flight.CESSNA_172
+			}
+		}
+	}
+}

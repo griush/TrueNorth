@@ -357,6 +357,7 @@ _frame_begin :: proc(swapchain: ^Swapchain) -> (frame: Frame, ok: bool, err: Err
 		flags = {.ONE_TIME_SUBMIT},
 	})) or_return
 	slot.cmd.has_pipeline = false
+	_bindless_bind(d, slot.cmd.backend.buffer)
 
 	/*
 	A barrier says "finish `src` before starting `dst`", and changes the image's layout: how its pixels
@@ -458,6 +459,17 @@ _cmd_begin_rendering :: proc(cmd: ^Command_Buffer, size: [2]int, colors: []Color
 
 	attachments: [MAX_COLOR_TARGETS]vk.RenderingAttachmentInfo
 	for color, i in colors {
+		// If something was already drawn to it this frame, wait for that to finish.
+		_image_barrier(cmd.backend.buffer, vk.ImageMemoryBarrier2{
+			srcStageMask     = {.COLOR_ATTACHMENT_OUTPUT},
+			srcAccessMask    = {.COLOR_ATTACHMENT_WRITE},
+			dstStageMask     = {.COLOR_ATTACHMENT_OUTPUT},
+			dstAccessMask    = {.COLOR_ATTACHMENT_READ, .COLOR_ATTACHMENT_WRITE},
+			oldLayout        = .COLOR_ATTACHMENT_OPTIMAL,
+			newLayout        = .COLOR_ATTACHMENT_OPTIMAL,
+			image            = _get_texture(d, color.texture).image,
+			subresourceRange = _COLOR_RANGE,
+		})
 		attachments[i] = {
 			sType       = .RENDERING_ATTACHMENT_INFO,
 			imageView   = _get_texture(d, color.texture).view,
@@ -531,6 +543,14 @@ _cmd_set_pipeline :: proc(cmd: ^Command_Buffer, pipeline: Pipeline) {
 }
 
 @(private)
+_cmd_set_scissor :: proc(cmd: ^Command_Buffer, position, size: [2]int) {
+	vk.CmdSetScissor(cmd.backend.buffer, 0, 1, &vk.Rect2D{
+		offset = {i32(position.x), i32(position.y)},
+		extent = {u32(size.x), u32(size.y)},
+	})
+}
+
+@(private)
 _cmd_push_constants :: proc(cmd: ^Command_Buffer, data: []byte) {
 	vk.CmdPushConstants(cmd.backend.buffer, cmd.device.backend.pipeline_layout, {.VERTEX, .FRAGMENT}, 0, u32(len(data)), raw_data(data))
 }
@@ -540,10 +560,10 @@ _cmd_draw :: proc(cmd: ^Command_Buffer, vertex_count, instance_count: int) {
 	vk.CmdDraw(cmd.backend.buffer, u32(vertex_count), u32(instance_count), 0, 0)
 }
 
-@(private="file")
+@(private)
 _COLOR_RANGE :: vk.ImageSubresourceRange{aspectMask = {.COLOR}, levelCount = 1, layerCount = 1}
 
-@(private="file")
+@(private)
 _image_barrier :: proc(cmd: vk.CommandBuffer, barrier: vk.ImageMemoryBarrier2) {
 	barrier := barrier
 	barrier.sType               = .IMAGE_MEMORY_BARRIER_2

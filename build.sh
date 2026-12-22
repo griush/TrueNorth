@@ -19,15 +19,22 @@ for arg in "$@"; do
 	esac
 done
 
-mkdir -p build/shaders
-for shader in shaders/*.slang; do
+compile_shader() {
 	# Scalar layout packs structs the same way as Odin does for GPU data.
 	# Without entrypoint-name, Slang would rename the entry points to "main".
-	slangc "$shader" -o "build/shaders/$(basename "$shader" .slang).spv" \
+	# The -I is for `import bindless`. Warning 41012 is about using any texture at all in a fragment shader.
+	slangc "$1" -o "$2" -I forge/gpu \
 		-target spirv -profile spirv_1_6 \
 		-fvk-use-entrypoint-name -fvk-use-scalar-layout -matrix-layout-column-major \
-		-warnings-as-errors all
+		-warnings-as-errors all -warnings-disable 41012
+}
+
+mkdir -p build/shaders
+for shader in shaders/*.slang; do
+	compile_shader "$shader" "build/shaders/$(basename "$shader" .slang).spv"
 done
+# Next to its source, so that games can use the package without knowing about this.
+compile_shader forge/debug_ui/debug_ui.slang forge/debug_ui/debug_ui.spv
 
 odin build . -collection:forge=forge -out:build/fsim -vet -strict-style $flags
 

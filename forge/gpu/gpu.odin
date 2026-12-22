@@ -7,6 +7,8 @@ implements the private `_procs` and `_Types`, and is chosen with `-define:FORGE_
 The model:
 	- Shaders read buffers through plain 64-bit pointers (`buffer_address`), so there is no
 	  "vertex layout" or "resource binding" to describe. A draw gets a pointer via push constants.
+	- Shaders reach every texture through one big array, with the number from `texture_index`. This is
+	  called "bindless". See bindless.slang, which shaders import to use it.
 	- Commands are recorded into a `Command_Buffer` and run later on the GPU, when the frame ends.
 	- The CPU prepares a frame while the GPU still draws the previous one. Memory the GPU may be
 	  reading must not be written: keep `FRAMES_IN_FLIGHT` copies of data that changes every
@@ -72,6 +74,7 @@ Swapchain :: struct {
 
 Command_Buffer :: struct {
 	device:           ^Device,
+	render_size:      [2]int,
 	is_rendering:     bool,
 	has_pipeline:     bool,
 	backend:          _Command_Buffer,
@@ -115,6 +118,7 @@ Format :: enum {
 	BGRA8_Srgb,
 	RGBA8_Unorm,
 	RGBA8_Srgb,
+	R8_Unorm,  // one channel, such as the shapes of letters
 	D32_Float, // for depth only
 }
 
@@ -132,6 +136,13 @@ Pipeline_Desc :: struct {
 	depth_format:   Format,
 	depth_compare:  Compare_Op, // draw a pixel only if: its depth <op> the depth already there
 	depth_write:    bool,       // replace the depth already there
+
+	blend:          Blend,
+}
+
+Blend :: enum {
+	None,  // replace what is there
+	Alpha, // mix with what is there: the color's alpha is how opaque it is
 }
 
 Compare_Op :: enum {
@@ -162,9 +173,21 @@ Depth_Target :: struct {
 	clear_depth: f32,
 }
 
+/*
+With `pixels`, a texture for shaders to read: rows from top to bottom, without gaps between them.
+Without, a depth target. Other combinations are not supported yet.
+*/
 Texture_Desc :: struct {
 	size:   [2]int,
 	format: Format,
+	pixels: []byte,
+}
+
+// How shaders read between the pixels of a texture, and outside of it. Must match bindless.slang.
+Sampler :: enum u32 {
+	Nearest_Clamp, // the closest pixel, and the ones at the edge continue forever
+	Linear_Clamp,  // a mix of the 4 closest pixels
+	Linear_Repeat, // the texture repeats itself forever
 }
 
 @(require_results)
@@ -273,12 +296,34 @@ buffer_address :: proc(device: ^Device, buffer: Buffer) -> Address {
 	return _buffer_address(device, buffer)
 }
 
-// Creates a texture to use as a depth target, which is the only kind supported for now.
+// Waits until the GPU has the pixels, so this is for loading and not for every frame.
 @(require_results)
 texture_create :: proc(device: ^Device, desc: Texture_Desc) -> (texture: Texture, err: Error) {
 	assert(desc.size.x > 0 && desc.size.y > 0, "texture size must be positive")
-	assert(desc.format == .D32_Float, "only depth textures are supported for now")
+	if desc.format == .D32_Float {
+		assert(desc.pixels == nil, "depth textures cannot be created with contents")
+	} else {
+		assert(desc.format != .Unknown, "texture needs a format")
+		assert(len(desc.pixels) == desc.size.x * desc.size.y * bytes_per_pixel(desc.format), "wrong amount of pixels for this size and format")
+	}
 	return _texture_create(device, desc)
+}
+
+// The texture's place in the array that shaders see. Stays the same until the texture is destroyed.
+@(require_results)
+texture_index :: proc(device: ^Device, texture: Texture) -> u32 {
+	return _texture_index(device, texture)
+}
+
+@(require_results)
+bytes_per_pixel :: proc(format: Format) -> int {
+	switch format {
+	case .Unknown:                                             return 0
+	case .R8_Unorm:                                            return 1
+	case .BGRA8_Unorm, .BGRA8_Srgb, .RGBA8_Unorm, .RGBA8_Srgb: return 4
+	case .D32_Float:                                           return 4
+	}
+	return 0
 }
 
 // The GPU must be done with it. If in doubt, call `device_wait_idle` first.
@@ -307,6 +352,7 @@ cmd_begin_rendering :: proc(cmd: ^Command_Buffer, size: [2]int, colors: []Color_
 	assert(len(colors) <= MAX_COLOR_TARGETS, "too many color targets")
 	_cmd_begin_rendering(cmd, size, colors, depth)
 	cmd.is_rendering = true
+	cmd.render_size  = size
 }
 
 cmd_end_rendering :: proc(cmd: ^Command_Buffer) {
@@ -318,6 +364,14 @@ cmd_end_rendering :: proc(cmd: ^Command_Buffer) {
 cmd_set_pipeline :: proc(cmd: ^Command_Buffer, pipeline: Pipeline) {
 	_cmd_set_pipeline(cmd, pipeline)
 	cmd.has_pipeline = true
+}
+
+// Only draw inside this rectangle, in pixels from the top left corner. Lasts until `cmd_end_rendering`.
+cmd_set_scissor :: proc(cmd: ^Command_Buffer, position, size: [2]int) {
+	assert(cmd.is_rendering, "set the scissor after cmd_begin_rendering, which resets it")
+	lo := [2]int{clamp(position.x,          0,    cmd.render_size.x), clamp(position.y,          0,    cmd.render_size.y)}
+	hi := [2]int{clamp(position.x + size.x, lo.x, cmd.render_size.x), clamp(position.y + size.y, lo.y, cmd.render_size.y)}
+	_cmd_set_scissor(cmd, lo, hi - lo)
 }
 
 // A small amount of data stored directly in the command buffer: usually pointers to the rest.

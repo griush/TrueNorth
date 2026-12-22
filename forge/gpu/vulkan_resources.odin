@@ -28,10 +28,11 @@ _Pipeline :: struct {
 
 @(private)
 _Texture :: struct {
-	handle: Texture,
-	image:  vk.Image,
-	memory: vk.DeviceMemory, // zero for the images of a swapchain, which owns them
-	view:   vk.ImageView, // how to interpret the image; most of Vulkan wants this rather than the image
+	handle:   Texture,
+	readable: bool, // by shaders, so it's in the bindless array
+	image:    vk.Image,
+	memory:   vk.DeviceMemory, // zero for the images of a swapchain, which owns them
+	view:     vk.ImageView, // how to interpret the image; most of Vulkan wants this rather than the image
 }
 
 @(private)
@@ -44,7 +45,7 @@ _buffer_create :: proc(device: ^Device, size: int) -> (handle: Buffer, err: Erro
 	_check(vk.CreateBuffer(d.logical, &vk.BufferCreateInfo{
 		sType = .BUFFER_CREATE_INFO,
 		size  = vk.DeviceSize(size),
-		usage = {.STORAGE_BUFFER, .SHADER_DEVICE_ADDRESS},
+		usage = {.STORAGE_BUFFER, .SHADER_DEVICE_ADDRESS, .TRANSFER_SRC},
 	}, nil, &b.buffer)) or_return
 
 	// A buffer starts without memory, and says which of the device's memory types it can live in.
@@ -133,7 +134,9 @@ _find_memory_type :: proc(d: ^_Device, allowed: u32, flags: vk.MemoryPropertyFla
 _texture_create :: proc(device: ^Device, desc: Texture_Desc) -> (handle: Texture, err: Error) {
 	d := &device.backend
 
+	is_depth := desc.format == .D32_Float
 	t: _Texture
+	t.readable = !is_depth
 	defer if err != nil { _texture_free(d, &t) }
 
 	_check(vk.CreateImage(d.logical, &vk.ImageCreateInfo{
@@ -145,7 +148,7 @@ _texture_create :: proc(device: ^Device, desc: Texture_Desc) -> (handle: Texture
 		arrayLayers = 1,
 		samples     = {._1},
 		tiling      = .OPTIMAL, // the driver arranges the pixels as it likes, usually in small tiles
-		usage       = {.DEPTH_STENCIL_ATTACHMENT},
+		usage       = {.DEPTH_STENCIL_ATTACHMENT} if is_depth else {.SAMPLED, .TRANSFER_DST},
 	}, nil, &t.image)) or_return
 
 	requirements: vk.MemoryRequirements
@@ -166,14 +169,95 @@ _texture_create :: proc(device: ^Device, desc: Texture_Desc) -> (handle: Texture
 		image            = t.image,
 		viewType         = .D2,
 		format           = _FORMATS[desc.format],
-		subresourceRange = {aspectMask = {.DEPTH}, levelCount = 1, layerCount = 1},
+		subresourceRange = {aspectMask = {.DEPTH} if is_depth else {.COLOR}, levelCount = 1, layerCount = 1},
 	}, nil, &t.view)) or_return
+
+	if t.readable {
+		_upload_pixels(device, t.image, desc) or_return
+	}
 
 	ok: bool
 	if handle, ok = hm.add(&d.textures, t); !ok {
 		return {}, .Out_Of_Handles
 	}
+	if t.readable {
+		_bindless_write(d, u32(handle.idx), t.view)
+	}
 	return handle, nil
+}
+
+/*
+Images on the graphics card are arranged in a way only the driver knows, so we can't write them directly.
+We write the pixels to a temporary ("staging") buffer, and the GPU copies and rearranges them.
+*/
+@(private="file")
+_upload_pixels :: proc(device: ^Device, image: vk.Image, desc: Texture_Desc) -> Error {
+	d := &device.backend
+
+	staging := _buffer_create(device, len(desc.pixels)) or_return
+	defer _buffer_destroy(device, staging)
+	copy(_buffer_bytes(device, staging), desc.pixels)
+
+	pool: vk.CommandPool
+	_check(vk.CreateCommandPool(d.logical, &vk.CommandPoolCreateInfo{
+		sType            = .COMMAND_POOL_CREATE_INFO,
+		flags            = {.TRANSIENT},
+		queueFamilyIndex = d.queue_family,
+	}, nil, &pool)) or_return
+	defer vk.DestroyCommandPool(d.logical, pool, nil)
+
+	cmd: vk.CommandBuffer
+	_check(vk.AllocateCommandBuffers(d.logical, &vk.CommandBufferAllocateInfo{
+		sType              = .COMMAND_BUFFER_ALLOCATE_INFO,
+		commandPool        = pool,
+		level              = .PRIMARY,
+		commandBufferCount = 1,
+	}, &cmd)) or_return
+	_check(vk.BeginCommandBuffer(cmd, &vk.CommandBufferBeginInfo{
+		sType = .COMMAND_BUFFER_BEGIN_INFO,
+		flags = {.ONE_TIME_SUBMIT},
+	})) or_return
+
+	_image_barrier(cmd, vk.ImageMemoryBarrier2{
+		dstStageMask     = {.COPY},
+		dstAccessMask    = {.TRANSFER_WRITE},
+		oldLayout        = .UNDEFINED,
+		newLayout        = .TRANSFER_DST_OPTIMAL,
+		image            = image,
+		subresourceRange = _COLOR_RANGE,
+	})
+	vk.CmdCopyBufferToImage(cmd, _get_buffer(d, staging).buffer, image, .TRANSFER_DST_OPTIMAL, 1, &vk.BufferImageCopy{
+		imageSubresource = {aspectMask = {.COLOR}, layerCount = 1},
+		imageExtent      = {u32(desc.size.x), u32(desc.size.y), 1},
+	})
+	_image_barrier(cmd, vk.ImageMemoryBarrier2{
+		srcStageMask     = {.COPY},
+		srcAccessMask    = {.TRANSFER_WRITE},
+		dstStageMask     = {.VERTEX_SHADER, .FRAGMENT_SHADER},
+		dstAccessMask    = {.SHADER_SAMPLED_READ},
+		oldLayout        = .TRANSFER_DST_OPTIMAL,
+		newLayout        = .SHADER_READ_ONLY_OPTIMAL,
+		image            = image,
+		subresourceRange = _COLOR_RANGE,
+	})
+	_check(vk.EndCommandBuffer(cmd)) or_return
+
+	_check(vk.QueueSubmit2(d.queue, 1, &vk.SubmitInfo2{
+		sType                  = .SUBMIT_INFO_2,
+		commandBufferInfoCount = 1,
+		pCommandBufferInfos    = &vk.CommandBufferSubmitInfo{
+			sType         = .COMMAND_BUFFER_SUBMIT_INFO,
+			commandBuffer = cmd,
+		},
+	}, 0)) or_return
+	// TODO: this stalls everything. Terrain needs uploads that happen while we keep drawing.
+	return _check(vk.QueueWaitIdle(d.queue))
+}
+
+@(private)
+_texture_index :: proc(device: ^Device, handle: Texture) -> u32 {
+	assert(_get_texture(&device.backend, handle).readable, "shaders cannot read this texture")
+	return u32(handle.idx)
 }
 
 @(private)
@@ -224,7 +308,15 @@ _pipeline_create :: proc(device: ^Device, desc: Pipeline_Desc) -> (handle: Pipel
 	blends:  [MAX_COLOR_TARGETS]vk.PipelineColorBlendAttachmentState
 	for format, i in desc.color_formats {
 		formats[i] = _FORMATS[format]
-		blends[i]  = {colorWriteMask = {.R, .G, .B, .A}} // overwrite, no transparency
+		blends[i]  = {
+			// color = new * new.alpha + old * (1 - new.alpha)
+			blendEnable         = desc.blend == .Alpha,
+			srcColorBlendFactor = .SRC_ALPHA,
+			dstColorBlendFactor = .ONE_MINUS_SRC_ALPHA,
+			srcAlphaBlendFactor = .ONE,
+			dstAlphaBlendFactor = .ONE_MINUS_SRC_ALPHA,
+			colorWriteMask      = {.R, .G, .B, .A},
+		}
 	}
 
 	// "Dynamic" state is set by commands instead of being fixed in the pipeline.

@@ -9,6 +9,7 @@ A backend is one or more files implementing these private procs and types:
 	_window_create, _window_destroy, _window_set_title
 	_poll_events                                 calls _push_event for everything that happened
 	_mouse_set_captured
+	_clipboard, _clipboard_set
 	_native_window                               raw OS handles, for whoever draws in the window
 
 Which backend is compiled is chosen with `-define:FORGE_PLATFORM=<name>`.
@@ -31,6 +32,8 @@ Error :: enum {
 Window :: struct {
 	// Size of the drawable area in pixels. Zero while the window is minimized.
 	size:             [2]int,
+	// Pixels per logical unit, more than 1 on high density screens.
+	pixel_scale:      [2]f64,
 	should_close:     bool,
 	focused:          bool,
 
@@ -65,6 +68,7 @@ Event :: union {
 	Event_Mouse_Button,
 	Event_Mouse_Move,
 	Event_Scroll,
+	Event_Text,
 }
 
 Event_Close        :: struct {}
@@ -74,6 +78,8 @@ Event_Key          :: struct { key: Key, action: Action }
 Event_Mouse_Button :: struct { button: Mouse_Button, action: Action }
 Event_Mouse_Move   :: struct { position: [2]f64 }
 Event_Scroll       :: struct { delta: [2]f64 }
+// A typed character, after applying the keyboard layout, Shift and so on. For text, instead of keys.
+Event_Text         :: struct { character: rune }
 
 Action :: enum {
 	Press,
@@ -219,6 +225,17 @@ mouse_set_captured :: proc(window: ^Window, captured: bool) {
 	window.has_mouse_moved = false // the position may jump, which is not a movement
 }
 
+// The text in the clipboard, or "" if there is none. Copy it if you need it for long: it's only valid
+// until the clipboard is used again.
+@(require_results)
+clipboard :: proc(window: ^Window) -> string {
+	return _clipboard(window)
+}
+
+clipboard_set :: proc(window: ^Window, text: string) {
+	_clipboard_set(window, text)
+}
+
 // The single entry point for backends to report events: keeps state and events consistent.
 @(private)
 _push_event :: proc(window: ^Window, event: Event) {
@@ -241,6 +258,7 @@ _push_event :: proc(window: ^Window, event: Event) {
 		window.has_mouse_moved = true
 	case Event_Scroll:
 		window.scroll_delta += e.delta
+	case Event_Text:
 	}
 	append(&window.events, event)
 }

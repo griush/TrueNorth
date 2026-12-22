@@ -6,6 +6,7 @@ import "core:math"
 @(require) import "core:mem" // only used in debug builds
 import "core:time"
 import "flight"
+import "forge:debug_ui"
 import "forge:gpu"
 import "forge:platform"
 
@@ -67,6 +68,13 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 
 	scene := scene_create(device, swapchain.format) or_return
 
+	ui := debug_ui.create(device, swapchain.format) or_return
+	defer {
+		gpu.device_wait_idle(device)
+		debug_ui.destroy(ui)
+	}
+	show_panel := false
+
 	sim := simulation_start(flight.CESSNA_172)
 
 	camera := Camera{
@@ -89,14 +97,22 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			}
 		}
 		if platform.key_pressed(window, .Escape) { break }
-		if platform.key_pressed(window, .R)      { sim = simulation_start(sim.params) }
-		if platform.key_pressed(window, .C) {
+
+		if platform.key_pressed(window, .F1) { show_panel = !show_panel }
+
+		_ = debug_ui.begin(ui, window)
+		if show_panel { flight_panel(ui, &sim) }
+		debug_ui.end(ui)
+		typing := debug_ui.wants_keyboard(ui)
+
+		if !typing && platform.key_pressed(window, .R) { sim = simulation_start(sim.params) }
+		if !typing && platform.key_pressed(window, .C) {
 			free_camera = !free_camera
 			platform.mouse_set_captured(window, false)
 		}
 
-		// Both use W A S D, so only one gets the keyboard.
-		if free_camera {
+		// Only one gets the keyboard.
+		if free_camera || typing {
 			controls_release(&sim.controls)
 		} else {
 			controls_from_keyboard(&sim.controls, window, dt)
@@ -105,7 +121,11 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		plane := simulation_blend(sim)
 
 		if free_camera {
-			camera_fly(&camera, window, dt)
+			// A click on the panel should not also grab the mouse.
+			clicking_panel := !window.mouse_captured && debug_ui.wants_mouse(ui) && platform.mouse_down(window, .Right)
+			if !typing && !clicking_panel {
+				camera_fly(&camera, window, dt)
+			}
 		} else {
 			camera_chase(&camera, &chase_direction, plane, dt)
 		}
@@ -123,6 +143,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			continue
 		}
 		scene_draw(&scene, frame, camera, plane) or_return
+		debug_ui.draw(ui, frame)
 		gpu.frame_end(swapchain, frame) or_return
 	}
 	return nil

@@ -27,8 +27,9 @@ _Device :: struct {
 	queue:            vk.Queue,          // where work is submitted
 	queue_family:     u32,
 
-	// Shared by all pipelines: declares that shaders get MAX_PUSH_CONSTANTS_SIZE bytes, and nothing else.
+	// Shared by all pipelines: shaders get MAX_PUSH_CONSTANTS_SIZE bytes and the array of textures.
 	pipeline_layout:  vk.PipelineLayout,
+	bindless:         _Bindless,
 
 	buffers:          hm.Static_Handle_Map(MAX_BUFFERS, _Buffer, Buffer),
 	pipelines:        hm.Static_Handle_Map(MAX_PIPELINES, _Pipeline, Pipeline),
@@ -51,12 +52,16 @@ _device_create :: proc(device: ^Device, desc: Device_Desc) -> Error {
 	_choose_physical(device)       or_return
 	_create_logical(device)        or_return
 
+	_bindless_create(&device.backend) or_return
+
 	push_constants := vk.PushConstantRange{
 		stageFlags = {.VERTEX, .FRAGMENT},
 		size       = MAX_PUSH_CONSTANTS_SIZE,
 	}
 	return _check(vk.CreatePipelineLayout(device.backend.logical, &vk.PipelineLayoutCreateInfo{
 		sType                  = .PIPELINE_LAYOUT_CREATE_INFO,
+		setLayoutCount         = 1,
+		pSetLayouts            = &device.backend.bindless.layout,
 		pushConstantRangeCount = 1,
 		pPushConstantRanges    = &push_constants,
 	}, nil, &device.backend.pipeline_layout))
@@ -80,6 +85,7 @@ _device_destroy :: proc(device: ^Device) {
 			_texture_free(d, texture)
 		}
 		vk.DestroyPipelineLayout(d.logical, d.pipeline_layout, nil)
+		_bindless_destroy(d)
 		vk.DestroyDevice(d.logical, nil)
 	}
 	if d.messenger != 0 {
@@ -245,6 +251,9 @@ _check_physical :: proc(physical: vk.PhysicalDevice, properties: vk.PhysicalDevi
 	_features_chain(&features)
 	vk.GetPhysicalDeviceFeatures2(physical, &features.base)
 	if !features.v12.bufferDeviceAddress || !features.v12.timelineSemaphore || !features.v12.scalarBlockLayout ||
+	   !features.v12.runtimeDescriptorArray || !features.v12.shaderSampledImageArrayNonUniformIndexing ||
+	   !features.v12.descriptorBindingPartiallyBound || !features.v12.descriptorBindingSampledImageUpdateAfterBind ||
+	   !features.v12.descriptorBindingUpdateUnusedWhilePending ||
 	   !features.v13.dynamicRendering || !features.v13.synchronization2 || !features.base.features.shaderInt64 {
 		return
 	}
@@ -280,6 +289,14 @@ _create_logical :: proc(device: ^Device) -> Error {
 	features.v12.bufferDeviceAddress   = true // GPU pointers
 	features.v12.timelineSemaphore     = true // see _Swapchain.timeline
 	features.v12.scalarBlockLayout     = true // structs have the same layout in shaders and in Odin
+
+	// For the array of textures, see vulkan_bindless.odin.
+	features.v12.runtimeDescriptorArray                       = true
+	features.v12.shaderSampledImageArrayNonUniformIndexing    = true
+	features.v12.descriptorBindingPartiallyBound              = true
+	features.v12.descriptorBindingSampledImageUpdateAfterBind = true
+	features.v12.descriptorBindingUpdateUnusedWhilePending    = true
+
 	features.v13.dynamicRendering      = true
 	features.v13.synchronization2      = true
 
@@ -379,6 +396,7 @@ _FORMATS := [Format]vk.Format{
 	.BGRA8_Srgb  = .B8G8R8A8_SRGB,
 	.RGBA8_Unorm = .R8G8B8A8_UNORM,
 	.RGBA8_Srgb  = .R8G8B8A8_SRGB,
+	.R8_Unorm    = .R8_UNORM,
 	.D32_Float   = .D32_SFLOAT,
 }
 

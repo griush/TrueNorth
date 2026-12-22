@@ -45,6 +45,7 @@ _window_create :: proc(window: ^Window, title: string, size: [2]int) -> Error {
 
 	width, height := glfw.GetFramebufferSize(handle)
 	window.size = {int(width), int(height)}
+	window.pixel_scale = _pixel_scale(handle)
 
 	glfw.SetWindowUserPointer(handle, window)
 	glfw.SetWindowCloseCallback(handle, _on_close)
@@ -54,6 +55,7 @@ _window_create :: proc(window: ^Window, title: string, size: [2]int) -> Error {
 	glfw.SetMouseButtonCallback(handle, _on_mouse_button)
 	glfw.SetCursorPosCallback(handle, _on_mouse_move)
 	glfw.SetScrollCallback(handle, _on_scroll)
+	glfw.SetCharCallback(handle, _on_text)
 	return nil
 }
 
@@ -83,6 +85,25 @@ _mouse_set_captured :: proc(window: ^Window, captured: bool) {
 	if glfw.RawMouseMotionSupported() {
 		glfw.SetInputMode(handle, glfw.RAW_MOUSE_MOTION, i32(captured))
 	}
+}
+
+@(private)
+_clipboard :: proc(window: ^Window) -> string {
+	return glfw.GetClipboardString(window.backend.handle)
+}
+
+@(private)
+_clipboard_set :: proc(window: ^Window, text: string) {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	glfw.SetClipboardString(window.backend.handle, strings.clone_to_cstring(text, context.temp_allocator))
+}
+
+@(private="file")
+_pixel_scale :: proc(handle: glfw.WindowHandle) -> [2]f64 {
+	pixels_x, pixels_y := glfw.GetFramebufferSize(handle)
+	units_x, units_y   := glfw.GetWindowSize(handle)
+	if units_x <= 0 || units_y <= 0 { return 1 } // minimized
+	return {f64(pixels_x) / f64(units_x), f64(pixels_y) / f64(units_y)}
 }
 
 @(private)
@@ -118,6 +139,7 @@ _on_close :: proc "c" (handle: glfw.WindowHandle) {
 _on_resize :: proc "c" (handle: glfw.WindowHandle, width, height: c.int) {
 	window := _window_from_handle(handle)
 	context = window.ctx
+	window.pixel_scale = _pixel_scale(handle)
 	_push_event(window, Event_Resize{{int(width), int(height)}})
 }
 
@@ -156,6 +178,13 @@ _on_scroll :: proc "c" (handle: glfw.WindowHandle, x, y: f64) {
 	window := _window_from_handle(handle)
 	context = window.ctx
 	_push_event(window, Event_Scroll{{x, y}})
+}
+
+@(private="file")
+_on_text :: proc "c" (handle: glfw.WindowHandle, character: rune) {
+	window := _window_from_handle(handle)
+	context = window.ctx
+	_push_event(window, Event_Text{character})
 }
 
 @(private="file")
