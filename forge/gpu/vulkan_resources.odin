@@ -45,7 +45,7 @@ _buffer_create :: proc(device: ^Device, size: int) -> (handle: Buffer, err: Erro
 	_check(vk.CreateBuffer(d.logical, &vk.BufferCreateInfo{
 		sType = .BUFFER_CREATE_INFO,
 		size  = vk.DeviceSize(size),
-		usage = {.STORAGE_BUFFER, .SHADER_DEVICE_ADDRESS, .TRANSFER_SRC},
+		usage = {.STORAGE_BUFFER, .SHADER_DEVICE_ADDRESS, .TRANSFER_SRC, .INDEX_BUFFER},
 	}, nil, &b.buffer)) or_return
 
 	// A buffer starts without memory, and says which of the device's memory types it can live in.
@@ -54,24 +54,29 @@ _buffer_create :: proc(device: ^Device, size: int) -> (handle: Buffer, err: Erro
 
 	// HOST_VISIBLE: the CPU can map it. HOST_COHERENT: writes reach the GPU without explicit flushes.
 	// DEVICE_LOCAL: on the graphics card. All three together is also known as "resizable BAR".
-	memory_type, found := _find_memory_type(d, requirements.memoryTypeBits, {.HOST_VISIBLE, .HOST_COHERENT, .DEVICE_LOCAL})
-	if !found {
-		memory_type, found = _find_memory_type(d, requirements.memoryTypeBits, {.HOST_VISIBLE, .HOST_COHERENT})
+	// Without it, many computers have only 256 MB of that kind. When that's full, the GPU has to read from the
+	// computer's memory, which is slower.
+	// TODO: drivers allow as few as 4096 allocations. Take buffers from larger blocks before we have many.
+	allocated := false
+	for properties in ([?]vk.MemoryPropertyFlags{{.HOST_VISIBLE, .HOST_COHERENT, .DEVICE_LOCAL}, {.HOST_VISIBLE, .HOST_COHERENT}}) {
+		memory_type := _find_memory_type(d, requirements.memoryTypeBits, properties) or_continue
+		result := vk.AllocateMemory(d.logical, &vk.MemoryAllocateInfo{
+			sType           = .MEMORY_ALLOCATE_INFO,
+			pNext           = &vk.MemoryAllocateFlagsInfo{
+				sType = .MEMORY_ALLOCATE_FLAGS_INFO,
+				flags = {.DEVICE_ADDRESS},
+			},
+			allocationSize  = requirements.size,
+			memoryTypeIndex = memory_type,
+		}, nil, &b.memory)
+		if result == .ERROR_OUT_OF_DEVICE_MEMORY { continue }
+		_check(result) or_return
+		allocated = true
+		break
 	}
-	if !found {
+	if !allocated {
 		return {}, .Out_Of_Memory
 	}
-
-	// TODO: drivers allow as few as 4096 allocations. Take buffers from larger blocks before we have many.
-	_check(vk.AllocateMemory(d.logical, &vk.MemoryAllocateInfo{
-		sType           = .MEMORY_ALLOCATE_INFO,
-		pNext           = &vk.MemoryAllocateFlagsInfo{
-			sType = .MEMORY_ALLOCATE_FLAGS_INFO,
-			flags = {.DEVICE_ADDRESS},
-		},
-		allocationSize  = requirements.size,
-		memoryTypeIndex = memory_type,
-	}, nil, &b.memory)) or_return
 	_check(vk.BindBufferMemory(d.logical, b.buffer, b.memory, 0)) or_return
 
 	mapped: rawptr
@@ -113,7 +118,7 @@ _buffer_address :: proc(device: ^Device, handle: Buffer) -> Address {
 	return _get_buffer(&device.backend, handle).address
 }
 
-@(private="file")
+@(private)
 _get_buffer :: proc(d: ^_Device, handle: Buffer) -> ^_Buffer {
 	b, ok := hm.get(&d.buffers, handle)
 	assert(ok, "invalid or destroyed buffer")

@@ -3,13 +3,14 @@ package fsim
 import "astronomy"
 import "core:fmt"
 import "core:math"
+import "core:strings"
 import "core:time/datetime"
 import "earth"
 import "forge:debug_ui"
 import mu "vendor:microui"
 
 // Goes anywhere on Earth, at any time. Drag a slider, or shift + click to type.
-world_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation) {
+world_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground) {
 	ctx := &ui.ctx
 
 	// Where the sliders point to. It must survive until the next frame.
@@ -56,6 +57,15 @@ world_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation) {
 			debug_ui.slider(ui, "Heading",   &target.heading,   0,    360,    "%.0f deg")
 			if .SUBMIT in mu.button(ctx, "Go") {
 				simulation_teleport(sim, target)
+			}
+		}
+
+		if .ACTIVE in mu.header(ctx, "Terrain") {
+			debug_ui.value(ui, "Tiles", "%s", ground_status(ground))
+			for region in ground.regions {
+				// The licence of the data requires showing this. Our font has no ©.
+				notice, _ := strings.replace_all(region.notice, "©", "(c)", context.temp_allocator)
+				mu.text(ctx, notice)
 			}
 		}
 	}

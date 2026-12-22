@@ -8,11 +8,11 @@ import "forge:debug_ui"
 import mu "vendor:microui"
 
 // Shows what the plane is doing, and changes how it flies while flying. Drag a slider, or shift + click to type.
-flight_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation) {
+flight_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground) {
 	ctx := &ui.ctx
 
 	// The window ends together with this block, so everything in it must be inside.
-	if mu.window(ctx, "Flight", {20, 20, 340, 640}, {.NO_CLOSE}) {
+	if mu.window(ctx, "Flight", {20, 20, 340, 670}, {.NO_CLOSE}) {
 		mu.layout_row(ctx, {-1})
 		mu.checkbox(ctx, "Stop the plane", &sim.stopped) // to look around with the free camera (C)
 
@@ -23,6 +23,7 @@ flight_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation) {
 
 			debug_ui.value(ui, "Airspeed",        "%.1f m/s", r.airspeed)
 			debug_ui.value(ui, "Altitude",        "%.0f m", earth.height(state.position))
+			debug_ui.value(ui, "Above ground",    "%.0f m", earth.height(state.position) - ground_height(ground, state.position))
 			debug_ui.value(ui, "Climb",           "%+.1f m/s", linalg.dot(state.velocity, earth.axes(state.position).up))
 			debug_ui.value(ui, "Angle of attack", "%.1f deg%s", math.to_degrees(r.angle_of_attack), "  STALL" if stalled else "")
 			debug_ui.value(ui, "Sideslip",        "%.1f deg", math.to_degrees(r.sideslip))

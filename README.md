@@ -20,4 +20,4 @@ build/terrain 40.5 0.1 42.9 3.4 data/catalonia.terrain   # south west north east
 build/terrain info data/catalonia.terrain
 ```
 
-The game doesn't show it yet.
+The game loads every `.terrain` file in `data/`. Run it from this directory.

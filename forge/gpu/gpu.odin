@@ -387,3 +387,13 @@ cmd_draw :: proc(cmd: ^Command_Buffer, vertex_count: int, instance_count := 1) {
 	assert(cmd.has_pipeline, "draw without a pipeline")
 	_cmd_draw(cmd, vertex_count, instance_count)
 }
+
+/*
+Like `cmd_draw`, but the vertex shader gets the numbers in `indices`, a buffer of u32, instead of 0, 1, 2...
+When triangles share a vertex, the GPU then only has to calculate it once.
+*/
+cmd_draw_indexed :: proc(cmd: ^Command_Buffer, indices: Buffer, first, count: int) {
+	assert(cmd.is_rendering, "draw outside of cmd_begin_rendering and cmd_end_rendering")
+	assert(cmd.has_pipeline, "draw without a pipeline")
+	_cmd_draw_indexed(cmd, indices, first, count)
+}

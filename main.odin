@@ -70,12 +70,20 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 
 	scene := scene_create(device, swapchain.format) or_return
 
+	ground: Ground
+	defer {
+		gpu.device_wait_idle(device)
+		ground_destroy(&ground)
+	}
+	ground_create(&ground, device, swapchain.format) or_return
+
 	ui := debug_ui.create(device, swapchain.format) or_return
 	defer {
 		gpu.device_wait_idle(device)
 		debug_ui.destroy(ui)
 	}
-	show_flight_panel, show_world_panel: bool
+	show_flight_panel, show_world_panel, show_performance_panel: bool
+	performance: Performance
 
 	sim := simulation_create(flight.CESSNA_172, BARCELONA)
 
@@ -92,6 +100,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 	for !window.should_close {
 		defer free_all(context.temp_allocator)
 		dt := time.duration_seconds(time.tick_lap_time(&last_tick))
+		performance_measure(&performance, dt)
 
 		for event in platform.poll_events(window) {
 			#partial switch e in event {
@@ -103,10 +112,12 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 
 		if platform.key_pressed(window, .F1) { show_flight_panel = !show_flight_panel }
 		if platform.key_pressed(window, .F2) { show_world_panel  = !show_world_panel }
+		if platform.key_pressed(window, .F3) { show_performance_panel = !show_performance_panel }
 
 		_ = debug_ui.begin(ui, window)
-		if show_flight_panel { flight_panel(ui, &sim) }
-		if show_world_panel  { world_panel(ui, &sim) }
+		if show_flight_panel { flight_panel(ui, &sim, &ground) }
+		if show_world_panel  { world_panel(ui, &sim, &ground) }
+		if show_performance_panel { performance_panel(ui, performance) }
 		debug_ui.end(ui)
 		typing := debug_ui.wants_keyboard(ui)
 
@@ -122,7 +133,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		} else {
 			controls_from_keyboard(&sim.controls, window, dt)
 		}
-		simulation_advance(&sim, dt)
+		simulation_advance(&sim, &ground, dt)
 		plane := simulation_blend(sim)
 
 		if last_start != sim.starts {
@@ -137,11 +148,12 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			// A click on the panel should not also grab the mouse.
 			clicking_panel := !window.mouse_captured && debug_ui.wants_mouse(ui) && platform.mouse_down(window, .Right)
 			if !typing && !clicking_panel {
-				camera_fly(&camera, window, dt)
+				camera_fly(&camera, window, earth.height(camera.position) - ground_height(&ground, camera.position), dt)
 			}
 		} else {
 			camera_chase(&camera, &chase_direction, plane, dt)
 		}
+		camera_stay_above(&camera, &ground)
 
 		// Our only instruments until we can draw text.
 		title_age += dt
@@ -155,7 +167,8 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			time.sleep(10 * time.Millisecond) // minimized: don't use a whole CPU core for nothing
 			continue
 		}
-		scene_draw(&scene, frame, camera, plane, sim.time) or_return
+		ground_update(&ground, camera, plane.position)
+		scene_draw(&scene, &ground, frame, camera, plane, sim.time) or_return
 		debug_ui.draw(ui, frame)
 		gpu.frame_end(swapchain, frame) or_return
 	}

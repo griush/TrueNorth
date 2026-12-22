@@ -561,6 +561,12 @@ _cmd_draw :: proc(cmd: ^Command_Buffer, vertex_count, instance_count: int) {
 }
 
 @(private)
+_cmd_draw_indexed :: proc(cmd: ^Command_Buffer, indices: Buffer, first, count: int) {
+	vk.CmdBindIndexBuffer(cmd.backend.buffer, _get_buffer(&cmd.device.backend, indices).buffer, 0, .UINT32)
+	vk.CmdDrawIndexed(cmd.backend.buffer, u32(count), 1, u32(first), 0, 0)
+}
+
+@(private)
 _COLOR_RANGE :: vk.ImageSubresourceRange{aspectMask = {.COLOR}, levelCount = 1, layerCount = 1}
 
 @(private)

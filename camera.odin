@@ -82,7 +82,7 @@ where it looks, and Left Shift goes faster.
 Only movement is multiplied by `dt`: speed is a rate, but `mouse_delta` is already the distance
 moved during this frame.
 */
-camera_fly :: proc(camera: ^Camera, window: ^platform.Window, dt: f64) {
+camera_fly :: proc(camera: ^Camera, window: ^platform.Window, above_ground, dt: f64) {
 	rmb := platform.mouse_down(window, .Right)
 	platform.mouse_set_captured(window, rmb)
 
@@ -100,7 +100,7 @@ camera_fly :: proc(camera: ^Camera, window: ^platform.Window, dt: f64) {
 		speed += CAMERA_SPRINT_BOOST
 	}
 	// Faster when higher, so that crossing what you see takes about as long at any height.
-	speed *= max(earth.height(camera.position) / CAMERA_WALK_HEIGHT, 1)
+	speed *= max(above_ground / CAMERA_WALK_HEIGHT, 1)
 
 	if platform.key_down(window, .W) {
 		move += axes.forward
@@ -150,4 +150,12 @@ camera_chase :: proc(camera: ^Camera, direction: ^[3]f64, plane: flight.State, d
 	here := earth.axes(camera.position)
 	camera.heading = math.atan2(linalg.dot(view, here.east), linalg.dot(view, here.north))
 	camera.pitch   = math.asin(clamp(linalg.dot(view, here.up), -1, 1))
+}
+
+// Moves the camera up if it's in the ground.
+camera_stay_above :: proc(camera: ^Camera, ground: ^Ground) {
+	MARGIN :: 1.5 // m
+	if below := ground_height(ground, camera.position) + MARGIN - earth.height(camera.position); below > 0 {
+		camera.position += earth.axes(camera.position).up * below
+	}
 }

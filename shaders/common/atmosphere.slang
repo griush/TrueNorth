@@ -21,6 +21,7 @@ Heights need care. An f32 is only precise to half a meter at the Earth's radius,
 distances from the center, but rearrange formulas to start from the height, calculated on the CPU in f64.
 */
 
+// These numbers must match atmosphere.odin.
 static const float RADIUS = 6378137; // of the stretched Earth
 static const float TOP    = 100000;  // height where we stop looking for air
 
@@ -52,27 +53,26 @@ float height_after(float height, float slope, float t) {
 	return height + x / (sqrt(max(r * r + x, 0)) + r);
 }
 
+// The table that atmosphere.odin makes.
+static const int   SUNLIGHT_HEIGHTS = 64;
+static const int   SUNLIGHT_SLOPES  = 256;
+static const float SUNLIGHT_BELOW   = 0.05;
+static const float SUNLIGHT_RANGE   = 1.3;
+
 // How much sunlight arrives at this height, when the Sun is at this slope.
-public float3 sunlight_at(float height, float slope) {
+public float3 sunlight_at(Frame_Constants *f, float height, float slope) {
 	height = clamp(height, 0, TOP);
-	float r = RADIUS + height;
+	float horizon = -sqrt(height * (2 * RADIUS + height)) / (RADIUS + height);
+	float x = sqrt(saturate((slope - horizon + SUNLIGHT_BELOW) / SUNLIGHT_RANGE)) * (SUNLIGHT_SLOPES - 1);
+	float y = sqrt(height / TOP) * (SUNLIGHT_HEIGHTS - 1);
 
-	// If the Sun is below the horizon, its light passes closest to the Earth somewhere on the way.
-	float lowest = height - r * slope * slope / (1 + sqrt(saturate(1 - slope * slope)));
-	float shadow = slope < 0 ? smoothstep(-3000, 1000, lowest) : 1;
-	if (shadow == 0) { return 0; }
-
-	const int STEPS = 8;
-	float b      = r * slope;
-	float length = -b + sqrt(max(b * b + (TOP - height) * (RADIUS + TOP + r), 0));
-	float3 air   = 0;
-	for (int i = 0; i < STEPS; i++) {
-		// Shorter steps at the start, as that's where most of the air is when looking up.
-		float a = float(i) / STEPS, c = float(i + 1) / STEPS;
-		float from = a * a * length, to = c * c * length;
-		air += density(max(height_after(height, slope, (from + to) / 2), 0)) * (to - from);
-	}
-	return SUNLIGHT * transmitted(air) * shadow;
+	// A mix of the 4 closest values.
+	int column = min(int(x), SUNLIGHT_SLOPES - 2);
+	int row    = min(int(y), SUNLIGHT_HEIGHTS - 2);
+	float3 *at = f->sunlight + row * SUNLIGHT_SLOPES + column;
+	float3 low  = lerp(at[0],               at[1],                   x - column);
+	float3 high = lerp(at[SUNLIGHT_SLOPES], at[SUNLIGHT_SLOPES + 1], x - column);
+	return SUNLIGHT * lerp(low, high, y - row);
 }
 
 // Light from the whole sky on a surface facing up.
@@ -129,7 +129,7 @@ public Air look_through(Frame_Constants *frame, float3 direction, float distance
 	float mie_phase      = 3 / (8 * PI) * (1 - G * G) * (1 + sun_angle * sun_angle)
 	                     / ((2 + G * G) * pow(1 + G * G - 2 * G * sun_angle, 1.5));
 
-	const int STEPS = 24;
+	const int STEPS = 12;
 	float3 air = 0;
 	for (int i = 0; i < STEPS; i++) {
 		float from = float(i) / STEPS, to = float(i + 1) / STEPS;
@@ -144,12 +144,27 @@ public Air look_through(Frame_Constants *frame, float3 direction, float distance
 		// The Sun's slope also changes along the way, as the Earth curves.
 		float s = (r * sun_slope + t * sun_angle) / (RADIUS + h);
 		s = clamp(s, -1, 1);
-		result.light += above * sunlight_at(h, s) * (RAYLEIGH * here.x * rayleigh_phase + MIE * here.y * mie_phase);
+		result.light += above * sunlight_at(frame, h, s) * (RAYLEIGH * here.x * rayleigh_phase + MIE * here.y * mie_phase);
 		result.light += above * skylight_at(h, s, frame->moon_light) * (RAYLEIGH * here.x + MIE * here.y) / (2 * PI);
 		air += here;
 	}
 	result.transmitted = transmitted(air);
 	return result;
+}
+
+/*
+What we see of a solid surface: lit by the Sun and the sky, through the air in front of it.
+`relative` is its position relative to the camera, and `normal` which way it faces.
+*/
+public float3 surface_light(Frame_Constants *f, float3 color, float3 relative, float3 normal) {
+	float3 up     = normalize(stretch(relative) + f->stretched_up * f->stretched_radius);
+	float  height = f->stretched_height + dot(relative, f->stretched_up);
+	float  slope  = dot(up, f->sun_direction);
+
+	// Surfaces facing up get light from the whole sky, those facing down only what the ground reflects.
+	float3 sunlight = sunlight_at(f, height, slope) * max(dot(normal, f->sun_direction), 0) / PI;
+	float3 skylight = skylight_at(height, slope, f->moon_light) * (0.65 + 0.35 * dot(normal, up)) / PI * 1.5;
+	return color * (sunlight + skylight);
 }
 
 // Screens can only show a small range of light. Bright things approach white, without ever reaching it.

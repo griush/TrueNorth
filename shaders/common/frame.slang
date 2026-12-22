@@ -34,6 +34,11 @@ public struct Frame_Constants {
 	public float    moon_light;     // on the ground, 1 is a full Moon overhead
 	public float3   moon_direction;
 	public float    moon_size;      // sine of its radius as an angle
+
+	public float    season;         // 1 when the north has most snow (February), -1 when the south has (August)
+	public float3   noise_offset;   // the camera's position, within one period of noise.slang
+
+	public float3  *sunlight;       // table, see sunlight_at in atmosphere.slang
 };
 
 // Rotates `v` by quaternion `q`: the usual q * v * conjugate(q), simplified.

@@ -164,7 +164,12 @@ sample_to_height :: proc(header: Header, sample: u16) -> f64 {
 	return f64(header.height_offset) + f64(header.height_scale) * f64(sample)
 }
 
-// Between samples, it's a mix of the 4 around it. NaN where there is no data. `sample` is as in `tile_at`.
+/*
+NaN where there is no data. `sample` is as in `tile_at`.
+
+Each square between 4 samples is drawn as two triangles, and this is the height on those, so that wheels touch
+exactly what you see.
+*/
 height_in_tile :: proc(header: Header, heights: ^Heights, sample: [2]f64) -> f64 {
 	x := clamp(int(sample.x), 0, QUADS - 1)
 	y := clamp(int(sample.y), 0, QUADS - 1)
@@ -172,9 +177,13 @@ height_in_tile :: proc(header: Header, heights: ^Heights, sample: [2]f64) -> f64
 	at :: proc(header: Header, heights: ^Heights, x, y: int) -> f64 {
 		return sample_to_height(header, heights[sample_index(x, y)])
 	}
-	low  := math.lerp(at(header, heights, x, y),     at(header, heights, x + 1, y),     t.x)
-	high := math.lerp(at(header, heights, x, y + 1), at(header, heights, x + 1, y + 1), t.x)
-	return math.lerp(low, high, t.y)
+	b, c := at(header, heights, x + 1, y), at(header, heights, x, y + 1)
+	if t.x + t.y < 1 {
+		a := at(header, heights, x, y)
+		return a + (b - a) * t.x + (c - a) * t.y
+	}
+	d := at(header, heights, x + 1, y + 1)
+	return d + (c - d) * (1 - t.x) + (b - d) * (1 - t.y)
 }
 
 /*

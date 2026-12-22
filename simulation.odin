@@ -30,6 +30,7 @@ STEP :: 1.0 / 120 // s
 
 START_AIRSPEED :: 60
 START_THROTTLE :: 0.75
+MIN_START_HEIGHT :: 100 // m, above the ground
 GROUND_CONTACT :: 1.3 // m, height of the plane's center when its wheels touch the ground
 
 simulation_create :: proc(params: flight.Params, place: Place) -> (sim: Simulation) {
@@ -54,7 +55,7 @@ simulation_restart :: proc(sim: ^Simulation) {
 	simulation_teleport(sim, sim.start)
 }
 
-simulation_advance :: proc(sim: ^Simulation, dt: f64) {
+simulation_advance :: proc(sim: ^Simulation, ground: ^Ground, dt: f64) {
 	if sim.stopped {
 		sim.time += astronomy.Time(dt)
 		return
@@ -69,7 +70,11 @@ simulation_advance :: proc(sim: ^Simulation, dt: f64) {
 		flight.step(&sim.current, sim.params, sim.controls, environment_at(sim.current), STEP)
 
 		// No landing gear yet: touching the ground starts over.
-		if earth.height(sim.current.position) < GROUND_CONTACT {
+		terrain_height := ground_height(ground, sim.current.position)
+		if earth.height(sim.current.position) - terrain_height < GROUND_CONTACT {
+			// The place we started from may itself be inside a mountain.
+			start_ground := ground_height(ground, place_position(sim.start))
+			sim.start.height = max(sim.start.height, start_ground + MIN_START_HEIGHT)
 			simulation_restart(sim)
 			return
 		}

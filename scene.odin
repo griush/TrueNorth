@@ -15,7 +15,7 @@ Box :: struct {
 	color:    [3]f32,
 }
 
-// Something to see at every place in PLACES until there is terrain: x = east, y = north, z = up.
+// Something to see at every place in PLACES: x = east, y = north, z = up.
 BOXES := [?]Box{
 	{{   0,   10, 0}, {  1,   1,    1}, {0.80, 0.15, 0.10}},
 	{{   3,   14, 0}, {  2,   2,    2}, {0.90, 0.60, 0.10}},
@@ -100,7 +100,14 @@ Frame_Constants :: struct {
 	moon_light:       f32,
 	moon_direction:   [3]f32,
 	moon_size:        f32,
+
+	season:           f32,
+	noise_offset:     [3]f32,
+
+	sunlight:         gpu.Address,
 }
+
+NOISE_PERIOD :: 65536.0 // m, see noise.slang
 
 // Every star visible to the naked eye. Made by tools/stars.
 STARS := #load("assets/stars.bin", []Star)
@@ -112,6 +119,7 @@ Scene :: struct {
 	stars_pipeline: gpu.Pipeline,
 	box_vertices:   gpu.Buffer,
 	stars:          gpu.Buffer,
+	sunlight:       gpu.Buffer, // Sunlight_Table
 	// One for each frame that can be in flight, as the GPU may still be reading the previous one.
 	frame_constants: [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
 	depth:          gpu.Texture,
@@ -150,13 +158,18 @@ scene_create :: proc(device: ^gpu.Device, color_format: gpu.Format) -> (scene: S
 	scene.stars = gpu.buffer_create(device, slice.size(STARS)) or_return
 	copy(gpu.buffer_bytes(device, scene.stars), slice.to_bytes(STARS))
 
+	table := new(Sunlight_Table, context.temp_allocator)
+	sunlight_table(table)
+	scene.sunlight = gpu.buffer_create(device, size_of(table^)) or_return
+	copy(gpu.buffer_bytes(device, scene.sunlight), mem.ptr_to_bytes(table))
+
 	for &buffer in scene.frame_constants {
 		buffer = gpu.buffer_create(device, size_of(Frame_Constants)) or_return
 	}
 	return
 }
 
-scene_draw :: proc(scene: ^Scene, frame: gpu.Frame, camera: Camera, plane: flight.State, now: astronomy.Time) -> gpu.Error {
+scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Camera, plane: flight.State, now: astronomy.Time) -> gpu.Error {
 	// The depth target must be as large as the window.
 	if scene.depth_size != frame.size {
 		if scene.depth != {} {
@@ -169,6 +182,7 @@ scene_draw :: proc(scene: ^Scene, frame: gpu.Frame, camera: Camera, plane: fligh
 	}
 
 	constants := frame_constants(camera, now, frame.size)
+	constants.sunlight = gpu.buffer_address(scene.device, scene.sunlight)
 	buffer    := scene.frame_constants[frame.index]
 	copy(gpu.buffer_bytes(scene.device, buffer), mem.ptr_to_bytes(&constants))
 	frame_address := gpu.buffer_address(scene.device, buffer)
@@ -185,12 +199,15 @@ scene_draw :: proc(scene: ^Scene, frame: gpu.Frame, camera: Camera, plane: fligh
 		vertices = gpu.buffer_address(scene.device, scene.box_vertices),
 	}
 	for place in PLACES {
-		sea_level := earth.position(earth.location_degrees(place.latitude, place.longitude, 0))
-		draw_boxes(cmd, &box_constants, BOXES[:], sea_level - camera.position, earth.orientation(earth.axes(sea_level)))
+		base := earth.position(earth.location_degrees(place.latitude, place.longitude, 0))
+		axes := earth.axes(base)
+		base += axes.up * ground_height(ground, base)
+		draw_boxes(cmd, &box_constants, BOXES[:], base - camera.position, earth.orientation(axes))
 	}
 	draw_boxes(cmd, &box_constants, AIRCRAFT_PARTS[:], plane.position - camera.position, plane.orientation)
 
-	// Drawn late, so the GPU can skip most pixels that are already covered.
+	ground_draw(ground, cmd, frame_address, camera, f64(frame.size.x) / f64(frame.size.y))
+
 	earth_constants := Earth_Constants{frame = frame_address}
 	gpu.cmd_set_pipeline(cmd, scene.earth_pipeline)
 	gpu.cmd_push_constants(cmd, &earth_constants)
@@ -257,9 +274,22 @@ frame_constants :: proc(camera: Camera, now: astronomy.Time, screen: [2]int) -> 
 	full        := (1 - linalg.dot(sun, moon)) / 2
 	c.moon_light = f32(full * full * max(linalg.dot(moon, here.up), 0))
 
+	c.season = f32(season(now))
+	for i in 0..<3 {
+		c.noise_offset[i] = f32(camera.position[i] - math.floor(camera.position[i] / NOISE_PERIOD) * NOISE_PERIOD)
+	}
+
 	stars := astronomy.stars_orientation(now)
 	c.stars_rotation = {f32(stars.x), f32(stars.y), f32(stars.z), f32(stars.w)}
 	return
+}
+
+// From 1, when there is most snow in the north, to -1, when there is most in the south. That is about 8 weeks
+// after the shortest day, as snow piles up during the whole winter.
+season :: proc(now: astronomy.Time) -> f64 {
+	YEAR          :: 365.2425 * SECONDS_PER_DAY
+	FEBRUARY_15TH :: 45 * SECONDS_PER_DAY // since January 1st, 1970
+	return math.cos((f64(now) - FEBRUARY_15TH) / YEAR * math.TAU)
 }
 
 // `position` is where all boxes are relative to, itself relative to the camera. That subtraction happens
