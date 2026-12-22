@@ -1,0 +1,127 @@
+package terrain
+
+import "../earth"
+import "core:math"
+import "core:math/linalg"
+import "core:math/rand"
+import "core:os"
+import "core:testing"
+
+@(private="file")
+distance :: proc(a, b: earth.Location) -> f64 {
+	return linalg.distance(earth.position(a), earth.position(b))
+}
+
+@(test)
+location_to_tile_and_back :: proc(t: ^testing.T) {
+	faces: bit_set[Face]
+	for lat := -90.0; lat <= 90; lat += 7.5 {
+		for lon := -180.0; lon <= 180; lon += 7.5 {
+			for level in ([]u8{0, 5, 11, MAX_LEVEL}) {
+				place := earth.location_degrees(lat, lon, 0)
+				tile, sample := tile_at(place, level)
+				faces += {tile.face}
+				testing.expect(t, sample.x >= 0 && sample.x <= QUADS && sample.y >= 0 && sample.y <= QUADS)
+				error := distance(place, tile_location(tile, sample))
+				testing.expectf(t, error < 1e-6, "%v, %v is off by %v m", lat, lon, error)
+			}
+		}
+	}
+	testing.expect(t, faces == ~{}, "every face should be used")
+}
+
+@(test)
+neighbors_share_their_edge :: proc(t: ^testing.T) {
+	a, b := Tile{.Positive_X, 3, 2, 7}, Tile{.Positive_X, 3, 3, 7}
+	for i in 0..=QUADS {
+		testing.expect(t, distance(tile_location(a, {QUADS, f64(i)}), tile_location(b, {0, f64(i)})) < 1e-6)
+	}
+	// Also around the corner of the cube: from the top of Positive_X to the pole.
+	for i in 0..=QUADS {
+		place := tile_location(a, {f64(i), QUADS})
+		face, point := location_face({place.latitude + 1e-9, place.longitude, 0})
+		testing.expect(t, face == .Positive_Z)
+		testing.expect(t, distance(face_location(face, point), place) < 0.01)
+	}
+}
+
+@(test)
+tiles_are_about_as_large_as_promised :: proc(t: ^testing.T) {
+	for x in u32(0)..<16 {
+		for y in u32(0)..<16 {
+			tile := Tile{.Positive_Y, 4, x, y}
+			spacing := distance(tile_location(tile, {128, 128}), tile_location(tile, {129, 128}))
+			ratio := spacing / level_spacing(4)
+			testing.expectf(t, ratio > 0.7 && ratio < 1.3, "%v x the average", ratio)
+		}
+	}
+}
+
+@(private="file")
+test_heights :: proc(heights: ^Heights) {
+	for &h, i in heights {
+		h = u16(5000 + 3000 * math.sin(f64(i % STRIDE) / 40) * math.cos(f64(i / STRIDE) / 30)) + u16(rand.int_max(4))
+	}
+	for i in 0..<500 { heights[rand.int_max(len(heights))] = u16(rand.uint32()) if i % 2 == 0 else NO_DATA }
+}
+
+@(test)
+compression_loses_nothing :: proc(t: ^testing.T) {
+	before, after := new(Heights, context.temp_allocator), new(Heights, context.temp_allocator)
+	test_heights(before)
+	compressed, err := heights_compress(before, context.temp_allocator)
+	testing.expect_value(t, err, nil)
+	testing.expect_value(t, heights_decompress(compressed, after), nil)
+	testing.expect(t, before^ == after^)
+	testing.expect(t, heights_decompress(compressed[:len(compressed) / 2], after) != nil, "half a tile should be an error")
+}
+
+@(test)
+only_the_sea_is_at_zero :: proc(t: ^testing.T) {
+	header := Header{height_offset = -1050, height_scale = 0.1875}
+	for height in ([]f64{-400, -1, -0.01, 0, 0.01, 1, 3143, 8849}) {
+		stored := sample_to_height(header, height_to_sample(header, height))
+		testing.expectf(t, (stored == 0) == (height == 0), "%v became %v", height, stored)
+		testing.expectf(t, abs(stored - height) < 0.2, "%v became %v", height, stored)
+	}
+	testing.expect(t, math.is_nan(sample_to_height(header, height_to_sample(header, math.nan_f64()))))
+}
+
+@(test)
+write_and_read_region :: proc(t: ^testing.T) {
+	PATH :: "build/test.terrain"
+	tile := Tile{.Negative_Y, 9, 300, 511}
+	before, after := new(Heights, context.temp_allocator), new(Heights, context.temp_allocator)
+	test_heights(before)
+	compressed, _ := heights_compress(before, context.temp_allocator)
+
+	writer, open_err := writer_open(PATH, {min_level = 9, max_level = 9, height_offset = -1000, height_scale = 0.2})
+	defer writer_destroy(&writer)
+	testing.expect_value(t, open_err, nil)
+	testing.expect_value(t, writer_add(&writer, tile, compressed), nil)
+	testing.expect_value(t, writer_finish(&writer, "from a test"), nil)
+	defer os.remove(PATH)
+
+	region, err := region_open(PATH)
+	testing.expect_value(t, err, nil)
+	testing.expect_value(t, region.notice, "from a test")
+	testing.expect_value(t, region_read_tile(region, tile, after), nil)
+	testing.expect(t, before^ == after^)
+	testing.expect_value(t, region_read_tile(region, {}, after), Region_Error.No_Such_Tile)
+	testing.expect(t, abs(sample_to_height(region.header, height_to_sample(region.header, 3143.1)) - 3143.1) < 0.101)
+	region_close(&region)
+
+	// Damage it in a few places. That may be noticed or not, but must never crash.
+	data, _ := os.read_entire_file(PATH, context.temp_allocator)
+	for i in 0..<200 {
+		damaged := make([]u8, len(data), context.temp_allocator)
+		copy(damaged, data)
+		at := rand.int_max(size_of(Header)) if i % 2 == 0 else len(data) - 1 - rand.int_max(60)
+		damaged[at] = u8(rand.uint32())
+		_ = os.write_entire_file(PATH, damaged)
+		if r, damaged_err := region_open(PATH); damaged_err == nil {
+			for key in r.tiles { _ = region_read_tile(r, key, after) }
+			region_close(&r)
+		}
+	}
+}

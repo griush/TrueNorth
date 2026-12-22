@@ -1,0 +1,321 @@
+package terrain
+
+import "base:runtime"
+import "core:compress/deflate"
+import "core:math"
+import "core:mem"
+import "core:os"
+import "core:slice"
+import "core:strings"
+
+/*
+A region file holds the tiles of a part of the world, at several levels:
+
+	Header
+	the tiles, compressed
+	Index_Entry for each tile
+	a text about where the data comes from, which must be shown to whoever uses it
+
+All numbers are little-endian. Region files don't have to cover their tiles completely: samples without data
+are NO_DATA. Then the game uses something less detailed, or another region.
+
+The sea is exactly at height 0, and land never is, as some land is lower than the sea: the Ebro Delta, for example.
+*/
+
+MAGIC   :: [4]u8{'F', 'S', 'T', 'R'}
+VERSION :: 1 // increase with every change of the format
+
+Header :: struct #packed {
+	magic:         [4]u8,
+	version:       u32,
+	samples:       u32, // SAMPLES
+	border:        u32, // BORDER
+	min_level:     u32,
+	max_level:     u32,
+	height_offset: f32, // height in meters = height_offset + height_scale * sample
+	height_scale:  f32,
+	height_zero:   Height_Zero,
+	tile_count:    u32,
+	index_offset:  u64, // bytes from the start of the file
+	notice_size:   u32, // bytes, right after the index
+	_:             u32,
+	area:          Area,
+}
+
+// Where height 0 is.
+Height_Zero :: enum u32 {
+	Ellipsoid, // the smooth shape in package earth
+	EGM2008,   // the real sea level, up to 100 m away from it. For now the game treats them as the same.
+}
+
+// In degrees.
+Area :: struct #packed {
+	south, west, north, east: f64,
+}
+
+Index_Entry :: struct #packed {
+	face:   Face,
+	level:  u8,
+	_:      [2]u8,
+	x, y:   u32,
+	size:   u32, // compressed, in bytes
+	offset: u64, // from the start of the file
+}
+
+// Heights as they are in files, row by row, including the border. `sample_index` tells where each one is.
+Heights :: [STRIDE * STRIDE]u16
+
+NO_DATA :: max(u16)
+
+// `x` and `y` are from -BORDER to QUADS + BORDER.
+sample_index :: proc(x, y: int) -> int {
+	return (y + BORDER) * STRIDE + x + BORDER
+}
+
+Region_Error :: enum {
+	None,
+	Not_A_Region,
+	Wrong_Version, // made by another version of the generator
+	Corrupt,
+	No_Such_Tile,
+}
+
+Error :: union #shared_nil {
+	Region_Error,
+	os.Error,
+	runtime.Allocator_Error,
+	deflate.Error,
+}
+
+Region :: struct {
+	file:   ^os.File,
+	header: Header,
+	notice: string,
+	tiles:  map[Tile]Index_Entry,
+}
+
+@(require_results)
+region_open :: proc(path: string, allocator := context.allocator) -> (region: Region, err: Error) {
+	region.file = os.open(path) or_return
+	defer if err != nil { region_close(&region) }
+	region.tiles.allocator = allocator
+	file_size := u64(os.file_size(region.file) or_return)
+
+	// Other people make these files too, so don't trust any number in them.
+	h := &region.header
+	if file_size < size_of(Header) { return region, .Not_A_Region }
+	_read_all(region.file, mem.ptr_to_bytes(h), 0) or_return
+	if h.magic != MAGIC { return region, .Not_A_Region }
+	if h.version != VERSION { return region, .Wrong_Version }
+
+	index_size := u64(h.tile_count) * size_of(Index_Entry)
+	if h.samples != SAMPLES || h.border != BORDER || h.max_level > MAX_LEVEL || h.min_level > h.max_level ||
+	   h.index_offset > file_size || index_size + u64(h.notice_size) > file_size - h.index_offset ||
+	   !(h.height_scale > 0) {
+		return region, .Corrupt
+	}
+
+	index := make([]Index_Entry, h.tile_count, allocator) or_return
+	defer delete(index, allocator)
+	_read_all(region.file, slice.to_bytes(index), h.index_offset) or_return
+	reserve(&region.tiles, len(index)) or_return
+	for entry in index {
+		if entry.face > max(Face) || entry.level > MAX_LEVEL || entry.x >> entry.level != 0 || entry.y >> entry.level != 0 ||
+		   entry.offset > file_size || u64(entry.size) > file_size - entry.offset || entry.size > size_of(Heights) * 2 {
+			return region, .Corrupt
+		}
+		region.tiles[{entry.face, entry.level, entry.x, entry.y}] = entry
+	}
+
+	notice := make([]u8, h.notice_size, allocator) or_return
+	region.notice = string(notice)
+	_read_all(region.file, notice, h.index_offset + index_size) or_return
+	return
+}
+
+region_close :: proc(region: ^Region) {
+	delete(region.notice, region.tiles.allocator)
+	delete(region.tiles)
+	os.close(region.file)
+	region^ = {}
+}
+
+// Can be called from several threads at the same time.
+@(require_results)
+region_read_tile :: proc(region: Region, tile: Tile, heights: ^Heights) -> Error {
+	entry, found := region.tiles[tile]
+	if !found { return .No_Such_Tile }
+	compressed := make([]u8, entry.size, context.temp_allocator) or_return
+	_read_all(region.file, compressed, entry.offset) or_return
+	return heights_decompress(compressed, heights)
+}
+
+height_to_sample :: proc(header: Header, meters: f64) -> u16 {
+	if math.is_nan(meters) { return NO_DATA }
+	sample := math.round((meters - f64(header.height_offset)) / f64(header.height_scale))
+	if meters != 0 && f64(header.height_offset) + f64(header.height_scale) * sample == 0 {
+		sample += math.sign(meters) // don't let rounding turn land into sea
+	}
+	return u16(clamp(sample, 0, f64(NO_DATA - 1)))
+}
+
+sample_to_height :: proc(header: Header, sample: u16) -> f64 {
+	if sample == NO_DATA { return math.nan_f64() }
+	return f64(header.height_offset) + f64(header.height_scale) * f64(sample)
+}
+
+// Between samples, it's a mix of the 4 around it. NaN where there is no data. `sample` is as in `tile_at`.
+height_in_tile :: proc(header: Header, heights: ^Heights, sample: [2]f64) -> f64 {
+	x := clamp(int(sample.x), 0, QUADS - 1)
+	y := clamp(int(sample.y), 0, QUADS - 1)
+	t := sample - {f64(x), f64(y)}
+	at :: proc(header: Header, heights: ^Heights, x, y: int) -> f64 {
+		return sample_to_height(header, heights[sample_index(x, y)])
+	}
+	low  := math.lerp(at(header, heights, x, y),     at(header, heights, x + 1, y),     t.x)
+	high := math.lerp(at(header, heights, x, y + 1), at(header, heights, x + 1, y + 1), t.x)
+	return math.lerp(low, high, t.y)
+}
+
+/*
+General compression looks for repeated bytes, and heights have few of those. But they are predictable from
+their neighbors, so we only store how wrong a prediction is. Most of those are tiny numbers, which compress well.
+
+The prediction (from the JPEG-LS image format) continues the slope of the neighbors, unless there is an edge.
+*/
+@(private)
+_predict :: proc "contextless" (heights: ^Heights, i: int) -> u16 {
+	x, y := i % STRIDE, i / STRIDE
+	if i == 0 { return 0 }
+	if y == 0 { return heights[i - 1] }
+	if x == 0 { return heights[i - STRIDE] }
+	left, below, corner := heights[i - 1], heights[i - STRIDE], heights[i - STRIDE - 1]
+	switch {
+	case corner >= max(left, below): return min(left, below)
+	case corner <= min(left, below): return max(left, below)
+	}
+	return left + below - corner
+}
+
+@(require_results)
+heights_compress :: proc(heights: ^Heights, allocator := context.allocator) -> (compressed: []u8, err: Error) {
+	N :: len(Heights)
+	split := make([]u8, N * 2, context.temp_allocator) or_return
+	for h, i in heights {
+		wrong := h - _predict(heights, i) // may wrap around, which `heights_decompress` undoes
+
+		// Negative numbers would have all their high bits set. Move the sign to the lowest bit: 0, -1, 1, -2, 2...
+		zigzag := (wrong << 1) ~ u16(i16(wrong) >> 15)
+
+		// All low bytes first, as the high ones are nearly all 0.
+		split[i]     = u8(zigzag)
+		split[i + N] = u8(zigzag >> 8)
+	}
+	out := make([dynamic]u8, allocator)
+	if deflate_err := deflate.compress_raw_to_dynamic(&out, split, .Best, {}, .Filtered); deflate_err != nil {
+		delete(out)
+		return nil, deflate_err
+	}
+	return out[:], nil
+}
+
+@(require_results)
+heights_decompress :: proc(compressed: []u8, heights: ^Heights) -> Error {
+	N :: len(Heights)
+	split := make([dynamic]u8, context.temp_allocator)
+	deflate.decompress_raw(&split, compressed, N * 2, {max_output_size = N * 2}, context.temp_allocator) or_return
+	if len(split) != N * 2 { return .Corrupt }
+
+	for &h, i in heights {
+		zigzag := u16(split[i]) | u16(split[i + N]) << 8
+		h = _predict(heights, i) + ((zigzag >> 1) ~ -(zigzag & 1))
+	}
+	return nil
+}
+
+// Writes a region file. Nothing is at `path` until `writer_finish`, so there are never half files.
+Writer :: struct {
+	file:       ^os.File,
+	path:       string,
+	unfinished: string, // path
+	header:     Header,
+	index:      [dynamic]Index_Entry,
+	offset:     u64,
+}
+
+@(require_results)
+writer_open :: proc(path: string, header: Header, allocator := context.allocator) -> (writer: Writer, err: Error) {
+	writer.path       = strings.clone(path, allocator) or_return
+	writer.unfinished = strings.concatenate({path, ".unfinished"}, allocator) or_return
+	writer.header     = header
+	writer.index      = make([dynamic]Index_Entry, allocator)
+	writer.offset     = size_of(Header) // filled in at the end
+	writer.file       = os.create(writer.unfinished) or_return
+	return
+}
+
+@(require_results)
+writer_add :: proc(writer: ^Writer, tile: Tile, compressed: []u8) -> Error {
+	_write_all(writer.file, compressed, writer.offset) or_return
+	append(&writer.index, Index_Entry{
+		face = tile.face, level = tile.level, x = tile.x, y = tile.y,
+		size = u32(len(compressed)), offset = writer.offset,
+	}) or_return
+	writer.offset += u64(len(compressed))
+	return nil
+}
+
+@(require_results)
+writer_finish :: proc(writer: ^Writer, notice: string) -> Error {
+	h := &writer.header
+	h.magic        = MAGIC
+	h.version      = VERSION
+	h.samples      = SAMPLES
+	h.border       = BORDER
+	h.tile_count   = u32(len(writer.index))
+	h.index_offset = writer.offset
+	h.notice_size  = u32(len(notice))
+
+	index := slice.to_bytes(writer.index[:])
+	_write_all(writer.file, index, writer.offset) or_return
+	_write_all(writer.file, transmute([]u8)notice, writer.offset + u64(len(index))) or_return
+	_write_all(writer.file, mem.ptr_to_bytes(h), 0) or_return
+	os.close(writer.file) or_return
+	writer.file = nil
+	os.rename(writer.unfinished, writer.path) or_return
+	return nil
+}
+
+// Always needed, also after errors.
+writer_destroy :: proc(writer: ^Writer) {
+	if writer.file != nil { os.close(writer.file) }
+	allocator := writer.index.allocator
+	delete(writer.path, allocator)
+	delete(writer.unfinished, allocator)
+	delete(writer.index)
+	writer^ = {}
+}
+
+// Reading and writing may stop halfway, and must then be continued.
+@(private)
+_read_all :: proc(file: ^os.File, data: []u8, offset: u64) -> Error {
+	data, offset := data, offset
+	for len(data) > 0 {
+		n := os.read_at(file, data, i64(offset)) or_return
+		if n == 0 { return .Corrupt }
+		data = data[n:]
+		offset += u64(n)
+	}
+	return nil
+}
+
+@(private)
+_write_all :: proc(file: ^os.File, data: []u8, offset: u64) -> Error {
+	data, offset := data, offset
+	for len(data) > 0 {
+		n := os.write_at(file, data, i64(offset)) or_return
+		data = data[n:]
+		offset += u64(n)
+	}
+	return nil
+}

@@ -1,0 +1,293 @@
+/*
+Makes region files for fsim: real terrain for a part of the world. See `USAGE`.
+*/
+package terrain_tool
+
+import "../../earth"
+import "../../terrain"
+import "core:fmt"
+import "core:math"
+import "core:os"
+import "core:slice"
+import "core:strconv"
+import "core:strings"
+import "core:sync"
+import "core:thread"
+import "core:time"
+
+USAGE :: `Makes terrain for fsim from the Copernicus height data, which it downloads.
+
+	terrain <south> <west> <north> <east> <file> [level]
+		Makes a region file. The area is in degrees. Each level more is twice as detailed and up to 4 times as
+		large; the default is 11, with a height every 20 m. Downloads are kept in data/cache.
+		Catalonia: terrain 40.5 0.1 42.9 3.4 data/catalonia.terrain
+
+	terrain info <file> [<latitude> <longitude>]
+		Shows what is in a region file, and the height of a place.
+`
+
+CACHE         :: "data/cache/copernicus-30m"
+DEFAULT_LEVEL :: 11
+
+// Less detailed levels cover so much that they come from the whole Earth in the game itself.
+MIN_LEVEL :: 4
+
+main :: proc() {
+	args := os.args[1:]
+	ok: bool
+	switch {
+	case (len(args) == 2 || len(args) == 4) && args[0] == "info":
+		ok = info(args[1], args[2:])
+	case len(args) == 5 || len(args) == 6:
+		area: [4]f64
+		level := DEFAULT_LEVEL
+		valid := true
+		for &value, i in area {
+			parsed := strconv.parse_f64(args[i]) or_else math.nan_f64()
+			value = parsed
+			valid &&= !math.is_nan(parsed)
+		}
+		if len(args) == 6 { level = strconv.parse_int(args[5]) or_else -1 }
+		a := terrain.Area{area[0], area[1], area[2], area[3]}
+		valid &&= a.south >= -90 && a.south < a.north && a.north <= 90 && a.west >= -180 && a.west < a.east && a.east <= 180
+		valid &&= level >= MIN_LEVEL && level <= 13
+		if !valid {
+			fmt.eprintln("The area or level is not valid.\n")
+			break
+		}
+		ok = generate(a, args[4], u8(level))
+		if !ok { os.exit(1) }
+	}
+	if !ok {
+		fmt.eprint(USAGE)
+		os.exit(1)
+	}
+}
+
+// Calls `work` for 0 to count - 1, on several threads at the same time, and waits until all are done.
+parallel :: proc(count, threads: int, data: ^$T, work: proc(data: ^T, index: int)) {
+	Shared :: struct {
+		data:  ^T,
+		work:  proc(data: ^T, index: int),
+		next:  int,
+		count: int,
+	}
+	shared := Shared{data, work, 0, count}
+	pool := make([]^thread.Thread, threads)
+	defer delete(pool)
+	for &t in pool {
+		t = thread.create_and_start_with_poly_data(&shared, proc(shared: ^Shared) {
+			for {
+				index := sync.atomic_add(&shared.next, 1)
+				if index >= shared.count { break }
+				shared.work(shared.data, index)
+				free_all(context.temp_allocator)
+			}
+		}, context)
+	}
+	for t in pool {
+		thread.join(t)
+		thread.destroy(t)
+	}
+}
+
+generate :: proc(area: terrain.Area, path: string, level: u8) -> (ok: bool) {
+	start := time.tick_now()
+	tiles := tiles_in(area, level)
+	defer delete(tiles)
+
+	source := Source{new([180][360]Square)}
+	load(source, area, level) or_return
+
+	fmt.printfln("Making %d tiles...", len(tiles))
+	Job :: struct {
+		source:  Source,
+		tiles:   []terrain.Tile,
+		writer:  terrain.Writer,
+		mutex:   sync.Mutex, // for everything below, and `writer`
+		done:    int,
+		err:     terrain.Error,
+	}
+	job := Job{source = source, tiles = tiles}
+	open_err: terrain.Error
+	job.writer, open_err = terrain.writer_open(path, {
+		min_level     = MIN_LEVEL,
+		max_level     = u32(level),
+		// Up to 11,237 m, in steps of 19 cm. The measurements are off by more than that. These numbers are exact
+		// in f32, also at height 0, which means sea.
+		height_offset = -1050,
+		height_scale  = 0.1875,
+		height_zero   = .EGM2008,
+		area          = area,
+	})
+	defer terrain.writer_destroy(&job.writer)
+	if open_err != nil {
+		fmt.eprintfln("cannot write %s: %v", path, open_err)
+		return
+	}
+
+	parallel(len(tiles), os.get_processor_core_count(), &job, proc(job: ^Job, index: int) {
+		heights := new(terrain.Heights, context.temp_allocator)
+		compressed: []u8
+		err: terrain.Error
+		has_data := tile_heights(job.source, job.writer.header, job.tiles[index], heights)
+		if has_data {
+			compressed, err = terrain.heights_compress(heights, context.temp_allocator)
+		}
+
+		sync.guard(&job.mutex)
+		if err == nil && has_data { err = terrain.writer_add(&job.writer, job.tiles[index], compressed) }
+		if err != nil { job.err = err }
+		job.done += 1
+		if job.done % 500 == 0 { fmt.printfln("  %d", job.done) }
+	})
+	if job.err == nil { job.err = terrain.writer_finish(&job.writer, NOTICE) }
+	if job.err != nil {
+		fmt.eprintfln("cannot write %s: %v", path, job.err)
+		return
+	}
+	fmt.printfln("%s: %.1f MB, in %.0f s", path, f64(job.writer.offset) / 1e6, time.duration_seconds(time.tick_since(start)))
+	return true
+}
+
+// All tiles that are at least partly in the area, for all levels. The least detailed come first.
+tiles_in :: proc(area: terrain.Area, max_level: u8) -> []terrain.Tile {
+	found: map[terrain.Tile]struct{}
+	defer delete(found)
+
+	// Walk over the area in steps much smaller than a tile, and see on which one we are.
+	step := terrain.level_spacing(max_level) * terrain.QUADS / 111_200 / 8 // degrees
+	rows := int(math.ceil((area.north - area.south) / step))
+	for row in 0..=rows {
+		latitude := math.lerp(area.south, area.north, f64(row) / f64(rows))
+		width    := (area.east - area.west) * max(math.cos(math.to_radians(latitude)), 0.001)
+		columns  := int(math.ceil(width / step))
+		for column in 0..=columns {
+			longitude := math.lerp(area.west, area.east, f64(column) / f64(columns))
+			tile, _ := terrain.tile_at(earth.location_degrees(latitude, longitude, 0), max_level)
+			for (tile not_in found) {
+				found[tile] = {}
+				if tile.level == MIN_LEVEL { break }
+				tile = terrain.tile_parent(tile)
+			}
+		}
+	}
+
+	tiles := make([]terrain.Tile, len(found))
+	i := 0
+	for tile in found {
+		tiles[i] = tile
+		i += 1
+	}
+	slice.sort_by(tiles, proc(a, b: terrain.Tile) -> bool {
+		if a.level != b.level { return a.level < b.level }
+		if a.face  != b.face  { return a.face  < b.face }
+		return a.y < b.y if a.y != b.y else a.x < b.x
+	})
+	return tiles
+}
+
+// Downloads and reads all squares of the area.
+load :: proc(source: Source, area: terrain.Area, level: u8) -> (ok: bool) {
+	if err := os.make_directory_all(CACHE); err != nil && err != .Exist {
+		fmt.eprintfln("cannot make the folder %s: %v", CACHE, err)
+		return
+	}
+	download(SERVER   + "/tileList.txt", CACHE + "/list.txt")     or_return
+	download(SERVER90 + "/tileList.txt", CACHE + "/list-90m.txt") or_return
+	list, list_err     := os.read_entire_file(CACHE + "/list.txt", context.allocator)
+	list90, list90_err := os.read_entire_file(CACHE + "/list-90m.txt", context.allocator)
+	if list_err != nil || list90_err != nil { return }
+	defer { delete(list); delete(list90) }
+
+	// Tiles stick out of the area, so go a bit further than its edge.
+	margin := terrain.level_spacing(level) * terrain.QUADS * 1.5 / 111_200 // degrees
+	middle := max(abs(area.south), abs(area.north))
+	margin_east := margin / max(math.cos(math.to_radians(middle)), 0.05)
+	first_row    := clamp(int(math.floor(90 - area.north - margin)), 0, 179)
+	last_row     := clamp(int(math.floor(90 - area.south + margin)), 0, 179)
+	first_column := int(math.floor(area.west + 180 - margin_east))
+	last_column  := int(math.floor(area.east + 180 + margin_east))
+
+	Job :: struct {
+		source: Source,
+		wanted: [dynamic][2]int, // row, column
+		failed: bool,
+	}
+	job := Job{source = source}
+	defer delete(job.wanted)
+	for row in first_row..=last_row {
+		for c in first_column..=last_column {
+			column := c %% 360
+			square := &source.squares[row][column]
+			switch {
+			case square.kind != .Not_Loaded: // twice, when going around the whole Earth
+			case strings.contains(string(list), square_name(row, column, 10)):
+				if !slice.contains(job.wanted[:], [2]int{row, column}) { append(&job.wanted, [2]int{row, column}) }
+			case strings.contains(string(list90), square_name(row, column, 30)):
+				square.kind = .Missing
+				fmt.printfln("Warning: %s is not public, so it will have no data.", square_name(row, column, 10))
+			case:
+				square.kind = .Sea
+			}
+		}
+	}
+
+	fmt.printfln("Getting %d squares of source data, about 40 MB each and 70 MB in memory...", len(job.wanted))
+	path :: proc(square: [2]int) -> string {
+		return fmt.tprintf(CACHE + "/%s.tif", square_name(square[0], square[1], 10))
+	}
+	parallel(len(job.wanted), 4, &job, proc(job: ^Job, index: int) {
+		square := job.wanted[index]
+		name := square_name(square[0], square[1], 10)
+		if !download(fmt.tprintf(SERVER + "/%s/%s.tif", name, name), path(square)) {
+			sync.atomic_store(&job.failed, true)
+		}
+	})
+	if job.failed { return }
+	parallel(len(job.wanted), min(os.get_processor_core_count(), 8), &job, proc(job: ^Job, index: int) {
+		square := job.wanted[index]
+		if !square_load(&job.source.squares[square[0]][square[1]], path(square), columns(square[0])) {
+			fmt.eprintfln("cannot read %s. If you delete it, it will be downloaded again.", path(square))
+			sync.atomic_store(&job.failed, true)
+		}
+	})
+	return !job.failed
+}
+
+info :: proc(path: string, place: []string) -> (ok: bool) {
+	region, err := terrain.region_open(path)
+	if err != nil {
+		fmt.eprintfln("cannot open %s: %v", path, err)
+		os.exit(1)
+	}
+	defer terrain.region_close(&region)
+	h := region.header
+
+	if len(place) == 0 {
+		fmt.printfln("Area: %v to %v north, %v to %v east", h.area.south, h.area.north, h.area.west, h.area.east)
+		for level in h.min_level..=h.max_level {
+			count, size: int
+			for tile, entry in region.tiles {
+				if u32(tile.level) == level {
+					count += 1
+					size  += int(entry.size)
+				}
+			}
+			fmt.printfln("Level %2d: a height every %6.0f m, %5d tiles, %6.1f MB", level, terrain.level_spacing(u8(level)), count, f64(size) / 1e6)
+		}
+		fmt.println(region.notice)
+		return true
+	}
+
+	latitude  := strconv.parse_f64(place[0]) or_return
+	longitude := strconv.parse_f64(place[1]) or_return
+	heights := new(terrain.Heights)
+	defer free(heights)
+	for level := int(h.max_level); level >= int(h.min_level); level -= 1 {
+		tile, sample := terrain.tile_at(earth.location_degrees(latitude, longitude, 0), u8(level))
+		if terrain.region_read_tile(region, tile, heights) != nil { continue }
+		fmt.printfln("Level %2d: %.1f m", level, terrain.height_in_tile(h, heights, sample))
+	}
+	return true
+}

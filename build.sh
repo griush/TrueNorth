@@ -1,15 +1,21 @@
 #!/bin/sh
 # Usage: ./build.sh [release] [run]
 #        ./build.sh test
+#        ./build.sh terrain     (the generator: build/terrain)
 set -eu
 cd "$(dirname "$0")"
 
 if [ "${1:-}" = test ]; then
 	mkdir -p build
-	for package in flight earth astronomy; do
+	for package in flight earth astronomy terrain; do
 		odin test $package -out:build/${package}_test -vet -strict-style
 	done
 	exit
+fi
+
+if [ "${1:-}" = terrain ]; then
+	mkdir -p build
+	exec odin build tools/terrain -out:build/terrain -vet -strict-style -o:speed
 fi
 
 flags="-debug"
