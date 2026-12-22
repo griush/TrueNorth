@@ -8,7 +8,7 @@ like a weathervane, instead of calculating the torque of every surface.
 Units are SI, angles are radians. The plane's own ("body") axes are x = right, y = forward, z = up.
 Aviation literature uses x = forward, y = right, z = down: convert when copying data from it.
 
-This package knows nothing about windows, graphics or which plane it is simulating.
+This package knows nothing about windows, graphics, or which plane and planet it is simulating.
 */
 package flight
 
@@ -48,7 +48,7 @@ Params :: struct {
 
 // Changes during flight. Copying it is enough to save, restore or blend it.
 State :: struct {
-	position:         [3]f64, // m, world
+	position:         [3]f64, // m, world. Any axes will do, as long as they are the same everywhere.
 	velocity:         [3]f64, // m/s, world. Relative to the ground, not to the air.
 	orientation:      quaternion256, // takes body axes to world axes
 	angular_velocity: [3]f64, // rad/s, around the body axes
@@ -70,9 +70,11 @@ Readings :: struct {
 	velocity:        [3]f64, // relative to the air, in body axes
 }
 
-// Level flight. `heading` is like a compass: 0 = north, pi/2 = east.
-state_make :: proc(position: [3]f64, heading, airspeed: f64) -> State {
-	orientation := linalg.quaternion_angle_axis_f64(-heading, {0, 0, 1})
+/*
+Flying straight ahead. `orientation` takes the plane's axes to world axes, so (0, 1, 0) turned by it is where
+the nose points to.
+*/
+state_make :: proc(position: [3]f64, orientation: quaternion256, airspeed: f64) -> State {
 	return {
 		position    = position,
 		velocity    = linalg.quaternion256_mul_vector3(orientation, [3]f64{0, airspeed, 0}),
@@ -93,14 +95,15 @@ readings :: proc(state: State, air: Air) -> (r: Readings) {
 }
 
 // Advances the simulation by `dt`. Always use the same small `dt`, or planes fly differently on every computer.
-step :: proc(state: ^State, params: Params, controls: Controls, air: Air, dt: f64) {
+step :: proc(state: ^State, params: Params, controls: Controls, environment: Environment, dt: f64) {
+	air := environment.air
 	r := readings(state^, air)
 
 	force := aerodynamic_force(params, r, air.density)
 	force.y += thrust(params, controls.throttle, r.velocity.y, air.density)
 
 	acceleration := linalg.quaternion256_mul_vector3(state.orientation, force) / params.mass
-	acceleration.z -= GRAVITY
+	acceleration += environment.gravity + environment.coriolis
 
 	// "Semi-implicit Euler": first the velocity, and then the position with the *new* velocity. The other
 	// way around slowly adds energy out of nowhere, for the same amount of work.

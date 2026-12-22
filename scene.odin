@@ -1,13 +1,13 @@
 package fsim
 
+import "astronomy"
 import "core:math"
 import "core:math/linalg"
+import "core:mem"
 import "core:slice"
+import "earth"
 import "flight"
 import "forge:gpu"
-
-// An Earth radius away from the origin, where f32 positions would visibly shake.
-SCENE_CENTER :: [3]f64{6_378_137, 0, 0}
 
 Box :: struct {
 	position: [3]f64, // center of the base, relative to what it's part of
@@ -15,7 +15,7 @@ Box :: struct {
 	color:    [3]f32,
 }
 
-// Relative to SCENE_CENTER.
+// Something to see at every place in PLACES until there is terrain: x = east, y = north, z = up.
 BOXES := [?]Box{
 	{{   0,   10, 0}, {  1,   1,    1}, {0.80, 0.15, 0.10}},
 	{{   3,   14, 0}, {  2,   2,    2}, {0.90, 0.60, 0.10}},
@@ -39,14 +39,14 @@ AIRCRAFT_PARTS := [?]Box{
 	{{ 1.2,  0.2, -1.30}, { 0.2, 0.4, 0.60}, {0.15, 0.15, 0.15}}, // right wheel
 }
 
-// Structs from here to the end must match those with the same names in shaders/.
+// Structs from here to `Scene` must match those with the same names in shaders/.
 Box_Vertex :: struct {
 	position: [3]f32,
 	normal:   [3]f32, // which way the surface faces, for lighting
 }
 
 Box_Constants :: struct {
-	camera:   matrix[4, 4]f32,
+	frame:    gpu.Address,
 	vertices: gpu.Address,
 	rotation: [4]f32, // quaternion: x, y, z, w
 	position: [3]f32, // relative to the camera
@@ -54,58 +54,109 @@ Box_Constants :: struct {
 	color:    [3]f32,
 }
 
-Ground_Constants :: struct {
-	right:       [3]f32, // to the right edge of the screen, at 1 meter from the camera
-	up:          [3]f32, // to the top edge
-	forward:     [3]f32,
-	grid_offset: [2]f32, // camera position within the grid
-	height:      f32,    // of the camera above the ground
-	near:        f32,
+Earth_Constants :: struct {
+	frame: gpu.Address,
 }
 
-// The ground's pattern repeats every this many meters.
-GRID_PERIOD :: 1000
+Stars_Constants :: struct {
+	frame: gpu.Address,
+	stars: gpu.Address,
+}
+
+Star :: struct {
+	direction: [3]f32,
+	magnitude: f32,
+	color:     [3]f32,
+}
+
+// Explained in shaders/common/frame.slang.
+Frame_Constants :: struct {
+	camera:           matrix[4, 4]f32,
+	stars_rotation:   [4]f32,
+	right:            [3]f32,
+	near:             f32,
+	up:               [3]f32,
+	height:           f32,
+	forward:          [3]f32,
+	screen_height:    f32,
+	screen_size:      [2]f32,
+
+	stretched_up:     [3]f32,
+	stretched_radius: f32,
+	stretched_height: f32,
+	surface_term:     f32,
+
+	east:             [3]f32,
+	local_up:         [3]f32,
+	from_axis:        [3]f32,
+	axis_distance:    f32,
+	normal_radius:    f32,
+	sin_latitude:     f32,
+	cos_latitude:     f32,
+	map_fine:         [2]f32,
+	map_coarse:       [2]f32,
+
+	sun_direction:    [3]f32,
+	moon_light:       f32,
+	moon_direction:   [3]f32,
+	moon_size:        f32,
+}
+
+// Every star visible to the naked eye. Made by tools/stars.
+STARS := #load("assets/stars.bin", []Star)
 
 Scene :: struct {
-	device:          ^gpu.Device,
-	box_pipeline:    gpu.Pipeline,
-	ground_pipeline: gpu.Pipeline,
-	box_vertices:    gpu.Buffer,
-	depth:           gpu.Texture,
-	depth_size:      [2]int,
+	device:         ^gpu.Device,
+	box_pipeline:   gpu.Pipeline,
+	earth_pipeline: gpu.Pipeline,
+	stars_pipeline: gpu.Pipeline,
+	box_vertices:   gpu.Buffer,
+	stars:          gpu.Buffer,
+	// One for each frame that can be in flight, as the GPU may still be reading the previous one.
+	frame_constants: [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
+	depth:          gpu.Texture,
+	depth_size:     [2]int,
 }
 
 // Nothing to clean up on errors: destroying the device takes care of it.
 scene_create :: proc(device: ^gpu.Device, color_format: gpu.Format) -> (scene: Scene, err: gpu.Error) {
 	scene.device = device
 
-	scene.box_pipeline = gpu.pipeline_create(device, {
-		shader         = #load("build/shaders/box.spv", []u32),
+	desc := gpu.Pipeline_Desc{
 		vertex_entry   = "vertex_main",
 		fragment_entry = "fragment_main",
 		color_formats  = {color_format},
 		depth_format   = .D32_Float,
-		depth_compare  = .Greater, // reversed-Z: greater is nearer
 		depth_write    = true,
-	}) or_return
+	}
 
-	scene.ground_pipeline = gpu.pipeline_create(device, {
-		shader         = #load("build/shaders/ground.spv", []u32),
-		vertex_entry   = "vertex_main",
-		fragment_entry = "fragment_main",
-		color_formats  = {color_format},
-		depth_format   = .D32_Float,
-		depth_compare  = .Greater_Equal, // the sky has depth 0, which is also the clear value
-		depth_write    = true,
-	}) or_return
+	desc.shader        = #load("build/shaders/box.spv", []u32)
+	desc.depth_compare = .Greater // reversed-Z: greater is nearer
+	scene.box_pipeline = gpu.pipeline_create(device, desc) or_return
+
+	desc.shader          = #load("build/shaders/earth.spv", []u32)
+	desc.depth_compare   = .Greater_Equal // the sky has depth 0, which is also the clear value
+	scene.earth_pipeline = gpu.pipeline_create(device, desc) or_return
+
+	desc.shader          = #load("build/shaders/stars.spv", []u32)
+	desc.depth_write     = false
+	desc.blend           = .Add
+	scene.stars_pipeline = gpu.pipeline_create(device, desc) or_return
 
 	vertices := box_vertices()
 	scene.box_vertices = gpu.buffer_create(device, size_of(vertices)) or_return
 	copy(gpu.buffer_bytes(device, scene.box_vertices), slice.to_bytes(vertices[:]))
+
+	scene.stars = gpu.buffer_create(device, slice.size(STARS)) or_return
+	copy(gpu.buffer_bytes(device, scene.stars), slice.to_bytes(STARS))
+
+	for &buffer in scene.frame_constants {
+		buffer = gpu.buffer_create(device, size_of(Frame_Constants)) or_return
+	}
 	return
 }
 
-scene_draw :: proc(scene: ^Scene, frame: gpu.Frame, camera: Camera, plane: flight.State) -> gpu.Error {
+scene_draw :: proc(scene: ^Scene, frame: gpu.Frame, camera: Camera, plane: flight.State, now: astronomy.Time) -> gpu.Error {
 	// The depth target must be as large as the window.
 	if scene.depth_size != frame.size {
 		if scene.depth != {} {
@@ -117,43 +168,98 @@ scene_draw :: proc(scene: ^Scene, frame: gpu.Frame, camera: Camera, plane: fligh
 		scene.depth_size = frame.size
 	}
 
-	aspect := f64(frame.size.x) / f64(frame.size.y)
-	cmd := frame.cmd
+	constants := frame_constants(camera, now, frame.size)
+	buffer    := scene.frame_constants[frame.index]
+	copy(gpu.buffer_bytes(scene.device, buffer), mem.ptr_to_bytes(&constants))
+	frame_address := gpu.buffer_address(scene.device, buffer)
 
+	cmd := frame.cmd
 	gpu.cmd_begin_rendering(cmd, frame.size,
-		{{texture = frame.target, load_op = .Dont_Care}}, // the ground and sky cover everything
+		{{texture = frame.target, load_op = .Dont_Care}}, // the Earth and sky cover everything
 		gpu.Depth_Target{texture = scene.depth, load_op = .Clear, clear_depth = 0},
 	)
 
 	gpu.cmd_set_pipeline(cmd, scene.box_pipeline)
 	box_constants := Box_Constants{
-		camera   = camera_matrix(camera, aspect),
+		frame    = frame_address,
 		vertices = gpu.buffer_address(scene.device, scene.box_vertices),
 	}
-	draw_boxes(cmd, &box_constants, BOXES[:],          SCENE_CENTER   - camera.position, 1)
+	for place in PLACES {
+		sea_level := earth.position(earth.location_degrees(place.latitude, place.longitude, 0))
+		draw_boxes(cmd, &box_constants, BOXES[:], sea_level - camera.position, earth.orientation(earth.axes(sea_level)))
+	}
 	draw_boxes(cmd, &box_constants, AIRCRAFT_PARTS[:], plane.position - camera.position, plane.orientation)
 
-	// Drawn last, so the GPU can skip most pixels that are already covered.
-	axes   := camera_axes(camera)
-	extent := camera_extent(camera, aspect)
-	ground_constants := Ground_Constants{
-		right       = vec3_f32(axes.right * extent.x),
-		up          = vec3_f32(axes.up    * extent.y),
-		forward     = vec3_f32(axes.forward),
-		// Same idea: the shader only needs to know where in the repeating pattern we are.
-		grid_offset = {
-			f32(math.mod(camera.position.x - SCENE_CENTER.x, GRID_PERIOD)),
-			f32(math.mod(camera.position.y - SCENE_CENTER.y, GRID_PERIOD)),
-		},
-		height      = f32(camera.position.z - SCENE_CENTER.z),
-		near        = f32(camera.near),
-	}
-	gpu.cmd_set_pipeline(cmd, scene.ground_pipeline)
-	gpu.cmd_push_constants(cmd, &ground_constants)
+	// Drawn late, so the GPU can skip most pixels that are already covered.
+	earth_constants := Earth_Constants{frame = frame_address}
+	gpu.cmd_set_pipeline(cmd, scene.earth_pipeline)
+	gpu.cmd_push_constants(cmd, &earth_constants)
 	gpu.cmd_draw(cmd, 3)
+
+	stars_constants := Stars_Constants{
+		frame = frame_address,
+		stars = gpu.buffer_address(scene.device, scene.stars),
+	}
+	gpu.cmd_set_pipeline(cmd, scene.stars_pipeline)
+	gpu.cmd_push_constants(cmd, &stars_constants)
+	gpu.cmd_draw(cmd, len(STARS) * 6)
 
 	gpu.cmd_end_rendering(cmd)
 	return nil
+}
+
+// Everything that needs the precision of f64 is calculated here, so that shaders only get small numbers.
+frame_constants :: proc(camera: Camera, now: astronomy.Time, screen: [2]int) -> (c: Frame_Constants) {
+	aspect   := f64(screen.x) / f64(screen.y)
+	axes     := camera_axes(camera)
+	extent   := camera_extent(camera, aspect)
+	here     := earth.axes(camera.position)
+	location := earth.location(camera.position)
+
+	c.camera        = camera_matrix(camera, aspect)
+	c.right         = vec3_f32(axes.right * extent.x)
+	c.up            = vec3_f32(axes.up    * extent.y)
+	c.forward       = vec3_f32(axes.forward)
+	c.near          = f32(camera.near)
+	c.height        = f32(location.height)
+	c.screen_size   = {f32(screen.x), f32(screen.y)}
+	c.screen_height = f32(screen.y)
+
+	// Space stretched along the Earth's axis until the Earth is a sphere. See atmosphere.slang.
+	stretched := camera.position * [3]f64{1, 1, earth.EQUATOR_RADIUS / earth.POLE_RADIUS}
+	radius    := linalg.length(stretched)
+	c.stretched_up     = vec3_f32(stretched / radius)
+	c.stretched_radius = f32(radius)
+	c.stretched_height = f32(radius - earth.EQUATOR_RADIUS)
+	c.surface_term     = f32((radius - earth.EQUATOR_RADIUS) * (radius + earth.EQUATOR_RADIUS))
+
+	sin_lat, cos_lat := math.sincos(location.latitude)
+	normal_radius    := earth.normal_radius(location.latitude)
+	c.east          = vec3_f32(here.east)
+	c.local_up      = vec3_f32(here.up)
+	c.from_axis     = {f32(math.cos(location.longitude)), f32(math.sin(location.longitude)), 0}
+	c.axis_distance = f32(normal_radius * cos_lat)
+	c.normal_radius = f32(normal_radius)
+	c.sin_latitude  = f32(sin_lat)
+	c.cos_latitude  = f32(cos_lat)
+	degrees := [2]f64{location.longitude, location.latitude} * math.DEG_PER_RAD
+	c.map_fine      = {f32(math.mod(degrees.x, 0.01)), f32(math.mod(degrees.y, 0.01))}
+	c.map_coarse    = {f32(math.mod(degrees.x, 10)),   f32(math.mod(degrees.y, 10))}
+
+	sun  := linalg.normalize(astronomy.sun_position(now) - camera.position)
+	moon := astronomy.moon_position(now) - camera.position
+	moon_distance  := linalg.length(moon)
+	moon           /= moon_distance
+	c.sun_direction  = vec3_f32(sun)
+	c.moon_direction = vec3_f32(moon)
+	c.moon_size      = f32(min(astronomy.MOON_RADIUS / moon_distance, 1))
+	// The half that faces the Sun is lit, and we see more of it the further the two are apart in the sky.
+	full        := (1 - linalg.dot(sun, moon)) / 2
+	c.moon_light = f32(full * full * max(linalg.dot(moon, here.up), 0))
+
+	stars := astronomy.stars_orientation(now)
+	c.stars_rotation = {f32(stars.x), f32(stars.y), f32(stars.z), f32(stars.w)}
+	return
 }
 
 // `position` is where all boxes are relative to, itself relative to the camera. That subtraction happens

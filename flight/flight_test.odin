@@ -18,12 +18,13 @@ readings_for :: proc(velocity: [3]f64) -> Readings {
 	return readings({velocity = velocity, orientation = 1}, {})
 }
 
+// In a flat world, where up is z.
 @(private="file")
 fly :: proc(state: ^State, controls: Controls, seconds: f64, wind: [3]f64 = 0) {
 	for _ in 0..<int(seconds / DT) {
-		air := air_at(state.position)
-		air.velocity = wind
-		step(state, P, controls, air, DT)
+		environment := Environment{gravity = {0, 0, -9.80665}, air = standard_air(state.position.z)}
+		environment.air.velocity = wind
+		step(state, P, controls, environment, DT)
 	}
 }
 
@@ -31,9 +32,9 @@ fly :: proc(state: ^State, controls: Controls, seconds: f64, wind: [3]f64 = 0) {
 
 @(test)
 atmosphere_matches_standard_tables :: proc(t: ^testing.T) {
-	near(t, air_at({0, 0, 0}).density,      1.225,  0.001, "density at sea level")
-	near(t, air_at({0, 0, 5000}).density,   0.736,  0.001, "density at 5 km")
-	near(t, air_at({0, 0, 15_000}).density, 0.1937, 0.002, "density at 15 km")
+	near(t, standard_air(0).density,      1.225,  0.001, "density at sea level")
+	near(t, standard_air(5000).density,   0.736,  0.001, "density at 5 km")
+	near(t, standard_air(15_000).density, 0.1937, 0.002, "density at 15 km")
 }
 
 @(test)
@@ -41,7 +42,7 @@ angles_have_the_right_sign :: proc(t: ^testing.T) {
 	near(t, readings_for({0, 50, -50}).angle_of_attack, 45 * DEG, 1e-9, "angle of attack when sinking")
 	near(t, readings_for({50, 0, 0}).sideslip,          90 * DEG, 1e-9, "sideslip when moving right")
 	// Facing east, body forward is world east.
-	east := state_make({0, 0, 0}, 90 * DEG, 50)
+	east := state_make(0, linalg.quaternion_angle_axis_f64(-90 * DEG, {0, 0, 1}), 50)
 	near(t, east.velocity.x, 50, 1e-9, "eastward speed")
 	near(t, readings(east, {}).velocity.y, 50, 1e-9, "forward speed")
 }
@@ -49,7 +50,7 @@ angles_have_the_right_sign :: proc(t: ^testing.T) {
 @(test)
 controls_turn_the_right_way :: proc(t: ^testing.T) {
 	turned :: proc(controls: Controls, axis: [3]f64) -> [3]f64 {
-		state := state_make({0, 0, 1000}, 0, 60)
+		state := state_make({0, 0, 1000}, 1, 60)
 		fly(&state, controls, 0.3)
 		return linalg.quaternion256_mul_vector3(state.orientation, axis)
 	}
@@ -134,7 +135,7 @@ standing_still_is_fine :: proc(t: ^testing.T) {
 @(test)
 glides_as_far_as_a_real_one :: proc(t: ^testing.T) {
 	// The handbook says 9 m forward for every 1 m down, with the engine off.
-	state := state_make({0, 0, 2000}, 0, 60)
+	state := state_make({0, 0, 2000}, 1, 60)
 	fly(&state, {}, 60)
 	start := state.position
 	fly(&state, {}, 60)
@@ -143,7 +144,7 @@ glides_as_far_as_a_real_one :: proc(t: ^testing.T) {
 
 @(test)
 cruises_without_help :: proc(t: ^testing.T) {
-	state := state_make({0, 0, 1000}, 0, 60)
+	state := state_make({0, 0, 1000}, 1, 60)
 	fly(&state, {throttle = 0.75}, 120)
 	near(t, linalg.length(state.velocity), 62, 6, "speed after 2 minutes")
 	testing.expectf(t, abs(state.velocity.z) < 4, "it should fly roughly level, but goes %.1f m/s vertically", state.velocity.z)
@@ -151,7 +152,7 @@ cruises_without_help :: proc(t: ^testing.T) {
 
 @(test)
 banking_turns_the_plane :: proc(t: ^testing.T) {
-	state := state_make({0, 0, 1000}, 0, 60)
+	state := state_make({0, 0, 1000}, 1, 60)
 	fly(&state, {roll = 1, throttle = 0.75}, 0.6)
 	fly(&state, {throttle = 0.75}, 5)
 	testing.expectf(t, state.velocity.x > 10, "after banking right it should fly to the right, but goes %.1f m/s that way", state.velocity.x)
@@ -160,7 +161,7 @@ banking_turns_the_plane :: proc(t: ^testing.T) {
 @(test)
 wind_carries_the_plane_along :: proc(t: ^testing.T) {
 	WIND :: [3]f64{15, 0, 0}
-	still := state_make({0, 0, 1000}, 0, 60)
+	still := state_make({0, 0, 1000}, 1, 60)
 	windy := still
 	windy.velocity += WIND
 	fly(&still, {throttle = 0.75}, 20)

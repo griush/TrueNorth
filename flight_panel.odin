@@ -1,6 +1,8 @@
 package fsim
 
 import "core:math"
+import "core:math/linalg"
+import "earth"
 import "flight"
 import "forge:debug_ui"
 import mu "vendor:microui"
@@ -12,15 +14,16 @@ flight_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation) {
 	// The window ends together with this block, so everything in it must be inside.
 	if mu.window(ctx, "Flight", {20, 20, 340, 640}, {.NO_CLOSE}) {
 		mu.layout_row(ctx, {-1})
+		mu.checkbox(ctx, "Stop the plane", &sim.stopped) // to look around with the free camera (C)
 
 		if .ACTIVE in mu.header(ctx, "State", {.EXPANDED}) {
 			state := sim.current
-			r := flight.readings(state, flight.air_at(state.position))
+			r := flight.readings(state, environment_at(state).air)
 			stalled := abs(r.angle_of_attack) > sim.params.stall_angle
 
 			debug_ui.value(ui, "Airspeed",        "%.1f m/s", r.airspeed)
-			debug_ui.value(ui, "Altitude",        "%.0f m", flight.altitude(state.position))
-			debug_ui.value(ui, "Climb",           "%+.1f m/s", state.velocity.z)
+			debug_ui.value(ui, "Altitude",        "%.0f m", earth.height(state.position))
+			debug_ui.value(ui, "Climb",           "%+.1f m/s", linalg.dot(state.velocity, earth.axes(state.position).up))
 			debug_ui.value(ui, "Angle of attack", "%.1f deg%s", math.to_degrees(r.angle_of_attack), "  STALL" if stalled else "")
 			debug_ui.value(ui, "Sideslip",        "%.1f deg", math.to_degrees(r.sideslip))
 			debug_ui.value(ui, "Throttle",        "%.0f %%", sim.controls.throttle * 100)

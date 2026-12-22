@@ -2,11 +2,13 @@ package fsim
 
 import "core:math"
 import "core:math/linalg"
+import "earth"
 import "flight"
 import "forge:platform"
 
 /*
-World space: meters, x = east, y = north, z = up. Right-handed.
+World space is in meters and Earth-fixed, as described in package earth. So "up" is not simply z: it depends
+on where you are, and the camera's heading and pitch are relative to it.
 
 Positions are f64. An f32 has about 7 digits, so at Earth-radius distances it can only move in steps
 of half a meter, and everything would shake. GPUs are slow with f64, but they never need it: we subtract
@@ -29,9 +31,11 @@ Camera_Axes :: struct {
 camera_axes :: proc(camera: Camera) -> (axes: Camera_Axes) {
 	sin_h, cos_h := math.sincos(camera.heading)
 	sin_p, cos_p := math.sincos(camera.pitch)
-	axes.right   = {cos_h, -sin_h, 0}
-	axes.forward = {sin_h * cos_p, cos_h * cos_p, sin_p}
-	axes.up      = {-sin_h * sin_p, -cos_h * sin_p, cos_p} // right x forward
+	here := earth.axes(camera.position)
+	ahead := here.north * cos_h + here.east * sin_h // level
+	axes.right   = here.east * cos_h - here.north * sin_h
+	axes.forward = ahead * cos_p + here.up * sin_p
+	axes.up      = here.up * cos_p - ahead * sin_p
 	return
 }
 
@@ -66,6 +70,7 @@ camera_matrix :: proc(camera: Camera, aspect: f64) -> matrix[4, 4]f32 {
 
 CAMERA_SPEED :: 5.0 // m/s
 CAMERA_SPRINT_BOOST :: 15.0 // m/s
+CAMERA_WALK_HEIGHT :: 20.0 // m, below this the speed is as above, and at twice the height it doubles
 CAMERA_SENSITIVITY :: 0.0025 // radians per unit of mouse movement
 
 /*
@@ -94,6 +99,8 @@ camera_fly :: proc(camera: ^Camera, window: ^platform.Window, dt: f64) {
 	if platform.key_down(window, .Left_Shift) {
 		speed += CAMERA_SPRINT_BOOST
 	}
+	// Faster when higher, so that crossing what you see takes about as long at any height.
+	speed *= max(earth.height(camera.position) / CAMERA_WALK_HEIGHT, 1)
 
 	if platform.key_down(window, .W) {
 		move += axes.forward
@@ -135,10 +142,12 @@ camera_chase :: proc(camera: ^Camera, direction: ^[3]f64, plane: flight.State, d
 	direction^ += (nose - direction^) * (1 - math.exp(-dt / CHASE_LAG))
 	direction^  = linalg.normalize(direction^)
 
-	camera.position = plane.position - direction^ * CHASE_DISTANCE + {0, 0, CHASE_HEIGHT}
+	up := earth.axes(plane.position).up
+	camera.position = plane.position - direction^ * CHASE_DISTANCE + up * CHASE_HEIGHT
 
 	// Look at a point a bit above the plane, which leaves it just below the center of the screen.
-	view := linalg.normalize(plane.position + {0, 0, CHASE_HEIGHT / 2} - camera.position)
-	camera.heading = math.atan2(view.x, view.y)
-	camera.pitch   = math.asin(clamp(view.z, -1, 1))
+	view := linalg.normalize(plane.position + up * CHASE_HEIGHT / 2 - camera.position)
+	here := earth.axes(camera.position)
+	camera.heading = math.atan2(linalg.dot(view, here.east), linalg.dot(view, here.north))
+	camera.pitch   = math.asin(clamp(linalg.dot(view, here.up), -1, 1))
 }

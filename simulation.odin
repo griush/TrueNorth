@@ -1,6 +1,9 @@
 package fsim
 
+import "astronomy"
 import "core:math/linalg"
+import "core:time"
+import "earth"
 import "flight"
 
 /*
@@ -9,42 +12,76 @@ differently on every computer, as errors depend on the size of the steps.
 
 When it's time to draw, we're usually somewhere between two steps. Drawing the last one would stutter, so
 `simulation_blend` mixes the last two. What you see is therefore up to one step (8 ms) old.
+
+World positions are Earth-fixed, as described in package earth.
 */
 Simulation :: struct {
 	params:            flight.Params,
 	controls:          flight.Controls,
 	previous, current: flight.State,
 	unspent:           f64, // time that has passed but is too short for a step, in seconds
+	time:              astronomy.Time, // decides where the Sun, Moon and stars are
+	stopped:           bool, // the plane hangs still in the air, while time goes on
+	start:             Place,
+	starts:            int, // how many times we jumped to `start`, for those who need to notice
 }
 
 STEP :: 1.0 / 120 // s
 
-START_ALTITUDE :: 1000
 START_AIRSPEED :: 60
 START_THROTTLE :: 0.75
 GROUND_CONTACT :: 1.3 // m, height of the plane's center when its wheels touch the ground
 
-simulation_start :: proc(params: flight.Params) -> (sim: Simulation) {
-	sim.params            = params
-	sim.current           = flight.state_make(SCENE_CENTER + {0, -3000, START_ALTITUDE}, 0, START_AIRSPEED)
-	sim.previous          = sim.current
-	sim.controls.throttle = START_THROTTLE
+simulation_create :: proc(params: flight.Params, place: Place) -> (sim: Simulation) {
+	sim.params = params
+	sim.time   = noon_today(place)
+	simulation_teleport(&sim, place)
 	return
 }
 
+// Starts flying at another place. The plane's params and the time stay the same.
+simulation_teleport :: proc(sim: ^Simulation, place: Place) {
+	sim.start    = place
+	sim.starts  += 1
+	sim.current  = flight.state_make(place_position(place), place_orientation(place), START_AIRSPEED)
+	sim.previous = sim.current
+	sim.unspent  = 0
+	sim.controls = {throttle = START_THROTTLE}
+}
+
+// Back to where we last started.
+simulation_restart :: proc(sim: ^Simulation) {
+	simulation_teleport(sim, sim.start)
+}
+
 simulation_advance :: proc(sim: ^Simulation, dt: f64) {
+	if sim.stopped {
+		sim.time += astronomy.Time(dt)
+		return
+	}
+
 	// After a long pause, slow down time rather than trying to catch up, which could take even longer.
 	sim.unspent += min(dt, 0.25)
 	for sim.unspent >= STEP {
 		sim.unspent -= STEP
+		sim.time    += STEP
 		sim.previous = sim.current
-		flight.step(&sim.current, sim.params, sim.controls, flight.air_at(sim.current.position), STEP)
+		flight.step(&sim.current, sim.params, sim.controls, environment_at(sim.current), STEP)
 
 		// No landing gear yet: touching the ground starts over.
-		if flight.altitude(sim.current.position) < GROUND_CONTACT {
-			sim^ = simulation_start(sim.params)
+		if earth.height(sim.current.position) < GROUND_CONTACT {
+			simulation_restart(sim)
 			return
 		}
+	}
+}
+
+// Weather will go in here.
+environment_at :: proc(state: flight.State) -> flight.Environment {
+	return {
+		gravity  = earth.gravity(state.position),
+		coriolis = earth.coriolis(state.velocity),
+		air      = flight.standard_air(earth.height(state.position)),
 	}
 }
 
@@ -58,4 +95,16 @@ simulation_blend :: proc(sim: Simulation) -> flight.State {
 		orientation      = linalg.quaternion_nlerp(a.orientation, b.orientation, t),
 		angular_velocity = linalg.lerp(a.angular_velocity, b.angular_velocity, t),
 	}
+}
+
+SECONDS_PER_DAY :: 86400
+
+real_time :: proc() -> astronomy.Time {
+	return astronomy.Time(f64(time.time_to_unix_nano(time.now())) / 1e9)
+}
+
+// When the Sun is highest at this place, more or less. Clocks differ from it, by an hour or two in Catalonia.
+noon_today :: proc(place: Place) -> astronomy.Time {
+	midnight := i64(real_time()) / SECONDS_PER_DAY * SECONDS_PER_DAY
+	return astronomy.Time(midnight) + astronomy.Time((12 - place.longitude / 15) * 3600)
 }

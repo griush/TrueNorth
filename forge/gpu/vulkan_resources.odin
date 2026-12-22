@@ -309,10 +309,11 @@ _pipeline_create :: proc(device: ^Device, desc: Pipeline_Desc) -> (handle: Pipel
 	for format, i in desc.color_formats {
 		formats[i] = _FORMATS[format]
 		blends[i]  = {
-			// color = new * new.alpha + old * (1 - new.alpha)
-			blendEnable         = desc.blend == .Alpha,
-			srcColorBlendFactor = .SRC_ALPHA,
-			dstColorBlendFactor = .ONE_MINUS_SRC_ALPHA,
+			// Alpha: color = new * new.alpha + old * (1 - new.alpha)
+			// Add:   color = new + old
+			blendEnable         = desc.blend != .None,
+			srcColorBlendFactor = .ONE if desc.blend == .Add else .SRC_ALPHA,
+			dstColorBlendFactor = .ONE if desc.blend == .Add else .ONE_MINUS_SRC_ALPHA,
 			srcAlphaBlendFactor = .ONE,
 			dstAlphaBlendFactor = .ONE_MINUS_SRC_ALPHA,
 			colorWriteMask      = {.R, .G, .B, .A},

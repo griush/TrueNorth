@@ -6,7 +6,10 @@ cd "$(dirname "$0")"
 
 if [ "${1:-}" = test ]; then
 	mkdir -p build
-	exec odin test flight -out:build/flight_test -vet -strict-style
+	for package in flight earth astronomy; do
+		odin test $package -out:build/${package}_test -vet -strict-style
+	done
+	exit
 fi
 
 flags="-debug"
@@ -22,8 +25,8 @@ done
 compile_shader() {
 	# Scalar layout packs structs the same way as Odin does for GPU data.
 	# Without entrypoint-name, Slang would rename the entry points to "main".
-	# The -I is for `import bindless`. Warning 41012 is about using any texture at all in a fragment shader.
-	slangc "$1" -o "$2" -I forge/gpu \
+	# The -I are for `import`. Warning 41012 is about using any texture at all in a fragment shader.
+	slangc "$1" -o "$2" -I forge/gpu -I shaders/common \
 		-target spirv -profile spirv_1_6 \
 		-fvk-use-entrypoint-name -fvk-use-scalar-layout -matrix-layout-column-major \
 		-warnings-as-errors all -warnings-disable 41012
