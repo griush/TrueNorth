@@ -60,7 +60,9 @@ _Frame_Slot :: struct {
 
 @(private)
 _Command_Buffer :: struct {
-	buffer: vk.CommandBuffer,
+	buffer:       vk.CommandBuffer,
+	timestamps:   vk.QueryPool, // one for each of `timing_names`, and one for the end of the frame
+	timing_names: [dynamic; MAX_TIMINGS]string,
 }
 
 @(private)
@@ -103,6 +105,14 @@ _swapchain_create :: proc(swapchain: ^Swapchain, desc: Swapchain_Desc) -> Error 
 			commandBufferCount = 1,
 		}, &slot.cmd.backend.buffer)) or_return
 
+		if d.timestamp_period > 0 {
+			_check(vk.CreateQueryPool(d.logical, &vk.QueryPoolCreateInfo{
+				sType      = .QUERY_POOL_CREATE_INFO,
+				queryType  = .TIMESTAMP,
+				queryCount = MAX_TIMINGS + 1,
+			}, nil, &slot.cmd.backend.timestamps)) or_return
+		}
+
 		_create_semaphore(d, &slot.image_acquired) or_return
 	}
 
@@ -121,6 +131,7 @@ _swapchain_destroy :: proc(swapchain: ^Swapchain) {
 	vk.DestroySwapchainKHR(d.logical, s.swapchain, nil)
 	for &slot in s.slots {
 		vk.DestroySemaphore(d.logical, slot.image_acquired, nil)
+		vk.DestroyQueryPool(d.logical, slot.cmd.backend.timestamps, nil)
 		vk.DestroyCommandPool(d.logical, slot.pool, nil)
 	}
 	vk.DestroySemaphore(d.logical, s.timeline, nil)
@@ -335,6 +346,7 @@ _frame_begin :: proc(swapchain: ^Swapchain) -> (frame: Frame, ok: bool, err: Err
 			pSemaphores    = &s.timeline,
 			pValues        = &value,
 		}, max(u64))) or_return
+		_read_timings(swapchain, slot) or_return
 	}
 
 	result := vk.AcquireNextImageKHR(d.logical, s.swapchain, ACQUIRE_TIMEOUT_NS, slot.image_acquired, 0, &s.image_index)
@@ -357,6 +369,10 @@ _frame_begin :: proc(swapchain: ^Swapchain) -> (frame: Frame, ok: bool, err: Err
 		flags = {.ONE_TIME_SUBMIT},
 	})) or_return
 	slot.cmd.has_pipeline = false
+	clear(&slot.cmd.backend.timing_names)
+	if d.timestamp_period > 0 {
+		vk.CmdResetQueryPool(slot.cmd.backend.buffer, slot.cmd.backend.timestamps, 0, MAX_TIMINGS + 1)
+	}
 	_bindless_bind(d, slot.cmd.backend.buffer)
 
 	/*
@@ -406,6 +422,9 @@ _frame_end :: proc(swapchain: ^Swapchain, frame: Frame) -> Error {
 		image            = _get_texture(d, image.texture).image,
 		subresourceRange = _COLOR_RANGE,
 	})
+	if len(slot.cmd.backend.timing_names) > 0 {
+		_write_timestamp(&slot.cmd)
+	}
 	_check(vk.EndCommandBuffer(cmd)) or_return
 
 	signals := [?]vk.SemaphoreSubmitInfo{
@@ -451,6 +470,40 @@ _frame_end :: proc(swapchain: ^Swapchain, frame: Frame) -> Error {
 		return nil
 	}
 	return _check(result)
+}
+
+// The GPU must be done with the frame that last used this slot.
+@(private="file")
+_read_timings :: proc(swapchain: ^Swapchain, slot: ^_Frame_Slot) -> Error {
+	d   := &swapchain.device.backend
+	cmd := &slot.cmd.backend
+	clear(&swapchain.timings)
+	if len(cmd.timing_names) == 0 { return nil }
+
+	times: [MAX_TIMINGS + 1]u64
+	count := len(cmd.timing_names) + 1
+	_check(vk.GetQueryPoolResults(d.logical, cmd.timestamps, 0, u32(count), size_of(times), &times, size_of(u64), {._64})) or_return
+	for name, i in cmd.timing_names {
+		steps := times[i + 1] - times[i]
+		if d.timestamp_bits < 64 { steps &= 1 << d.timestamp_bits - 1 } // the clock may have started over
+		append(&swapchain.timings, Timing{name, f64(steps) * d.timestamp_period})
+	}
+	return nil
+}
+
+// ALL_COMMANDS: the GPU writes the time once everything before this is completely done.
+@(private="file")
+_write_timestamp :: proc(cmd: ^Command_Buffer) {
+	c := &cmd.backend
+	vk.CmdWriteTimestamp2(c.buffer, {.ALL_COMMANDS}, c.timestamps, u32(len(c.timing_names)))
+}
+
+@(private)
+_cmd_time :: proc(cmd: ^Command_Buffer, name: string) {
+	if cmd.device.backend.timestamp_period == 0 { return }
+	assert(len(cmd.backend.timing_names) < MAX_TIMINGS, "too many calls of cmd_time in one frame")
+	_write_timestamp(cmd)
+	append(&cmd.backend.timing_names, name)
 }
 
 @(private)

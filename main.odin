@@ -14,6 +14,15 @@ import "forge:platform"
 
 FSIM_VERSION :: "0.1.0"
 
+Panel :: enum { Flight, World, Performance }
+
+@(rodata)
+PANEL_KEYS := [Panel]platform.Key{
+	.Flight      = .F1,
+	.World       = .F2,
+	.Performance = .F3,
+}
+
 main :: proc() {
 	context.logger = log.create_console_logger(.Debug when ODIN_DEBUG else .Info)
 	defer log.destroy_console_logger(context.logger)
@@ -82,8 +91,9 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		gpu.device_wait_idle(device)
 		debug_ui.destroy(ui)
 	}
-	show_flight_panel, show_world_panel, show_performance_panel: bool
+	panels: bit_set[Panel] // that are open
 	performance: Performance
+	waited: f64 // how long the CPU did nothing in the last frame, because of the screen or the GPU
 
 	sim := simulation_create(flight.CESSNA_172, BARCELONA)
 
@@ -100,7 +110,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 	for !window.should_close {
 		defer free_all(context.temp_allocator)
 		dt := time.duration_seconds(time.tick_lap_time(&last_tick))
-		performance_measure(&performance, dt)
+		performance_measure(&performance, dt, waited, swapchain.timings[:])
 
 		for event in platform.poll_events(window) {
 			#partial switch e in event {
@@ -110,14 +120,14 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		}
 		if platform.key_pressed(window, .Escape) { break }
 
-		if platform.key_pressed(window, .F1) { show_flight_panel = !show_flight_panel }
-		if platform.key_pressed(window, .F2) { show_world_panel  = !show_world_panel }
-		if platform.key_pressed(window, .F3) { show_performance_panel = !show_performance_panel }
+		for key, panel in PANEL_KEYS {
+			if platform.key_pressed(window, key) { panels ~= {panel} }
+		}
 
 		_ = debug_ui.begin(ui, window)
-		if show_flight_panel { flight_panel(ui, &sim, &ground) }
-		if show_world_panel  { world_panel(ui, &sim, &ground) }
-		if show_performance_panel { performance_panel(ui, performance) }
+		if .Flight      in panels { flight_panel(ui, &sim, &ground) }
+		if .World       in panels { world_panel(ui, &sim, &ground) }
+		if .Performance in panels { performance_panel(ui, performance) }
 		debug_ui.end(ui)
 		typing := debug_ui.wants_keyboard(ui)
 
@@ -155,22 +165,27 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		}
 		camera_stay_above(&camera, &ground)
 
-		// Our only instruments until we can draw text.
+		// Our only instruments, as there is no cockpit.
 		title_age += dt
 		if title_age > 0.1 {
 			title_age = 0
 			platform.window_set_title(window, instruments(sim))
 		}
 
+		wait_start := time.tick_now()
 		frame, drawable := gpu.frame_begin(swapchain) or_return
+		waited = time.duration_seconds(time.tick_since(wait_start))
 		if !drawable {
 			time.sleep(10 * time.Millisecond) // minimized: don't use a whole CPU core for nothing
 			continue
 		}
 		ground_update(&ground, camera, plane.position)
 		scene_draw(&scene, &ground, frame, camera, plane, sim.time) or_return
+		gpu.cmd_time(frame.cmd, "UI")
 		debug_ui.draw(ui, frame)
-		gpu.frame_end(swapchain, frame) or_return
+		wait_start = time.tick_now()
+		gpu.frame_end(swapchain, frame) or_return // some drivers wait for the screen in here
+		waited += time.duration_seconds(time.tick_since(wait_start))
 	}
 	return nil
 }

@@ -21,6 +21,36 @@ float2 map_offset(Frame_Constants *f, float3 relative) {
 		atan2(f->cos_latitude * dy - f->sin_latitude * dx, f->normal_radius + f->cos_latitude * dx + f->sin_latitude * dy)));
 }
 
+/*
+Where a line from the camera hits the sea, as a multiple of `direction`, or -1.
+
+In stretched space the Earth is a sphere, and this is the usual quadratic equation a*t² + 2*b*t + c = 0.
+`surface_term` is c, which is a difference of two huge numbers, so it comes from the CPU. Dividing by the root
+instead of subtracting it also avoids losing precision.
+*/
+public float hit_sea(Frame_Constants *f, float3 direction) {
+	const float RADIUS = 6378137;
+	float3 d = stretch(direction);
+
+	// From space even that is not precise enough. There we use the point of the line that is closest to
+	// the center of the Earth, and go back from it.
+	if (f->stretched_height > 100000) {
+		float  l       = length(d);
+		float  slope   = dot(d / l, f->stretched_up);
+		float3 closest = (f->stretched_up - d / l * slope) * f->stretched_radius;
+		float  c       = length(closest);
+		if (slope >= 0 || c > RADIUS) { return -1; }
+		return (-f->stretched_radius * slope - sqrt((RADIUS - c) * (RADIUS + c))) / l;
+	}
+
+	float a = dot(d, d);
+	float b = dot(d, f->stretched_up) * f->stretched_radius;
+	float c = f->surface_term;
+	float discriminant = b * b - a * c;
+	if (discriminant < 0 || b >= 0 || c < 0) { return -1; }
+	return c / (-b + sqrt(discriminant));
+}
+
 // How much of this pixel is covered by lines that are `spacing` apart. `footprint` is the size of the pixel.
 // Lines are at least a pixel wide, or they would flicker, and fade out before they blur together.
 float grid(float2 position, float2 footprint, float spacing) {
@@ -29,13 +59,26 @@ float grid(float2 position, float2 footprint, float spacing) {
 	return max(cover.x, cover.y);
 }
 
+public struct Sea_Point {
+	float2 map;       // see `map_offset`
+	float2 footprint; // size of the pixel, on that map
+};
+
 /*
-Light from a point on the sea, `relative` to the camera. Call it for every pixel, and only then decide whether
-to use it: ddx and ddy are the difference with the neighboring pixel, which must have calculated the same.
+What `sea_light` needs to draw lines. Call this for every pixel, before deciding whether it's sea: ddx and ddy are
+the difference with the neighboring pixel, which must have calculated the same.
 */
-public float3 sea_light(Frame_Constants *f, float3 relative) {
-	float2 map       = map_offset(f, relative);
-	float2 footprint = max(max(abs(ddx(map)), abs(ddy(map))), 1e-7);
+public Sea_Point sea_point(Frame_Constants *f, float3 relative) {
+	Sea_Point point;
+	point.map       = map_offset(f, relative);
+	point.footprint = max(max(abs(ddx(point.map)), abs(ddy(point.map))), 1e-7);
+	return point;
+}
+
+// Light from a point on the sea, `relative` to the camera.
+public float3 sea_light(Frame_Constants *f, float3 relative, Sea_Point point) {
+	float2 map       = point.map;
+	float2 footprint = point.footprint;
 
 	// Lines at every 0.001 to 10 degrees, for a sense of speed.
 	float lines = 0;

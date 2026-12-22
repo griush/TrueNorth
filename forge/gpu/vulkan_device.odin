@@ -26,6 +26,8 @@ _Device :: struct {
 	memory:           vk.PhysicalDeviceMemoryProperties,
 	queue:            vk.Queue,          // where work is submitted
 	queue_family:     u32,
+	timestamp_period: f64,              // seconds per step of the GPU's clock, or 0 if it has none
+	timestamp_bits:   uint,             // its clock starts over after this many
 
 	// Shared by all pipelines: shaders get MAX_PUSH_CONSTANTS_SIZE bytes and the array of textures.
 	pipeline_layout:  vk.PipelineLayout,
@@ -234,6 +236,15 @@ _choose_physical :: proc(device: ^Device) -> Error {
 	if best_score == 0 {
 		log.error("No graphics card supports the Vulkan 1.3 features we need")
 		return .No_Suitable_Device
+	}
+
+	family_count: u32
+	vk.GetPhysicalDeviceQueueFamilyProperties(d.physical, &family_count, nil)
+	families := make([]vk.QueueFamilyProperties, family_count, context.temp_allocator)
+	vk.GetPhysicalDeviceQueueFamilyProperties(d.physical, &family_count, raw_data(families))
+	d.timestamp_bits = uint(families[d.queue_family].timestampValidBits)
+	if d.timestamp_bits > 0 {
+		d.timestamp_period = f64(best_properties.limits.timestampPeriod) * 1e-9
 	}
 
 	vk.GetPhysicalDeviceMemoryProperties(d.physical, &d.memory)

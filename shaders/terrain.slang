@@ -91,6 +91,9 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	// How the surface moves for one step in x and y. The normal is at right angles to both.
 	float3 step_x = lerp(b - a, d - c, t.y) / QUADS_PER_CELL;
 	float3 step_y = lerp(c - a, d - b, t.x) / QUADS_PER_CELL;
+	// Those are straight lines between the points. Without this, light would show the cells on large, curved tiles.
+	step_x -= up * dot(step_x, up);
+	step_y -= up * dot(step_y, up);
 	step_x += up * (height_or(at + int2(1, 0), height) - height_or(at - int2(1, 0), height)) / 2;
 	step_y += up * (height_or(at + int2(0, 1), height) - height_or(at - int2(0, 1), height)) / 2;
 
@@ -106,7 +109,8 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 [shader("fragment")]
 float4 fragment_main(Varyings input) : SV_Target {
 	Frame_Constants *f = constants.frame;
-	float3 light = sea_light(f, input.relative);
+	Sea_Point point = sea_point(f, input.relative);
+	float3    light;
 
 	// The coast is halfway between a sample on land and one in the sea.
 	if (input.land > 0.5) {
@@ -119,9 +123,11 @@ float4 fragment_main(Varyings input) : SV_Target {
 
 		float3 color = ground_color(f, input.relative, input.height, slope, shade, normalize(input.up).z);
 		light = surface_light(f, color, input.relative, normal);
+	} else {
+		light = sea_light(f, input.relative, point);
 	}
 
 	float distance = length(input.relative);
-	Air   air      = look_through(f, input.relative / distance, distance);
+	Air   air      = look_through(f, input.relative / distance, distance, 6);
 	return float4(tonemap(light * air.transmitted + air.light), 1);
 }

@@ -32,6 +32,7 @@ MAX_COLOR_TARGETS :: 8
 MAX_BUFFERS       :: 4096
 MAX_PIPELINES     :: 1024
 MAX_TEXTURES      :: 4096
+MAX_TIMINGS       :: 32
 
 Error :: enum {
 	None,
@@ -69,7 +70,14 @@ Swapchain :: struct {
 	size:    [2]int, // pixels
 	format:  Format,
 	vsync:   bool,
+	timings: [dynamic; MAX_TIMINGS]Timing, // see `cmd_time`
 	backend: _Swapchain,
+}
+
+// How long the GPU spent on a part of a frame.
+Timing :: struct {
+	name:    string,
+	seconds: f64,
 }
 
 Command_Buffer :: struct {
@@ -360,6 +368,19 @@ cmd_end_rendering :: proc(cmd: ^Command_Buffer) {
 	assert(cmd.is_rendering, "not rendering")
 	_cmd_end_rendering(cmd)
 	cmd.is_rendering = false
+}
+
+/*
+Measures how long the GPU takes. Everything from here until the next `cmd_time`, or the end of the frame, counts
+as `name`, which must stay valid: use a constant.
+
+The results are in `Swapchain.timings` after a `frame_begin`. They are of a few frames ago, as the GPU runs
+behind the CPU. Always empty if the graphics card can't measure time.
+
+GPUs slow down to save power when they have little to do, so the same work can take longer in a light frame.
+*/
+cmd_time :: proc(cmd: ^Command_Buffer, name: string) {
+	_cmd_time(cmd, name)
 }
 
 cmd_set_pipeline :: proc(cmd: ^Command_Buffer, pipeline: Pipeline) {

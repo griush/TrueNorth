@@ -1,0 +1,213 @@
+package fsim
+
+import "base:intrinsics"
+import "core:log"
+import "core:math"
+import "core:math/linalg"
+import "core:mem"
+import "core:os"
+import "core:slice"
+import "core:strings"
+import "core:sync"
+import "earth"
+import "terrain"
+
+// Where ground.odin gets its tiles from: finding the region files, and reading tiles on other threads.
+
+// A height every 5 km. Made by `build/terrain world`.
+WORLD := #load("assets/world.terrain")
+
+ground_open_regions :: proc(ground: ^Ground) {
+	world, world_err := terrain.region_open_memory(WORLD)
+	assert(world_err == nil, "assets/world.terrain is broken")
+	append(&ground.regions, world)
+
+	files, err := os.read_all_directory_by_path("data", context.temp_allocator)
+	if err != nil { return } // nobody generated any terrain, which is fine
+	for file in files {
+		if !strings.has_suffix(file.name, ".terrain") { continue }
+		region, region_err := terrain.region_open(file.fullpath)
+		if region_err != nil {
+			log.errorf("Cannot use %s: %v", file.fullpath, region_err)
+			continue
+		}
+		log.infof("Terrain: %s, %d tiles", file.name, len(region.tiles))
+		append(&ground.regions, region)
+	}
+}
+
+// Runs on the loader threads.
+ground_loader :: proc(ground: ^Ground) {
+	tile := new(Terrain_Tile)
+	defer free(tile)
+	for {
+		index: int
+		{
+			sync.guard(&ground.mutex)
+			for len(ground.queue) == 0 && !ground.quit { sync.cond_wait(&ground.wake, &ground.mutex) }
+			if ground.quit { return }
+			index = pop_front(&ground.queue)
+		}
+
+		slot := &ground.slots[index]
+		if err := ground_load(ground, slot, tile); err != nil {
+			log.errorf("Cannot load terrain tile %v: %v", slot.tile, err)
+			intrinsics.atomic_store(&slot.state, .Failed)
+		} else {
+			mem.copy_non_overlapping(ground_tile(ground, index), tile, size_of(Terrain_Tile))
+			intrinsics.atomic_store(&slot.state, .Ready) // last, as from now on others read it
+		}
+		free_all(context.temp_allocator)
+	}
+}
+
+@(private="file")
+ground_load :: proc(ground: ^Ground, slot: ^Slot, out: ^Terrain_Tile) -> terrain.Error {
+	// Large tiles can be in several regions, each with another part of them.
+	header: terrain.Header
+	parts := 0
+	for region in ground.regions {
+		if slot.tile not_in region.tiles { continue }
+		if parts == 0 {
+			header = region.header
+			terrain.region_read_tile(region, slot.tile, &out.heights) or_return
+		} else {
+			other := new(terrain.Heights, context.temp_allocator)
+			terrain.region_read_tile(region, slot.tile, other) or_return
+			for &h, i in out.heights {
+				if h == terrain.NO_DATA {
+					h = terrain.height_to_sample(header, terrain.sample_to_height(region.header, other[i]))
+				}
+			}
+		}
+		parts += 1
+	}
+	if slot.tile.level > terrain.WORLD_MAX_LEVEL {
+		ground_blend_with_world(ground, header, slot.tile, &out.heights) or_return
+	}
+
+	lowest, highest := terrain.NO_DATA, u16(0)
+	for h in out.heights {
+		if h != terrain.NO_DATA { lowest, highest = min(lowest, h), max(highest, h) }
+	}
+	low, high := 0.0, 0.0
+	if lowest <= highest {
+		low, high = terrain.sample_to_height(header, lowest), terrain.sample_to_height(header, highest)
+	}
+
+	middle := terrain.tile_location(slot.tile, terrain.QUADS / 2)
+	middle.height = (low + high) / 2
+	slot.center = earth.position(middle)
+	slot.radius = 0
+	for y in 0..<TILE_POINTS {
+		for x in 0..<TILE_POINTS {
+			position := earth.position(terrain.tile_location(slot.tile, {f64(x), f64(y)} * QUADS_PER_CELL))
+			up       := earth.axes(position).up
+			i        := y * TILE_POINTS + x
+			out.positions[i] = vec3_f32(position - slot.center)
+			out.ups[i]       = vec3_f32(up)
+			slot.radius = max(slot.radius,
+				linalg.distance(position + up * low,  slot.center),
+				linalg.distance(position + up * high, slot.center),
+			)
+		}
+	}
+
+	spacing := terrain.level_spacing(slot.tile.level)
+	out.height_offset = header.height_offset
+	out.height_scale  = header.height_scale
+	out.skirt         = f32(spacing * 2) // enough for slopes of 45 degrees, next to a tile that is one level coarser
+	slot.radius      += spacing * 2
+	return nil
+}
+
+/*
+Regions end somewhere, and the world outside of them is much coarser: without this there would be cliffs all
+around them. So over the last BLEND_DISTANCE before the edge, the region changes gradually into the world.
+Where the region has no data at all, it's only the world.
+*/
+BLEND_DISTANCE :: 10_000 // m
+
+@(private="file")
+ground_blend_with_world :: proc(ground: ^Ground, header: terrain.Header, tile: terrain.Tile, heights: ^terrain.Heights) -> terrain.Error {
+	// Most tiles are not near an edge. Checking that at some points is enough, as areas are rectangles.
+	needed := slice.contains(heights[:], terrain.NO_DATA)
+	STEP :: terrain.QUADS / 8
+	for y := 0; y <= terrain.QUADS && !needed; y += STEP {
+		for x := 0; x <= terrain.QUADS && !needed; x += STEP {
+			needed = ground_edge_distance(ground, terrain.tile_location(tile, {f64(x), f64(y)})) < BLEND_DISTANCE
+		}
+	}
+	if !needed { return nil }
+
+	levels := tile.level - terrain.WORLD_MAX_LEVEL
+	parent := terrain.Tile{tile.face, terrain.WORLD_MAX_LEVEL, tile.x >> levels, tile.y >> levels}
+	corner := [2]f64{f64(tile.x - (parent.x << levels)), f64(tile.y - (parent.y << levels))} * terrain.QUADS
+	size   := f64(u32(1) << levels) // of a sample of the parent, in our samples
+
+	world         := ground.regions[0]
+	world_heights := new(terrain.Heights, context.temp_allocator)
+	terrain.region_read_tile(world, parent, world_heights) or_return
+	// 1 for land and 0 for sea. In between we need to know where the coast is, as in terrain.slang.
+	land := new(terrain.Heights, context.temp_allocator)
+	for &l, i in land { l = 1 if terrain.sample_to_height(world.header, world_heights[i]) != 0 else 0 }
+	LAND :: terrain.Header{height_offset = 0, height_scale = 1}
+
+	for y in -terrain.BORDER..=terrain.QUADS + terrain.BORDER {
+		for x in -terrain.BORDER..=terrain.QUADS + terrain.BORDER {
+			sample := &heights[terrain.sample_index(x, y)]
+			here   := [2]f64{f64(x), f64(y)}
+			amount := 0.0 // of the region
+			if sample^ != terrain.NO_DATA {
+				amount = math.smoothstep(0.0, 1.0, ground_edge_distance(ground, terrain.tile_location(tile, here)) / BLEND_DISTANCE)
+				if amount == 1 { continue }
+			}
+
+			// At the coast this goes down to 0, or it would be a cliff.
+			in_parent    := (corner + here) / size
+			above_coast  := clamp(terrain.height_in_tile(LAND, land, in_parent) * 2 - 1, 0, 1)
+			world_height := terrain.height_in_tile(world.header, world_heights, in_parent) * above_coast
+			height       := world_height
+			if amount > 0 {
+				region_height := terrain.sample_to_height(header, sample^)
+				height = math.lerp(world_height, region_height, amount)
+				if (region_height if amount > 0.5 else world_height) == 0 { height = 0 } // stays sea
+			}
+			sample^ = terrain.height_to_sample(header, height)
+		}
+	}
+	return nil
+}
+
+// How far a place is from the nearest edge of the regions, in meters. 0 if it's not in any. Where two regions touch,
+// there is no edge.
+@(private="file")
+ground_edge_distance :: proc(ground: ^Ground, place: earth.Location) -> f64 {
+	METERS :: 111_200 // per degree
+	here  := [2]f64{math.to_degrees(place.longitude), math.to_degrees(place.latitude)}
+	scale := [2]f64{METERS * math.cos(place.latitude), METERS}
+
+	nearest := math.inf_f64(1)
+	for axis in 0..<2 {
+		for side in ([2]f64{-1, 1}) {
+			// Go in this direction until we leave all areas.
+			at := here
+			for {
+				further := false
+				for region in ground.regions[1:] {
+					a := region.header.area
+					low, high := [2]f64{a.west, a.south}, [2]f64{a.east, a.north}
+					if at.x < low.x || at.y < low.y || at.x > high.x || at.y > high.y { continue }
+					edge := high[axis] if side > 0 else low[axis]
+					if (edge - at[axis]) * side > 0 {
+						at[axis] = edge
+						further  = true
+					}
+				}
+				if !further || abs(at[axis] - here[axis]) * scale[axis] >= BLEND_DISTANCE { break }
+			}
+			nearest = min(nearest, abs(at[axis] - here[axis]) * scale[axis])
+		}
+	}
+	return nearest
+}

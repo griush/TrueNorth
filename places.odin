@@ -16,7 +16,7 @@ Place :: struct {
 BARCELONA :: Place{"Barcelona airport", 41.2971, 2.0785, 1000, 337} // La Seu is straight ahead
 LA_SEU    :: Place{"La Seu d'Urgell",   42.3386, 1.4092, 1500, 200}
 
-// In the world panel, and each has a marker on the ground until there is terrain.
+// Buttons in the world panel. Each also has BOXES on the ground.
 PLACES := [?]Place{
 	BARCELONA,
 	LA_SEU,

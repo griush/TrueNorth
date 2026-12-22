@@ -81,7 +81,7 @@ simulation_advance :: proc(sim: ^Simulation, ground: ^Ground, dt: f64) {
 	}
 }
 
-// Weather will go in here.
+// What the world does to a plane. The weather belongs here, once we have it.
 environment_at :: proc(state: flight.State) -> flight.Environment {
 	return {
 		gravity  = earth.gravity(state.position),

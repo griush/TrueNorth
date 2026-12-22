@@ -87,8 +87,8 @@ public struct Air {
 	public float3 transmitted; // part of what is behind it that still reaches us
 };
 
-// Looking from the camera in this direction (length 1), up to this distance.
-public Air look_through(Frame_Constants *frame, float3 direction, float distance) {
+// Looking from the camera in this direction (length 1), up to this distance. More steps are more precise, but slower.
+public Air look_through(Frame_Constants *frame, float3 direction, float distance, int steps = 12) {
 	Air result;
 	result.light       = 0;
 	result.transmitted = 1;
@@ -129,12 +129,15 @@ public Air look_through(Frame_Constants *frame, float3 direction, float distance
 	float mie_phase      = 3 / (8 * PI) * (1 - G * G) * (1 + sun_angle * sun_angle)
 	                     / ((2 + G * G) * pow(1 + G * G - 2 * G * sun_angle, 1.5));
 
-	const int STEPS = 12;
+	// Short steps where it matters most: close to us, or at the end if we look down from high up, as most air is
+	// near the ground.
+	float at_end = smoothstep(3000, 20000, height - height_after(height, slope, end));
+
 	float3 air = 0;
-	for (int i = 0; i < STEPS; i++) {
-		float from = float(i) / STEPS, to = float(i + 1) / STEPS;
-		from = from * from * end; // shorter steps close to us
-		to   = to * to * end;
+	for (int i = 0; i < steps; i++) {
+		float from = float(i) / steps, to = float(i + 1) / steps;
+		from = lerp(from * from, from * (2 - from), at_end) * end;
+		to   = lerp(to * to, to * (2 - to), at_end) * end;
 		float t = (from + to) / 2;
 
 		float  h     = max(height_after(height, slope, t), 0);

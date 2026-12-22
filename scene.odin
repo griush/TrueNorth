@@ -54,7 +54,7 @@ Box_Constants :: struct {
 	color:    [3]f32,
 }
 
-Earth_Constants :: struct {
+Sky_Constants :: struct {
 	frame: gpu.Address,
 }
 
@@ -115,7 +115,7 @@ STARS := #load("assets/stars.bin", []Star)
 Scene :: struct {
 	device:         ^gpu.Device,
 	box_pipeline:   gpu.Pipeline,
-	earth_pipeline: gpu.Pipeline,
+	sky_pipeline: gpu.Pipeline,
 	stars_pipeline: gpu.Pipeline,
 	box_vertices:   gpu.Buffer,
 	stars:          gpu.Buffer,
@@ -142,12 +142,12 @@ scene_create :: proc(device: ^gpu.Device, color_format: gpu.Format) -> (scene: S
 	desc.depth_compare = .Greater // reversed-Z: greater is nearer
 	scene.box_pipeline = gpu.pipeline_create(device, desc) or_return
 
-	desc.shader          = #load("build/shaders/earth.spv", []u32)
-	desc.depth_compare   = .Greater_Equal // the sky has depth 0, which is also the clear value
-	scene.earth_pipeline = gpu.pipeline_create(device, desc) or_return
+	desc.shader          = #load("build/shaders/sky.spv", []u32)
+	desc.depth_compare   = .Equal // it has depth 0, the clear value, so only pixels where nothing was drawn
+	desc.depth_write     = false
+	scene.sky_pipeline = gpu.pipeline_create(device, desc) or_return
 
 	desc.shader          = #load("build/shaders/stars.spv", []u32)
-	desc.depth_write     = false
 	desc.blend           = .Add
 	scene.stars_pipeline = gpu.pipeline_create(device, desc) or_return
 
@@ -188,8 +188,9 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Cam
 	frame_address := gpu.buffer_address(scene.device, buffer)
 
 	cmd := frame.cmd
+	gpu.cmd_time(cmd, "Boxes")
 	gpu.cmd_begin_rendering(cmd, frame.size,
-		{{texture = frame.target, load_op = .Dont_Care}}, // the Earth and sky cover everything
+		{{texture = frame.target, load_op = .Dont_Care}}, // terrain and sky cover everything
 		gpu.Depth_Target{texture = scene.depth, load_op = .Clear, clear_depth = 0},
 	)
 
@@ -206,13 +207,16 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Cam
 	}
 	draw_boxes(cmd, &box_constants, AIRCRAFT_PARTS[:], plane.position - camera.position, plane.orientation)
 
+	gpu.cmd_time(cmd, "Terrain")
 	ground_draw(ground, cmd, frame_address, camera, f64(frame.size.x) / f64(frame.size.y))
 
-	earth_constants := Earth_Constants{frame = frame_address}
-	gpu.cmd_set_pipeline(cmd, scene.earth_pipeline)
-	gpu.cmd_push_constants(cmd, &earth_constants)
+	gpu.cmd_time(cmd, "Sky")
+	sky_constants := Sky_Constants{frame = frame_address}
+	gpu.cmd_set_pipeline(cmd, scene.sky_pipeline)
+	gpu.cmd_push_constants(cmd, &sky_constants)
 	gpu.cmd_draw(cmd, 3)
 
+	gpu.cmd_time(cmd, "Stars")
 	stars_constants := Stars_Constants{
 		frame = frame_address,
 		stars = gpu.buffer_address(scene.device, scene.stars),

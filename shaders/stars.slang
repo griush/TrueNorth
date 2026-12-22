@@ -1,5 +1,6 @@
 import frame;
 import atmosphere;
+import sea;
 
 // Must match Star in scene.odin.
 struct Star {
@@ -41,6 +42,12 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	float3 direction = rotate(f->stars_rotation, star.direction);
 	Air    air       = look_through(f, direction, 1e12);
 	float3 visible   = air.transmitted * exp(-150 * dot(air.light, float3(0.2, 0.7, 0.1)));
+
+	// The Moon hides stars, and so does the Earth, also where its terrain is not loaded yet.
+	float3 moon = f->moon_direction;
+	if ((dot(direction, moon) > 0 && length(cross(direction, moon)) < f->moon_size) || hit_sea(f, direction) > 0) {
+		visible = 0;
+	}
 
 	Varyings output;
 	// With w = 0 it's a direction instead of a position, so it's infinitely far and has depth 0.
