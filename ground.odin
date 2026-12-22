@@ -16,7 +16,7 @@ import "forge:gpu"
 import "terrain"
 
 /*
-Real terrain, from the region files in `data/`. See package terrain for how the Earth is divided in tiles.
+Real terrain: the whole Earth with little detail, which is part of the game, and region files in `data/`. See package terrain for how the Earth is divided in tiles.
 
 Each frame we start with the largest tiles, and replace every tile that is close by the 4 more detailed ones
 inside it, and so on. This "level of detail" makes triangles about equally large on the screen, near and far.
@@ -28,8 +28,7 @@ Ground :: struct {
 	device:   ^gpu.Device,
 	pipeline: gpu.Pipeline,
 	indices:  gpu.Buffer,
-	regions:  [dynamic]terrain.Region,
-	roots:    [dynamic]terrain.Tile, // the largest tiles that we have
+	regions:  [dynamic]terrain.Region, // the first is the whole Earth
 
 	// Memory for a fixed number of tiles. When it's full, the one that was not needed for longest makes room.
 	buffer:   gpu.Buffer, // of Terrain_Tile
@@ -45,6 +44,9 @@ Ground :: struct {
 	wake:     sync.Cond,
 	quit:     bool,
 }
+
+// A height every 5 km. Made by `build/terrain world`.
+WORLD := #load("assets/world.terrain")
 
 SLOTS          :: 1024 // 145 MB of memory on the graphics card
 LOADER_THREADS :: 4
@@ -79,7 +81,6 @@ Draw :: struct {
 Terrain_Tile :: struct {
 	positions:     [TILE_POINTS * TILE_POINTS][3]f32,
 	ups:           [TILE_POINTS * TILE_POINTS][3]f32,
-	cell_size:     [2]f32,
 	height_offset: f32,
 	height_scale:  f32,
 	skirt:         f32,
@@ -145,7 +146,6 @@ ground_destroy :: proc(ground: ^Ground) {
 	}
 	for &region in ground.regions { terrain.region_close(&region) }
 	delete(ground.regions)
-	delete(ground.roots)
 	delete(ground.slots)
 	delete(ground.loaded)
 	delete(ground.draws)
@@ -153,6 +153,10 @@ ground_destroy :: proc(ground: ^Ground) {
 }
 
 ground_open_regions :: proc(ground: ^Ground) {
+	world, world_err := terrain.region_open_memory(WORLD)
+	assert(world_err == nil, "assets/world.terrain is broken")
+	append(&ground.regions, world)
+
 	files, err := os.read_all_directory_by_path("data", context.temp_allocator)
 	if err != nil { return } // nobody generated any terrain, which is fine
 	for file in files {
@@ -164,12 +168,6 @@ ground_open_regions :: proc(ground: ^Ground) {
 		}
 		log.infof("Terrain: %s, %d tiles", file.name, len(region.tiles))
 		append(&ground.regions, region)
-		for tile in region.tiles {
-			if u32(tile.level) != region.header.min_level { continue }
-			known := false
-			for root in ground.roots { known ||= root == tile }
-			if !known { append(&ground.roots, tile) }
-		}
 	}
 }
 
@@ -226,11 +224,8 @@ ground_update :: proc(ground: ^Ground, camera: Camera, focus: [3]f64) {
 	}
 
 	focus_location := earth.location(focus)
-	for root in ground.roots {
-		// Not worth it for those on the other side of the world.
-		center := earth.position(terrain.tile_location(root, terrain.QUADS / 2))
-		if linalg.distance(center, camera.position) > 8 * terrain.level_spacing(root.level) * terrain.QUADS { continue }
-		if slot, ready := ground_request(ground, root); ready {
+	for face in terrain.Face {
+		if slot, ready := ground_request(ground, {face = face}); ready {
 			ground_visit(ground, slot, camera.position, focus_location)
 		}
 	}
@@ -354,6 +349,9 @@ ground_load :: proc(ground: ^Ground, slot: ^Slot, out: ^Terrain_Tile) -> terrain
 		}
 		parts += 1
 	}
+	if slot.tile.level > terrain.WORLD_MAX_LEVEL {
+		ground_blend_with_world(ground, header, slot.tile, &out.heights) or_return
+	}
 
 	lowest, highest := terrain.NO_DATA, u16(0)
 	for h in out.heights {
@@ -383,11 +381,6 @@ ground_load :: proc(ground: ^Ground, slot: ^Slot, out: ^Terrain_Tile) -> terrain
 	}
 
 	spacing := terrain.level_spacing(slot.tile.level)
-	middle_point := (TILE_POINTS * TILE_POINTS) / 2
-	out.cell_size = {
-		linalg.distance(out.positions[middle_point], out.positions[middle_point + 1]),
-		linalg.distance(out.positions[middle_point], out.positions[middle_point + TILE_POINTS]),
-	}
 	out.height_offset = header.height_offset
 	out.height_scale  = header.height_scale
 	out.skirt         = f32(spacing * 2) // enough for slopes of 45 degrees, next to a tile that is one level coarser
@@ -395,11 +388,101 @@ ground_load :: proc(ground: ^Ground, slot: ^Slot, out: ^Terrain_Tile) -> terrain
 	return nil
 }
 
+/*
+Regions end somewhere, and the world outside of them is much coarser: without this there would be cliffs all
+around them. So over the last BLEND_DISTANCE before the edge, the region changes gradually into the world.
+Where the region has no data at all, it's only the world.
+*/
+BLEND_DISTANCE :: 10_000 // m
+
+@(private="file")
+ground_blend_with_world :: proc(ground: ^Ground, header: terrain.Header, tile: terrain.Tile, heights: ^terrain.Heights) -> terrain.Error {
+	// Most tiles are not near an edge. Checking that at some points is enough, as areas are rectangles.
+	needed := slice.contains(heights[:], terrain.NO_DATA)
+	STEP :: terrain.QUADS / 8
+	for y := 0; y <= terrain.QUADS && !needed; y += STEP {
+		for x := 0; x <= terrain.QUADS && !needed; x += STEP {
+			needed = ground_edge_distance(ground, terrain.tile_location(tile, {f64(x), f64(y)})) < BLEND_DISTANCE
+		}
+	}
+	if !needed { return nil }
+
+	levels := tile.level - terrain.WORLD_MAX_LEVEL
+	parent := terrain.Tile{tile.face, terrain.WORLD_MAX_LEVEL, tile.x >> levels, tile.y >> levels}
+	corner := [2]f64{f64(tile.x - (parent.x << levels)), f64(tile.y - (parent.y << levels))} * terrain.QUADS
+	size   := f64(u32(1) << levels) // of a sample of the parent, in our samples
+
+	world         := ground.regions[0]
+	world_heights := new(terrain.Heights, context.temp_allocator)
+	terrain.region_read_tile(world, parent, world_heights) or_return
+	// 1 for land and 0 for sea. In between we need to know where the coast is, as in terrain.slang.
+	land := new(terrain.Heights, context.temp_allocator)
+	for &l, i in land { l = 1 if terrain.sample_to_height(world.header, world_heights[i]) != 0 else 0 }
+	LAND :: terrain.Header{height_offset = 0, height_scale = 1}
+
+	for y in -terrain.BORDER..=terrain.QUADS + terrain.BORDER {
+		for x in -terrain.BORDER..=terrain.QUADS + terrain.BORDER {
+			sample := &heights[terrain.sample_index(x, y)]
+			here   := [2]f64{f64(x), f64(y)}
+			amount := 0.0 // of the region
+			if sample^ != terrain.NO_DATA {
+				amount = math.smoothstep(0.0, 1.0, ground_edge_distance(ground, terrain.tile_location(tile, here)) / BLEND_DISTANCE)
+				if amount == 1 { continue }
+			}
+
+			// At the coast this goes down to 0, or it would be a cliff.
+			in_parent    := (corner + here) / size
+			above_coast  := clamp(terrain.height_in_tile(LAND, land, in_parent) * 2 - 1, 0, 1)
+			world_height := terrain.height_in_tile(world.header, world_heights, in_parent) * above_coast
+			height       := world_height
+			if amount > 0 {
+				region_height := terrain.sample_to_height(header, sample^)
+				height = math.lerp(world_height, region_height, amount)
+				if (region_height if amount > 0.5 else world_height) == 0 { height = 0 } // stays sea
+			}
+			sample^ = terrain.height_to_sample(header, height)
+		}
+	}
+	return nil
+}
+
+// How far a place is from the nearest edge of the regions, in meters. 0 if it's not in any. Where two regions touch,
+// there is no edge.
+@(private="file")
+ground_edge_distance :: proc(ground: ^Ground, place: earth.Location) -> f64 {
+	METERS :: 111_200 // per degree
+	here  := [2]f64{math.to_degrees(place.longitude), math.to_degrees(place.latitude)}
+	scale := [2]f64{METERS * math.cos(place.latitude), METERS}
+
+	nearest := math.inf_f64(1)
+	for axis in 0..<2 {
+		for side in ([2]f64{-1, 1}) {
+			// Go in this direction until we leave all areas.
+			at := here
+			for {
+				further := false
+				for region in ground.regions[1:] {
+					a := region.header.area
+					low, high := [2]f64{a.west, a.south}, [2]f64{a.east, a.north}
+					if at.x < low.x || at.y < low.y || at.x > high.x || at.y > high.y { continue }
+					edge := high[axis] if side > 0 else low[axis]
+					if (edge - at[axis]) * side > 0 {
+						at[axis] = edge
+						further  = true
+					}
+				}
+				if !further || abs(at[axis] - here[axis]) * scale[axis] >= BLEND_DISTANCE { break }
+			}
+			nearest = min(nearest, abs(at[axis] - here[axis]) * scale[axis])
+		}
+	}
+	return nearest
+}
+
 // Height of the ground above the sea at this place, from the most detailed tile in memory. Not ok if there is
 // none: then it's the open sea, or not loaded yet.
 @(require_results)
 ground_height :: proc(ground: ^Ground, position: [3]f64) -> (height: f64, ok: bool) #optional_ok {
-	if len(ground.regions) == 0 { return }
 	location := earth.location(position)
 	for level := i32(terrain.MAX_LEVEL); level >= 0; level -= 1 {
 		tile, sample := terrain.tile_at(location, u8(level))
@@ -428,6 +511,12 @@ ground_draw :: proc(ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Addres
 		linalg.normalize(-axes.up    - axes.forward * extent.y),
 	}
 
+	// The Earth itself hides everything beyond the horizon. Measured in angles, as seen from its center.
+	camera_radius := linalg.length(camera.position)
+	camera_up     := camera.position / camera_radius
+	HIGHEST       :: 9000 // m, Mount Everest
+	beyond := math.acos(min(earth.POLE_RADIUS / camera_radius, 1)) + math.acos(f64(earth.POLE_RADIUS) / (earth.EQUATOR_RADIUS + HIGHEST))
+
 	outer: for i := 0; i < len(ground.draws); {
 		draw := ground.draws[i]
 		count := 1 // draw neighboring quadrants together
@@ -439,6 +528,9 @@ ground_draw :: proc(ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Addres
 		for plane in planes {
 			if linalg.dot(center, plane) > slot.radius { continue outer }
 		}
+		tile_distance := linalg.length(slot.center)
+		tile_angle    := math.acos(clamp(linalg.dot(slot.center / tile_distance, camera_up), -1, 1))
+		if tile_angle - math.asin(min(slot.radius / tile_distance, 1)) > beyond { continue }
 		constants := Terrain_Constants{
 			frame  = frame,
 			tile   = tiles + gpu.Address(draw.slot * size_of(Terrain_Tile)),

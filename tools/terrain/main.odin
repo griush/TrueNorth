@@ -22,6 +22,9 @@ USAGE :: `Makes terrain for fsim from the Copernicus height data, which it downl
 		large; the default is 11, with a height every 20 m. Downloads are kept in data/cache.
 		Catalonia: terrain 40.5 0.1 42.9 3.4 data/catalonia.terrain
 
+	terrain world
+		Makes assets/world.terrain, the coarse Earth that is built into the game.
+
 	terrain info <file> [<latitude> <longitude>]
 		Shows what is in a region file, and the height of a place.
 `
@@ -30,7 +33,7 @@ CACHE         :: "data/cache/copernicus-30m"
 DEFAULT_LEVEL :: 11
 
 // Less detailed levels cover so much that they come from the whole Earth in the game itself.
-MIN_LEVEL :: 4
+MIN_LEVEL :: terrain.WORLD_MAX_LEVEL + 1
 
 main :: proc() {
 	args := os.args[1:]
@@ -38,6 +41,9 @@ main :: proc() {
 	switch {
 	case (len(args) == 2 || len(args) == 4) && args[0] == "info":
 		ok = info(args[1], args[2:])
+	case len(args) == 1 && args[0] == "world":
+		ok = generate_world()
+		if !ok { os.exit(1) }
 	case len(args) == 5 || len(args) == 6:
 		area: [4]f64
 		level := DEFAULT_LEVEL
@@ -99,18 +105,7 @@ generate :: proc(area: terrain.Area, path: string, level: u8) -> (ok: bool) {
 	source := Source{new([180][360]Square)}
 	load(source, area, level) or_return
 
-	fmt.printfln("Making %d tiles...", len(tiles))
-	Job :: struct {
-		source:  Source,
-		tiles:   []terrain.Tile,
-		writer:  terrain.Writer,
-		mutex:   sync.Mutex, // for everything below, and `writer`
-		done:    int,
-		err:     terrain.Error,
-	}
-	job := Job{source = source, tiles = tiles}
-	open_err: terrain.Error
-	job.writer, open_err = terrain.writer_open(path, {
+	return write_region(path, {
 		min_level     = MIN_LEVEL,
 		max_level     = u32(level),
 		// Up to 11,237 m, in steps of 19 cm. The measurements are off by more than that. These numbers are exact
@@ -119,7 +114,28 @@ generate :: proc(area: terrain.Area, path: string, level: u8) -> (ok: bool) {
 		height_scale  = 0.1875,
 		height_zero   = .EGM2008,
 		area          = area,
-	})
+	}, tiles, NOTICE, &source, tile_heights, start)
+}
+
+// Makes all tiles, on all processor cores, and writes them to a file. `make_tile` returns false if it has no data.
+write_region :: proc(
+	path: string, header: terrain.Header, tiles: []terrain.Tile, notice: string, source: ^$Source_Type,
+	make_tile: proc(source: ^Source_Type, header: terrain.Header, tile: terrain.Tile, heights: ^terrain.Heights) -> bool,
+	start: time.Tick,
+) -> (ok: bool) {
+	fmt.printfln("Making %d tiles...", len(tiles))
+	Job :: struct {
+		source:    ^Source_Type,
+		make_tile: proc(source: ^Source_Type, header: terrain.Header, tile: terrain.Tile, heights: ^terrain.Heights) -> bool,
+		tiles:     []terrain.Tile,
+		writer:    terrain.Writer,
+		mutex:     sync.Mutex, // for everything below, and `writer`
+		done:      int,
+		err:       terrain.Error,
+	}
+	job := Job{source = source, make_tile = make_tile, tiles = tiles}
+	open_err: terrain.Error
+	job.writer, open_err = terrain.writer_open(path, header)
 	defer terrain.writer_destroy(&job.writer)
 	if open_err != nil {
 		fmt.eprintfln("cannot write %s: %v", path, open_err)
@@ -130,7 +146,7 @@ generate :: proc(area: terrain.Area, path: string, level: u8) -> (ok: bool) {
 		heights := new(terrain.Heights, context.temp_allocator)
 		compressed: []u8
 		err: terrain.Error
-		has_data := tile_heights(job.source, job.writer.header, job.tiles[index], heights)
+		has_data := job.make_tile(job.source, job.writer.header, job.tiles[index], heights)
 		if has_data {
 			compressed, err = terrain.heights_compress(heights, context.temp_allocator)
 		}
@@ -141,7 +157,7 @@ generate :: proc(area: terrain.Area, path: string, level: u8) -> (ok: bool) {
 		job.done += 1
 		if job.done % 500 == 0 { fmt.printfln("  %d", job.done) }
 	})
-	if job.err == nil { job.err = terrain.writer_finish(&job.writer, NOTICE) }
+	if job.err == nil { job.err = terrain.writer_finish(&job.writer, notice) }
 	if job.err != nil {
 		fmt.eprintfln("cannot write %s: %v", path, job.err)
 		return

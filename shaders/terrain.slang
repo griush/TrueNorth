@@ -24,7 +24,6 @@ struct Terrain_Tile {
 	// at sea level, relative to the center of the tile, and we fill in the rest.
 	float3 positions[POINTS * POINTS];
 	float3 ups[POINTS * POINTS];
-	float2 cell_size;     // meters between those points
 	float  height_offset;
 	float  height_scale;
 	float  skirt;         // meters
@@ -44,6 +43,7 @@ struct Varyings {
 	float3 normal   : NORMAL;
 	float3 up       : UP;
 	float  height   : HEIGHT;
+	float  land     : LAND;     // 1 for land, 0 for sea, and in between next to a coast
 };
 
 uint sample(int2 at) {
@@ -82,8 +82,9 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	float3 up   = normalize(lerp(lerp(tile->ups[i], tile->ups[i + 1], t.x), lerp(tile->ups[i + POINTS], tile->ups[i + POINTS + 1], t.x), t.y));
 	float3 base = lerp(lerp(a, b, t.x), lerp(c, d, t.x), t.y);
 
-	// Between those points the Earth bulges above the straight line, 30 m for the largest tiles.
-	float2 bulge = t * (1 - t) * tile->cell_size * tile->cell_size / (2 * EARTH_RADIUS);
+	// Between those points the Earth bulges above the straight line, by up to 8 km for the largest tiles.
+	float2 squared = float2(lerp(dot(b - a, b - a), dot(d - c, d - c), t.y), lerp(dot(c - a, c - a), dot(d - b, d - b), t.x));
+	float2 bulge   = t * (1 - t) * squared / (2 * EARTH_RADIUS);
 	float height = height_or(at, 0);
 	float drop   = is_skirt ? tile->skirt : 0;
 
@@ -98,6 +99,7 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	output.normal   = normalize(cross(step_x, step_y));
 	output.up       = up;
 	output.height   = height;
+	output.land     = height != 0 ? 1 : 0; // only the sea is at exactly 0, see terrain/region.odin
 	return output;
 }
 
@@ -106,8 +108,8 @@ float4 fragment_main(Varyings input) : SV_Target {
 	Frame_Constants *f = constants.frame;
 	float3 light = sea_light(f, input.relative);
 
-	// Only the sea is at exactly 0, see terrain/region.odin.
-	if (input.height != 0) {
+	// The coast is halfway between a sample on land and one in the sea.
+	if (input.land > 0.5) {
 		float3 normal = normalize(input.normal);
 		float  slope  = acos(clamp(dot(normal, normalize(input.up)), -1, 1));
 

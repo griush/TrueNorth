@@ -24,6 +24,9 @@ STRIDE :: SAMPLES + 2 * BORDER
 
 MAX_LEVEL :: 20 // 4 cm between samples. More than enough, and everything still fits in a u32.
 
+// The whole Earth is built into the game up to this level, with a height every 5 km. Regions start after it.
+WORLD_MAX_LEVEL :: 3
+
 // Named after the axis in the middle of the face, as in package earth. Europe and Africa are on Positive_X.
 Face :: enum u8 {
 	Positive_X,

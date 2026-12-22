@@ -88,7 +88,8 @@ Error :: union #shared_nil {
 }
 
 Region :: struct {
-	file:   ^os.File,
+	file:   ^os.File, // or nil, and then it's in `data`
+	data:   []u8,
 	header: Header,
 	notice: string,
 	tiles:  map[Tile]Index_Entry,
@@ -98,45 +99,69 @@ Region :: struct {
 region_open :: proc(path: string, allocator := context.allocator) -> (region: Region, err: Error) {
 	region.file = os.open(path) or_return
 	defer if err != nil { region_close(&region) }
+	size := os.file_size(region.file) or_return
+	_region_read_index(&region, u64(size), allocator) or_return
+	return
+}
+
+// For a region file that is already in memory, such as with #load. `data` must stay there.
+@(require_results)
+region_open_memory :: proc(data: []u8, allocator := context.allocator) -> (region: Region, err: Error) {
+	region.data = data
+	defer if err != nil { region_close(&region) }
+	_region_read_index(&region, u64(len(data)), allocator) or_return
+	return
+}
+
+@(private)
+_region_read_index :: proc(region: ^Region, file_size: u64, allocator: runtime.Allocator) -> Error {
 	region.tiles.allocator = allocator
-	file_size := u64(os.file_size(region.file) or_return)
 
 	// Other people make these files too, so don't trust any number in them.
 	h := &region.header
-	if file_size < size_of(Header) { return region, .Not_A_Region }
-	_read_all(region.file, mem.ptr_to_bytes(h), 0) or_return
-	if h.magic != MAGIC { return region, .Not_A_Region }
-	if h.version != VERSION { return region, .Wrong_Version }
+	if file_size < size_of(Header) { return .Not_A_Region }
+	_region_read(region^, mem.ptr_to_bytes(h), 0) or_return
+	if h.magic != MAGIC { return .Not_A_Region }
+	if h.version != VERSION { return .Wrong_Version }
 
 	index_size := u64(h.tile_count) * size_of(Index_Entry)
 	if h.samples != SAMPLES || h.border != BORDER || h.max_level > MAX_LEVEL || h.min_level > h.max_level ||
 	   h.index_offset > file_size || index_size + u64(h.notice_size) > file_size - h.index_offset ||
 	   !(h.height_scale > 0) {
-		return region, .Corrupt
+		return .Corrupt
 	}
 
 	index := make([]Index_Entry, h.tile_count, allocator) or_return
 	defer delete(index, allocator)
-	_read_all(region.file, slice.to_bytes(index), h.index_offset) or_return
+	_region_read(region^, slice.to_bytes(index), h.index_offset) or_return
 	reserve(&region.tiles, len(index)) or_return
 	for entry in index {
 		if entry.face > max(Face) || entry.level > MAX_LEVEL || entry.x >> entry.level != 0 || entry.y >> entry.level != 0 ||
 		   entry.offset > file_size || u64(entry.size) > file_size - entry.offset || entry.size > size_of(Heights) * 2 {
-			return region, .Corrupt
+			return .Corrupt
 		}
 		region.tiles[{entry.face, entry.level, entry.x, entry.y}] = entry
 	}
 
 	notice := make([]u8, h.notice_size, allocator) or_return
 	region.notice = string(notice)
-	_read_all(region.file, notice, h.index_offset + index_size) or_return
-	return
+	_region_read(region^, notice, h.index_offset + index_size) or_return
+	return nil
+}
+
+@(private)
+_region_read :: proc(region: Region, out: []u8, offset: u64) -> Error {
+	if region.file != nil { return _read_all(region.file, out, offset) }
+	size := u64(len(region.data))
+	if offset > size || u64(len(out)) > size - offset { return .Corrupt }
+	copy(out, region.data[offset:])
+	return nil
 }
 
 region_close :: proc(region: ^Region) {
 	delete(region.notice, region.tiles.allocator)
 	delete(region.tiles)
-	os.close(region.file)
+	if region.file != nil { os.close(region.file) }
 	region^ = {}
 }
 
@@ -146,7 +171,7 @@ region_read_tile :: proc(region: Region, tile: Tile, heights: ^Heights) -> Error
 	entry, found := region.tiles[tile]
 	if !found { return .No_Such_Tile }
 	compressed := make([]u8, entry.size, context.temp_allocator) or_return
-	_read_all(region.file, compressed, entry.offset) or_return
+	_region_read(region, compressed, entry.offset) or_return
 	return heights_decompress(compressed, heights)
 }
 

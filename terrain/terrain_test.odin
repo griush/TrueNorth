@@ -125,3 +125,36 @@ write_and_read_region :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// The Earth that is built into the game: complete, and recognizable.
+@(test)
+world_is_like_the_real_one :: proc(t: ^testing.T) {
+	world, err := region_open_memory(#load("../assets/world.terrain"))
+	testing.expect_value(t, err, nil)
+	defer region_close(&world)
+	testing.expect_value(t, len(world.tiles), 6 * (1 + 4 + 16 + 64))
+
+	heights := new(Heights)
+	defer free(heights)
+	for tile in world.tiles {
+		testing.expect_value(t, region_read_tile(world, tile, heights), nil)
+		for h in heights { if h == NO_DATA { testing.fail_now(t, "there is a hole") } }
+		free_all(context.temp_allocator)
+	}
+
+	Known :: struct { name: string, latitude, longitude, lowest, highest: f64 }
+	for place in ([]Known{
+		{"Atlantic",       0,    -30,       0,    0},
+		{"Caspian Sea",   42,     51,       0,    0},
+		{"Paris",         48.85,   2.35,   20,  130},
+		{"Dead Sea",      31.5,   35.5,  -440, -200},
+		{"Tibet",         33,     88,    4500, 5500},
+		{"South Pole",   -90,      0,    2750, 2900},
+		{"Greenland",     72,    -40,    2900, 3300},
+	}) {
+		tile, sample := tile_at(earth.location_degrees(place.latitude, place.longitude, 0), WORLD_MAX_LEVEL)
+		testing.expect_value(t, region_read_tile(world, tile, heights), nil)
+		height := height_in_tile(world.header, heights, sample)
+		testing.expectf(t, height >= place.lowest && height <= place.highest, "%s is at %.0f m", place.name, height)
+	}
+}

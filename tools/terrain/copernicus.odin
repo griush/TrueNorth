@@ -83,7 +83,7 @@ square_load :: proc(square: ^Square, path: string, width: int) -> (ok: bool) {
 	defer delete(file)
 
 	square.mips[0] = make([]f32, width * ROWS)
-	if !tiff_decode(file, width, ROWS, square.mips[0]) { return false }
+	if !tiff_decode(file, width, ROWS, 1024, square.mips[0]) { return false }
 
 	w, h := width, ROWS
 	for level in 1..<MIPS {
@@ -103,13 +103,11 @@ square_load :: proc(square: ^Square, path: string, width: int) -> (ok: bool) {
 }
 
 /*
-Reads the largest image of a TIFF file. That format can contain nearly anything, but all Copernicus files are
-alike: blocks of 1024 by 1024 numbers in f32, compressed with zlib, and with "predictor 3". That one splits
+Reads the largest image of a TIFF file. That format can contain nearly anything, but all our sources are
+alike: square blocks of numbers in f32, compressed with zlib, and with "predictor 3". That one splits
 numbers in their 4 bytes, and stores differences between bytes.
 */
-tiff_decode :: proc(file: []u8, width, height: int, output: []f32) -> (ok: bool) {
-	BLOCK :: 1024
-
+tiff_decode :: proc(file: []u8, width, height, block_size: int, output: []f32) -> (ok: bool) {
 	number :: proc(file: []u8, at, size: int) -> (value: int, ok: bool) {
 		if at < 0 || at + size > len(file) { return }
 		for i in 0..<size { value |= int(file[at + i]) << uint(8 * i) }
@@ -132,14 +130,14 @@ tiff_decode :: proc(file: []u8, width, height: int, output: []f32) -> (ok: bool)
 
 	// By number: size, bits, compression, numbers per pixel, predictor, block size, and "these are floats".
 	expected := [?][2]int{
-		{256, width}, {257, height}, {258, 32}, {259, 8}, {277, 1}, {317, 3}, {322, BLOCK}, {323, BLOCK}, {339, 3},
+		{256, width}, {257, height}, {258, 32}, {259, 8}, {277, 1}, {317, 3}, {322, block_size}, {323, block_size}, {339, 3},
 	}
 	for e in expected {
 		if tags[e[0]].value != e[1] { return }
 	}
 
-	across := (width + BLOCK - 1) / BLOCK
-	down   := (height + BLOCK - 1) / BLOCK
+	across := (width + block_size - 1) / block_size
+	down   := (height + block_size - 1) / block_size
 	offsets, sizes := tags[324], tags[325]
 	if offsets.count != across * down || sizes.count != offsets.count { return }
 
@@ -154,15 +152,15 @@ tiff_decode :: proc(file: []u8, width, height: int, output: []f32) -> (ok: bool)
 		}
 		if offset + size > len(file) { return }
 		clear(&bytes)
-		if deflate.decompress_zlib(&bytes, file[offset:][:size], BLOCK * BLOCK * 4) != nil { return }
-		if len(bytes) != BLOCK * BLOCK * 4 { return }
+		if deflate.decompress_zlib(&bytes, file[offset:][:size], block_size * block_size * 4) != nil { return }
+		if len(bytes) != block_size * block_size * 4 { return }
 
-		left, top := block % across * BLOCK, block / across * BLOCK
-		for y in 0..<min(BLOCK, height - top) {
-			row := bytes[y * BLOCK * 4:][:BLOCK * 4]
+		left, top := block % across * block_size, block / across * block_size
+		for y in 0..<min(block_size, height - top) {
+			row := bytes[y * block_size * 4:][:block_size * 4]
 			for i in 1..<len(row) { row[i] += row[i - 1] }
-			for x in 0..<min(BLOCK, width - left) {
-				bits := u32(row[x]) << 24 | u32(row[x + BLOCK]) << 16 | u32(row[x + BLOCK * 2]) << 8 | u32(row[x + BLOCK * 3])
+			for x in 0..<min(block_size, width - left) {
+				bits := u32(row[x]) << 24 | u32(row[x + block_size]) << 16 | u32(row[x + block_size * 2]) << 8 | u32(row[x + block_size * 3])
 				output[(top + y) * width + left + x] = transmute(f32)bits
 			}
 		}
@@ -241,11 +239,11 @@ source_height :: proc(source: Source, place: earth.Location, spacing: f64) -> f6
 	return sum / f64(count * count)
 }
 
-tile_heights :: proc(source: Source, header: terrain.Header, tile: terrain.Tile, heights: ^terrain.Heights) -> (has_data: bool) {
+tile_heights :: proc(source: ^Source, header: terrain.Header, tile: terrain.Tile, heights: ^terrain.Heights) -> (has_data: bool) {
 	spacing := terrain.level_spacing(tile.level)
 	for y in -terrain.BORDER..=terrain.QUADS + terrain.BORDER {
 		for x in -terrain.BORDER..=terrain.QUADS + terrain.BORDER {
-			height := source_height(source, terrain.tile_location(tile, {f64(x), f64(y)}), spacing)
+			height := source_height(source^, terrain.tile_location(tile, {f64(x), f64(y)}), spacing)
 			sample := terrain.height_to_sample(header, height)
 			heights[terrain.sample_index(x, y)] = sample
 			if sample != terrain.NO_DATA { has_data = true }
