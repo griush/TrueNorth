@@ -149,7 +149,7 @@ _texture_create :: proc(device: ^Device, desc: Texture_Desc) -> (handle: Texture
 		imageType   = .D2,
 		format      = _FORMATS[desc.format],
 		extent      = {u32(desc.size.x), u32(desc.size.y), 1},
-		mipLevels   = 1,
+		mipLevels   = u32(max(desc.mipmaps, 1)),
 		arrayLayers = 1,
 		samples     = {._1},
 		tiling      = .OPTIMAL, // the driver arranges the pixels as it likes, usually in small tiles
@@ -174,7 +174,7 @@ _texture_create :: proc(device: ^Device, desc: Texture_Desc) -> (handle: Texture
 		image            = t.image,
 		viewType         = .D2,
 		format           = _FORMATS[desc.format],
-		subresourceRange = {aspectMask = {.DEPTH} if is_depth else {.COLOR}, levelCount = 1, layerCount = 1},
+		subresourceRange = {aspectMask = {.DEPTH} if is_depth else {.COLOR}, levelCount = vk.REMAINING_MIP_LEVELS, layerCount = 1},
 	}, nil, &t.view)) or_return
 
 	if t.readable {
@@ -198,6 +198,7 @@ We write the pixels to a temporary ("staging") buffer, and the GPU copies and re
 @(private="file")
 _upload_pixels :: proc(device: ^Device, image: vk.Image, desc: Texture_Desc) -> Error {
 	d := &device.backend
+	all_mipmaps := vk.ImageSubresourceRange{aspectMask = {.COLOR}, levelCount = vk.REMAINING_MIP_LEVELS, layerCount = 1}
 
 	staging := _buffer_create(device, len(desc.pixels)) or_return
 	defer _buffer_destroy(device, staging)
@@ -229,12 +230,18 @@ _upload_pixels :: proc(device: ^Device, image: vk.Image, desc: Texture_Desc) -> 
 		oldLayout        = .UNDEFINED,
 		newLayout        = .TRANSFER_DST_OPTIMAL,
 		image            = image,
-		subresourceRange = _COLOR_RANGE,
+		subresourceRange = all_mipmaps,
 	})
-	vk.CmdCopyBufferToImage(cmd, _get_buffer(d, staging).buffer, image, .TRANSFER_DST_OPTIMAL, 1, &vk.BufferImageCopy{
-		imageSubresource = {aspectMask = {.COLOR}, layerCount = 1},
-		imageExtent      = {u32(desc.size.x), u32(desc.size.y), 1},
-	})
+	offset, size := 0, desc.size
+	for mipmap in 0..<max(desc.mipmaps, 1) {
+		vk.CmdCopyBufferToImage(cmd, _get_buffer(d, staging).buffer, image, .TRANSFER_DST_OPTIMAL, 1, &vk.BufferImageCopy{
+			bufferOffset     = vk.DeviceSize(offset),
+			imageSubresource = {aspectMask = {.COLOR}, mipLevel = u32(mipmap), layerCount = 1},
+			imageExtent      = {u32(size.x), u32(size.y), 1},
+		})
+		offset += image_bytes(desc.format, size)
+		size    = mipmap_size(size)
+	}
 	_image_barrier(cmd, vk.ImageMemoryBarrier2{
 		srcStageMask     = {.COPY},
 		srcAccessMask    = {.TRANSFER_WRITE},
@@ -243,7 +250,7 @@ _upload_pixels :: proc(device: ^Device, image: vk.Image, desc: Texture_Desc) -> 
 		oldLayout        = .TRANSFER_DST_OPTIMAL,
 		newLayout        = .SHADER_READ_ONLY_OPTIMAL,
 		image            = image,
-		subresourceRange = _COLOR_RANGE,
+		subresourceRange = all_mipmaps,
 	})
 	_check(vk.EndCommandBuffer(cmd)) or_return
 

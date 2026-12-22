@@ -7,6 +7,7 @@ import "core:strings"
 import "core:time/datetime"
 import "earth"
 import "forge:debug_ui"
+import "terrain"
 import mu "vendor:microui"
 
 // Goes anywhere on Earth, at any time. Drag a slider, or shift + click to type.
@@ -63,10 +64,12 @@ world_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground) {
 		if .ACTIVE in mu.header(ctx, "Terrain") {
 			debug_ui.value(ui, "Tiles", "%s", ground_status(ground))
 			for region in ground.regions {
-				// The licence of the data requires showing this. Our font has no ©.
+				// The licence of the data requires showing this. Our font has no © or ö.
 				notice, _ := strings.replace_all(region.notice, "©", "(c)", context.temp_allocator)
 				mu.text(ctx, notice)
 			}
+			colors_notice, _ := strings.replace_all(terrain.WORLD_COLORS_NOTICE, "ö", "o", context.temp_allocator)
+			mu.text(ctx, colors_notice)
 		}
 	}
 }

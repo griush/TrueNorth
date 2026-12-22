@@ -38,6 +38,9 @@ public struct Frame_Constants {
 	public float    season;         // 1 when the north has most snow (February), -1 when the south has (August)
 	public float3   noise_offset;   // the camera's position, within one period of noise.slang
 
+	public float2   place;          // longitude and latitude of the camera, in degrees
+	public uint     colors;         // texture, see terrain/colors.odin
+
 	public float3  *sunlight;       // table, see sunlight_at in atmosphere.slang
 };
 

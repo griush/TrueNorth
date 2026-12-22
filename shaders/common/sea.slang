@@ -60,8 +60,9 @@ float grid(float2 position, float2 footprint, float spacing) {
 }
 
 public struct Sea_Point {
-	float2 map;       // see `map_offset`
+	public float2 map;       // see `map_offset`
 	float2 footprint; // size of the pixel, on that map
+	public float  size;      // of the pixel, in meters
 };
 
 /*
@@ -71,6 +72,7 @@ the difference with the neighboring pixel, which must have calculated the same.
 public Sea_Point sea_point(Frame_Constants *f, float3 relative) {
 	Sea_Point point;
 	point.map       = map_offset(f, relative);
+	point.size      = max(length(ddx(relative)), length(ddy(relative)));
 	point.footprint = max(max(abs(ddx(point.map)), abs(ddy(point.map))), 1e-7);
 	return point;
 }

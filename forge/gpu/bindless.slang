@@ -23,3 +23,8 @@ public enum Sampler : uint {
 public float4 sample_texture(uint texture, Sampler sampler, float2 uv) {
 	return textures[NonUniformResourceIndex(texture)].Sample(samplers[uint(sampler)], uv);
 }
+
+// For when the GPU can't work out which mipmap to use. 0 is the full size, 1 half of it, and 1.5 a mix of 1 and 2.
+public float4 sample_texture_mipmap(uint texture, Sampler sampler, float2 uv, float mipmap) {
+	return textures[NonUniformResourceIndex(texture)].SampleLevel(samplers[uint(sampler)], uv, mipmap);
+}

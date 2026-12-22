@@ -23,7 +23,7 @@ USAGE :: `Makes terrain for fsim from the Copernicus height data, which it downl
 		Catalonia: terrain 40.5 0.1 42.9 3.4 data/catalonia.terrain
 
 	terrain world
-		Makes assets/world.terrain, the coarse Earth that is built into the game.
+		Makes assets/world.terrain and world_colors.bin, the coarse Earth that is built into the game.
 
 	terrain info <file> [<latitude> <longitude>]
 		Shows what is in a region file, and the height of a place.

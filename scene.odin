@@ -8,6 +8,7 @@ import "core:slice"
 import "earth"
 import "flight"
 import "forge:gpu"
+import "terrain"
 
 Box :: struct {
 	position: [3]f64, // center of the base, relative to what it's part of
@@ -104,6 +105,9 @@ Frame_Constants :: struct {
 	season:           f32,
 	noise_offset:     [3]f32,
 
+	place:            [2]f32,
+	colors:           u32,
+
 	sunlight:         gpu.Address,
 }
 
@@ -111,6 +115,9 @@ NOISE_PERIOD :: 65536.0 // m, see noise.slang
 
 // Every star visible to the naked eye. Made by tools/stars.
 STARS := #load("assets/stars.bin", []Star)
+
+// The land from space, in a single image. Made by `build/terrain world`.
+WORLD_COLORS := #load("assets/world_colors.bin")
 
 Scene :: struct {
 	device:         ^gpu.Device,
@@ -120,6 +127,7 @@ Scene :: struct {
 	box_vertices:   gpu.Buffer,
 	stars:          gpu.Buffer,
 	sunlight:       gpu.Buffer, // Sunlight_Table
+	colors:         gpu.Texture, // WORLD_COLORS
 	// One for each frame that can be in flight, as the GPU may still be reading the previous one.
 	frame_constants: [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
 	depth:          gpu.Texture,
@@ -163,6 +171,16 @@ scene_create :: proc(device: ^gpu.Device, color_format: gpu.Format) -> (scene: S
 	scene.sunlight = gpu.buffer_create(device, size_of(table^)) or_return
 	copy(gpu.buffer_bytes(device, scene.sunlight), mem.ptr_to_bytes(table))
 
+	blocks, colors_err := terrain.world_colors_decompress(WORLD_COLORS)
+	assert(colors_err == nil, "assets/world_colors.bin is broken")
+	defer delete(blocks)
+	scene.colors = gpu.texture_create(device, {
+		size    = terrain.WORLD_COLORS_SIZE,
+		format  = .BC1_Srgb,
+		pixels  = blocks,
+		mipmaps = terrain.WORLD_COLORS_MIPS,
+	}) or_return
+
 	for &buffer in scene.frame_constants {
 		buffer = gpu.buffer_create(device, size_of(Frame_Constants)) or_return
 	}
@@ -183,6 +201,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Cam
 
 	constants := frame_constants(camera, now, frame.size)
 	constants.sunlight = gpu.buffer_address(scene.device, scene.sunlight)
+	constants.colors   = gpu.texture_index(scene.device, scene.colors)
 	buffer    := scene.frame_constants[frame.index]
 	copy(gpu.buffer_bytes(scene.device, buffer), mem.ptr_to_bytes(&constants))
 	frame_address := gpu.buffer_address(scene.device, buffer)
@@ -264,6 +283,7 @@ frame_constants :: proc(camera: Camera, now: astronomy.Time, screen: [2]int) -> 
 	c.sin_latitude  = f32(sin_lat)
 	c.cos_latitude  = f32(cos_lat)
 	degrees := [2]f64{location.longitude, location.latitude} * math.DEG_PER_RAD
+	c.place         = {f32(degrees.x), f32(degrees.y)}
 	c.map_fine      = {f32(math.mod(degrees.x, 0.01)), f32(math.mod(degrees.y, 0.01))}
 	c.map_coarse    = {f32(math.mod(degrees.x, 10)),   f32(math.mod(degrees.y, 10))}
 

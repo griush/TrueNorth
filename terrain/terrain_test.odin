@@ -158,3 +158,30 @@ world_is_like_the_real_one :: proc(t: ^testing.T) {
 		testing.expectf(t, height >= place.lowest && height <= place.highest, "%s is at %.0f m", place.name, height)
 	}
 }
+
+@(test)
+colors_are_at_the_right_place :: proc(t: ^testing.T) {
+	blocks, err := world_colors_decompress(#load("../assets/world_colors.bin"))
+	defer delete(blocks)
+	testing.expect(t, err == nil)
+	if err != nil { return }
+
+	// The first color of the block at this place, as red, green and blue from 0 to 1.
+	color_at :: proc(blocks: []u8, lat, lon: f64) -> [3]f32 {
+		x := int((lon + 180) / 360 * f64(WORLD_COLORS_SIZE.x)) / 4
+		y := int((90 - lat) / 180 * f64(WORLD_COLORS_SIZE.y)) / 4
+		i := (y * (WORLD_COLORS_SIZE.x / 4) + x) * 8
+		c := u16(blocks[i]) | u16(blocks[i + 1]) << 8
+		return {f32(c >> 11) / 31, f32(c >> 5 & 63) / 63, f32(c & 31) / 31}
+	}
+	sahara    := color_at(blocks, 23.3, 5.6)
+	amazon    := color_at(blocks, -5, -65)
+	greenland := color_at(blocks, 72, -40)
+	superior  := color_at(blocks, 47.7, -87.5)
+	siberia   := color_at(blocks, 62, 100) // under snow for most of the year
+	testing.expectf(t, sahara.r > 0.5 && sahara.r > sahara.b * 1.3, "Sahara: %v", sahara)
+	testing.expectf(t, amazon.g < 0.35 && amazon.g > amazon.r,      "Amazon: %v", amazon)
+	testing.expectf(t, min(greenland.r, greenland.b) > 0.7,         "Greenland: %v", greenland)
+	testing.expectf(t, superior.b > superior.r && superior.r < 0.2, "Lake Superior: %v", superior)
+	testing.expectf(t, siberia.r < 0.45,                            "Siberia: %v", siberia)
+}

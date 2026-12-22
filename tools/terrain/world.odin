@@ -55,6 +55,8 @@ generate_world :: proc() -> (ok: bool) {
 		return
 	}
 
+	generate_world_colors(world.land) or_return
+
 	tiles := make([dynamic]terrain.Tile)
 	defer delete(tiles)
 	for level in u8(0)..=WORLD_MAX_LEVEL {

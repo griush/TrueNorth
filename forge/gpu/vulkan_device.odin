@@ -265,7 +265,8 @@ _check_physical :: proc(physical: vk.PhysicalDevice, properties: vk.PhysicalDevi
 	   !features.v12.runtimeDescriptorArray || !features.v12.shaderSampledImageArrayNonUniformIndexing ||
 	   !features.v12.descriptorBindingPartiallyBound || !features.v12.descriptorBindingSampledImageUpdateAfterBind ||
 	   !features.v12.descriptorBindingUpdateUnusedWhilePending ||
-	   !features.v13.dynamicRendering || !features.v13.synchronization2 || !features.base.features.shaderInt64 {
+	   !features.v13.dynamicRendering || !features.v13.synchronization2 ||
+	   !features.base.features.shaderInt64 || !features.base.features.textureCompressionBC {
 		return
 	}
 
@@ -297,6 +298,7 @@ _create_logical :: proc(device: ^Device) -> Error {
 	features: _Features
 	_features_chain(&features)
 	features.base.features.shaderInt64 = true // for doing arithmetic on GPU pointers
+	features.base.features.textureCompressionBC = true // BC1. Every desktop graphics card has it.
 	features.v12.bufferDeviceAddress   = true // GPU pointers
 	features.v12.timelineSemaphore     = true // see _Swapchain.timeline
 	features.v12.scalarBlockLayout     = true // structs have the same layout in shaders and in Odin
@@ -408,6 +410,7 @@ _FORMATS := [Format]vk.Format{
 	.RGBA8_Unorm = .R8G8B8A8_UNORM,
 	.RGBA8_Srgb  = .R8G8B8A8_SRGB,
 	.R8_Unorm    = .R8_UNORM,
+	.BC1_Srgb    = .BC1_RGB_SRGB_BLOCK,
 	.D32_Float   = .D32_SFLOAT,
 }
 

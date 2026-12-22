@@ -121,7 +121,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 		float3 pole  = float3(0, 0, input.up.z > 0 ? 1 : -1);
 		float  shade = dot(normal, normalize(pole - input.up * dot(pole, input.up)));
 
-		float3 color = ground_color(f, input.relative, input.height, slope, shade, normalize(input.up).z);
+		float3 color = ground_color(f, input.relative, satellite_color(f, point), input.height, slope, shade, normalize(input.up).z);
 		light = surface_light(f, color, input.relative, normal);
 	} else {
 		light = sea_light(f, input.relative, point);

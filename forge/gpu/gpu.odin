@@ -127,6 +127,7 @@ Format :: enum {
 	RGBA8_Unorm,
 	RGBA8_Srgb,
 	R8_Unorm,  // one channel, such as the shapes of letters
+	BC1_Srgb,  // compressed, 8 bytes for each block of 4 x 4 pixels. Shaders read it like any other.
 	D32_Float, // for depth only
 }
 
@@ -185,11 +186,16 @@ Depth_Target :: struct {
 /*
 With `pixels`, a texture for shaders to read: rows from top to bottom, without gaps between them.
 Without, a depth target. Other combinations are not supported yet.
+
+"Mipmaps" are smaller versions of the same image, each half the size of the one before, rounded down. Without them
+a texture that is far away flickers, as each pixel on the screen then picks one of many in the texture. They come
+after each other in `pixels`, the largest first.
 */
 Texture_Desc :: struct {
-	size:   [2]int,
-	format: Format,
-	pixels: []byte,
+	size:    [2]int,
+	format:  Format,
+	pixels:  []byte,
+	mipmaps: int, // including the full size, so 0 and 1 are the same
 }
 
 // How shaders read between the pixels of a texture, and outside of it. Must match bindless.slang.
@@ -313,7 +319,13 @@ texture_create :: proc(device: ^Device, desc: Texture_Desc) -> (texture: Texture
 		assert(desc.pixels == nil, "depth textures cannot be created with contents")
 	} else {
 		assert(desc.format != .Unknown, "texture needs a format")
-		assert(len(desc.pixels) == desc.size.x * desc.size.y * bytes_per_pixel(desc.format), "wrong amount of pixels for this size and format")
+		assert(desc.mipmaps <= 1 || max(desc.size.x, desc.size.y) >> uint(desc.mipmaps - 1) > 0, "too many mipmaps for this size")
+		expected, size := 0, desc.size
+		for _ in 0..<max(desc.mipmaps, 1) {
+			expected += image_bytes(desc.format, size)
+			size      = mipmap_size(size)
+		}
+		assert(len(desc.pixels) == expected, "wrong amount of pixels for this size and format")
 	}
 	return _texture_create(device, desc)
 }
@@ -325,14 +337,21 @@ texture_index :: proc(device: ^Device, texture: Texture) -> u32 {
 }
 
 @(require_results)
-bytes_per_pixel :: proc(format: Format) -> int {
+image_bytes :: proc(format: Format, size: [2]int) -> int {
 	switch format {
 	case .Unknown:                                             return 0
-	case .R8_Unorm:                                            return 1
-	case .BGRA8_Unorm, .BGRA8_Srgb, .RGBA8_Unorm, .RGBA8_Srgb: return 4
-	case .D32_Float:                                           return 4
+	case .R8_Unorm:                                            return size.x * size.y
+	case .BGRA8_Unorm, .BGRA8_Srgb, .RGBA8_Unorm, .RGBA8_Srgb: return size.x * size.y * 4
+	case .D32_Float:                                           return size.x * size.y * 4
+	case .BC1_Srgb:                                            return (size.x + 3) / 4 * ((size.y + 3) / 4) * 8
 	}
 	return 0
+}
+
+// Of the mipmap that comes after one of this size.
+@(require_results)
+mipmap_size :: proc(size: [2]int) -> [2]int {
+	return {max(size.x / 2, 1), max(size.y / 2, 1)}
 }
 
 // The GPU must be done with it. If in doubt, call `device_wait_idle` first.
