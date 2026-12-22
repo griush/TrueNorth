@@ -1,0 +1,219 @@
+#+build linux
+package platform
+
+import "base:runtime"
+import "core:c"
+import "core:log"
+import "core:strings"
+import "vendor:glfw"
+
+when FORGE_PLATFORM == "glfw" {
+
+@(private)
+_Window :: struct {
+	handle: glfw.WindowHandle,
+}
+
+@(private)
+_init :: proc() -> Error {
+	if !glfw.Init() {
+		_log_glfw_error("GLFW failed to initialize")
+		return .Init_Failed
+	}
+	return nil
+}
+
+@(private)
+_shutdown :: proc() {
+	glfw.Terminate()
+}
+
+@(private)
+_window_create :: proc(window: ^Window, title: string, size: [2]int) -> Error {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	ctitle := strings.clone_to_cstring(title, context.temp_allocator)
+
+	// By default GLFW creates an OpenGL context. We only want the window.
+	glfw.WindowHint(glfw.CLIENT_API, glfw.NO_API)
+
+	handle := glfw.CreateWindow(c.int(size.x), c.int(size.y), ctitle, nil, nil)
+	if handle == nil {
+		_log_glfw_error("GLFW failed to create a window")
+		return .Window_Creation_Failed
+	}
+	window.backend.handle = handle
+
+	width, height := glfw.GetFramebufferSize(handle)
+	window.size = {int(width), int(height)}
+
+	glfw.SetWindowUserPointer(handle, window)
+	glfw.SetWindowCloseCallback(handle, _on_close)
+	glfw.SetFramebufferSizeCallback(handle, _on_resize)
+	glfw.SetWindowFocusCallback(handle, _on_focus)
+	glfw.SetKeyCallback(handle, _on_key)
+	glfw.SetMouseButtonCallback(handle, _on_mouse_button)
+	glfw.SetCursorPosCallback(handle, _on_mouse_move)
+	glfw.SetScrollCallback(handle, _on_scroll)
+	return nil
+}
+
+@(private)
+_window_destroy :: proc(window: ^Window) {
+	glfw.DestroyWindow(window.backend.handle)
+}
+
+@(private)
+_poll_events :: proc(window: ^Window) {
+	// The callbacks below run inside this call.
+	window.ctx = context
+	glfw.PollEvents()
+}
+
+@(private)
+_native_window :: proc(window: ^Window) -> Native_Window {
+	switch glfw.GetPlatform() {
+	case glfw.PLATFORM_WAYLAND:
+		return Wayland_Window{glfw.GetWaylandDisplay(), glfw.GetWaylandWindow(window.backend.handle)}
+	case glfw.PLATFORM_X11:
+		return Xlib_Window{glfw.GetX11Display(), uint(glfw.GetX11Window(window.backend.handle))}
+	}
+	return nil
+}
+
+@(private="file")
+_log_glfw_error :: proc(message: string) {
+	description, code := glfw.GetError()
+	log.errorf("%s: %s (0x%x)", message, description, code)
+}
+
+@(private="file")
+_window_from_handle :: proc "contextless" (handle: glfw.WindowHandle) -> ^Window {
+	return (^Window)(glfw.GetWindowUserPointer(handle))
+}
+
+@(private="file")
+_on_close :: proc "c" (handle: glfw.WindowHandle) {
+	window := _window_from_handle(handle)
+	context = window.ctx
+	_push_event(window, Event_Close{})
+}
+
+@(private="file")
+_on_resize :: proc "c" (handle: glfw.WindowHandle, width, height: c.int) {
+	window := _window_from_handle(handle)
+	context = window.ctx
+	_push_event(window, Event_Resize{{int(width), int(height)}})
+}
+
+@(private="file")
+_on_focus :: proc "c" (handle: glfw.WindowHandle, focused: c.int) {
+	window := _window_from_handle(handle)
+	context = window.ctx
+	_push_event(window, Event_Focus{focused != 0})
+}
+
+@(private="file")
+_on_key :: proc "c" (handle: glfw.WindowHandle, key, scancode, action, mods: c.int) {
+	window := _window_from_handle(handle)
+	context = window.ctx
+	_push_event(window, Event_Key{_key_from_glfw(key), _action_from_glfw(action)})
+}
+
+@(private="file")
+_on_mouse_button :: proc "c" (handle: glfw.WindowHandle, button, action, mods: c.int) {
+	if button < 0 || int(button) >= len(Mouse_Button) { return }
+	window := _window_from_handle(handle)
+	context = window.ctx
+	// Our enum has the same order as GLFW's.
+	_push_event(window, Event_Mouse_Button{Mouse_Button(button), _action_from_glfw(action)})
+}
+
+@(private="file")
+_on_mouse_move :: proc "c" (handle: glfw.WindowHandle, x, y: f64) {
+	window := _window_from_handle(handle)
+	context = window.ctx
+	_push_event(window, Event_Mouse_Move{{x, y}})
+}
+
+@(private="file")
+_on_scroll :: proc "c" (handle: glfw.WindowHandle, x, y: f64) {
+	window := _window_from_handle(handle)
+	context = window.ctx
+	_push_event(window, Event_Scroll{{x, y}})
+}
+
+@(private="file")
+_action_from_glfw :: proc(action: c.int) -> Action {
+	switch action {
+	case glfw.PRESS:  return .Press
+	case glfw.REPEAT: return .Repeat
+	}
+	return .Release
+}
+
+@(private="file")
+_key_from_glfw :: proc(key: c.int) -> Key {
+	switch key {
+	// These ranges are contiguous in both enums.
+	case glfw.KEY_A    ..= glfw.KEY_Z:    return Key(int(Key.A)        + int(key - glfw.KEY_A))
+	case glfw.KEY_0    ..= glfw.KEY_9:    return Key(int(Key.Num_0)    + int(key - glfw.KEY_0))
+	case glfw.KEY_F1   ..= glfw.KEY_F12:  return Key(int(Key.F1)       + int(key - glfw.KEY_F1))
+	case glfw.KEY_KP_0 ..= glfw.KEY_KP_9: return Key(int(Key.Keypad_0) + int(key - glfw.KEY_KP_0))
+
+	case glfw.KEY_SPACE:         return .Space
+	case glfw.KEY_APOSTROPHE:    return .Apostrophe
+	case glfw.KEY_COMMA:         return .Comma
+	case glfw.KEY_MINUS:         return .Minus
+	case glfw.KEY_PERIOD:        return .Period
+	case glfw.KEY_SLASH:         return .Slash
+	case glfw.KEY_SEMICOLON:     return .Semicolon
+	case glfw.KEY_EQUAL:         return .Equal
+	case glfw.KEY_LEFT_BRACKET:  return .Left_Bracket
+	case glfw.KEY_BACKSLASH:     return .Backslash
+	case glfw.KEY_RIGHT_BRACKET: return .Right_Bracket
+	case glfw.KEY_GRAVE_ACCENT:  return .Grave
+	case glfw.KEY_WORLD_1:       return .World_1
+	case glfw.KEY_WORLD_2:       return .World_2
+
+	case glfw.KEY_ESCAPE:        return .Escape
+	case glfw.KEY_ENTER:         return .Enter
+	case glfw.KEY_TAB:           return .Tab
+	case glfw.KEY_BACKSPACE:     return .Backspace
+	case glfw.KEY_INSERT:        return .Insert
+	case glfw.KEY_DELETE:        return .Delete
+	case glfw.KEY_RIGHT:         return .Right
+	case glfw.KEY_LEFT:          return .Left
+	case glfw.KEY_DOWN:          return .Down
+	case glfw.KEY_UP:            return .Up
+	case glfw.KEY_PAGE_UP:       return .Page_Up
+	case glfw.KEY_PAGE_DOWN:     return .Page_Down
+	case glfw.KEY_HOME:          return .Home
+	case glfw.KEY_END:           return .End
+	case glfw.KEY_CAPS_LOCK:     return .Caps_Lock
+	case glfw.KEY_SCROLL_LOCK:   return .Scroll_Lock
+	case glfw.KEY_NUM_LOCK:      return .Num_Lock
+	case glfw.KEY_PRINT_SCREEN:  return .Print_Screen
+	case glfw.KEY_PAUSE:         return .Pause
+	case glfw.KEY_MENU:          return .Menu
+
+	case glfw.KEY_KP_DECIMAL:    return .Keypad_Decimal
+	case glfw.KEY_KP_DIVIDE:     return .Keypad_Divide
+	case glfw.KEY_KP_MULTIPLY:   return .Keypad_Multiply
+	case glfw.KEY_KP_SUBTRACT:   return .Keypad_Subtract
+	case glfw.KEY_KP_ADD:        return .Keypad_Add
+	case glfw.KEY_KP_ENTER:      return .Keypad_Enter
+	case glfw.KEY_KP_EQUAL:      return .Keypad_Equal
+
+	case glfw.KEY_LEFT_SHIFT:    return .Left_Shift
+	case glfw.KEY_LEFT_CONTROL:  return .Left_Control
+	case glfw.KEY_LEFT_ALT:      return .Left_Alt
+	case glfw.KEY_LEFT_SUPER:    return .Left_Super
+	case glfw.KEY_RIGHT_SHIFT:   return .Right_Shift
+	case glfw.KEY_RIGHT_CONTROL: return .Right_Control
+	case glfw.KEY_RIGHT_ALT:     return .Right_Alt
+	case glfw.KEY_RIGHT_SUPER:   return .Right_Super
+	}
+	return .Unknown
+}
+
+}

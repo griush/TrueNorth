@@ -1,0 +1,294 @@
+/*
+A thin, modern abstraction over GPU APIs. No Vulkan type leaves this package.
+
+This file is the whole public API and checks for caller mistakes. As in forge:platform, a backend
+implements the private `_procs` and `_Types`, and is chosen with `-define:FORGE_GPU=<name>`.
+
+The model:
+	- Shaders read buffers through plain 64-bit pointers (`buffer_address`), so there is no
+	  "vertex layout" or "resource binding" to describe. A draw gets a pointer via push constants.
+	- Commands are recorded into a `Command_Buffer` and run later on the GPU, when the frame ends.
+	- The CPU prepares a frame while the GPU still draws the previous one. Memory the GPU may be
+	  reading must not be written: keep `FRAMES_IN_FLIGHT` copies of data that changes every
+	  frame, and index them with `Frame.index`.
+
+Errors caused by the environment are returned. Caller mistakes are asserts.
+*/
+package gpu
+
+import "base:runtime"
+import hm "core:container/handle_map"
+
+FORGE_GPU :: #config(FORGE_GPU, "vulkan")
+
+FRAMES_IN_FLIGHT :: 2
+
+// The largest size that every Vulkan device is guaranteed to support.
+MAX_PUSH_CONSTANTS_SIZE :: 128
+
+MAX_COLOR_TARGETS :: 8
+MAX_BUFFERS       :: 4096
+MAX_PIPELINES     :: 1024
+MAX_TEXTURES      :: 4096
+
+Error :: enum {
+	None,
+	Backend_Unavailable, // no Vulkan driver installed, or too old
+	No_Suitable_Device,  // no GPU has all the features we require
+	Unsupported_Window,  // the GPU cannot draw to this window
+	Invalid_Shader,
+	Out_Of_Memory,
+	Out_Of_Handles,      // one of the MAX_* limits above was reached
+	Device_Lost,         // the GPU or its driver crashed; nothing works after this
+	Unknown,
+}
+
+/*
+Resources are referred to with generational handles: an index into a pool, plus a counter which
+changes when the slot is reused. Using a destroyed resource is therefore caught by an assert.
+The zero value is never valid.
+*/
+Buffer   :: distinct hm.Handle32
+Pipeline :: distinct hm.Handle32
+Texture  :: distinct hm.Handle32
+
+// A pointer in GPU memory. Maps to a pointer in Slang.
+Address :: distinct u64
+
+Device :: struct {
+	name:      string, // of the graphics card
+	allocator: runtime.Allocator,
+	backend:   _Device,
+}
+
+// The images of a window: one is on the screen while we draw to another.
+Swapchain :: struct {
+	device:  ^Device,
+	size:    [2]int, // pixels
+	format:  Format,
+	vsync:   bool,
+	backend: _Swapchain,
+}
+
+Command_Buffer :: struct {
+	device:           ^Device,
+	is_rendering:     bool,
+	has_pipeline:     bool,
+	backend:          _Command_Buffer,
+}
+
+Frame :: struct {
+	cmd:    ^Command_Buffer,
+	target: Texture, // what ends up on the screen; only valid during this frame
+	size:   [2]int,  // of `target`, in pixels
+	index:  int,     // 0 ..< FRAMES_IN_FLIGHT
+}
+
+Device_Desc :: struct {
+	app_name:   string,
+	// Checks every call for mistakes and logs them. Slow, and needs the Vulkan validation layers.
+	validation: bool,
+}
+
+// Raw OS window handles, as given by the platform layer in use. Neither has to know the other.
+Native_Window :: union {
+	Wayland_Window,
+	Xlib_Window,
+}
+Wayland_Window :: struct { display, surface: rawptr }
+Xlib_Window    :: struct { display: rawptr, window: uint }
+
+Swapchain_Desc :: struct {
+	window: Native_Window,
+	size:   [2]int, // pixels
+	// Wait for the screen to refresh before showing a frame: no tearing, and no wasted work.
+	vsync:  bool,
+}
+
+/*
+UNORM stores 0..1 as 0..255 directly. With SRGB the GPU converts between the linear values shaders
+calculate with (twice the number is twice the light) and the curve that screens expect.
+*/
+Format :: enum {
+	Unknown,
+	BGRA8_Unorm,
+	BGRA8_Srgb,
+	RGBA8_Unorm,
+	RGBA8_Srgb,
+}
+
+/*
+All state that affects how triangles become pixels. Drivers compile this into GPU machine code,
+which is slow: create pipelines while loading, not while drawing.
+*/
+Pipeline_Desc :: struct {
+	shader:         []u32,    // SPIR-V, containing both entry points
+	vertex_entry:   string,
+	fragment_entry: string,
+	color_formats:  []Format, // of the targets it will draw to
+}
+
+Load_Op :: enum {
+	Clear,     // start from `clear_color`
+	Load,      // keep what is already there
+	Dont_Care, // contents are undefined; fastest if every pixel gets overwritten
+}
+
+Color_Target :: struct {
+	texture:     Texture,
+	load_op:     Load_Op,
+	clear_color: [4]f32, // linear
+}
+
+@(require_results)
+device_create :: proc(desc: Device_Desc, allocator := context.allocator) -> (device: ^Device, err: Error) {
+	d, alloc_err := new(Device, allocator)
+	if alloc_err != nil {
+		return nil, .Out_Of_Memory
+	}
+	d.allocator = allocator
+	if err = _device_create(d, desc); err != nil {
+		_device_destroy(d)
+		free(d, allocator)
+		return nil, err
+	}
+	return d, nil
+}
+
+// Also destroys remaining buffers and pipelines, but swapchains must be destroyed first.
+device_destroy :: proc(device: ^Device) {
+	if device == nil { return }
+	device_wait_idle(device)
+	_device_destroy(device)
+	free(device, device.allocator)
+}
+
+// Blocks until the GPU has nothing left to do. For loading and shutting down, not for every frame.
+device_wait_idle :: proc(device: ^Device) {
+	_device_wait_idle(device)
+}
+
+@(require_results)
+swapchain_create :: proc(device: ^Device, desc: Swapchain_Desc) -> (swapchain: ^Swapchain, err: Error) {
+	assert(desc.window != nil, "swapchain needs a window")
+
+	s, alloc_err := new(Swapchain, device.allocator)
+	if alloc_err != nil {
+		return nil, .Out_Of_Memory
+	}
+	s.device = device
+	s.size   = desc.size
+	s.vsync  = desc.vsync
+	if err = _swapchain_create(s, desc); err != nil {
+		_swapchain_destroy(s)
+		free(s, device.allocator)
+		return nil, err
+	}
+	return s, nil
+}
+
+swapchain_destroy :: proc(swapchain: ^Swapchain) {
+	if swapchain == nil { return }
+	device_wait_idle(swapchain.device)
+	_swapchain_destroy(swapchain)
+	free(swapchain, swapchain.device.allocator)
+}
+
+// Call when the window's size in pixels changes. The work happens in the next `frame_begin`.
+swapchain_resize :: proc(swapchain: ^Swapchain, size: [2]int) {
+	if swapchain.size == size { return }
+	swapchain.size = size
+	_swapchain_invalidate(swapchain)
+}
+
+/*
+Waits until there is room for another frame, and starts it. `ok` is false when there is nothing to
+draw to, such as a minimized window: skip drawing, and do not call `frame_end`.
+*/
+@(require_results)
+frame_begin :: proc(swapchain: ^Swapchain) -> (frame: Frame, ok: bool, err: Error) {
+	if swapchain.size.x <= 0 || swapchain.size.y <= 0 {
+		return {}, false, nil
+	}
+	return _frame_begin(swapchain)
+}
+
+// Hands the recorded commands to the GPU, and shows the result when they are done.
+@(require_results)
+frame_end :: proc(swapchain: ^Swapchain, frame: Frame) -> Error {
+	assert(!frame.cmd.is_rendering, "missing cmd_end_rendering")
+	return _frame_end(swapchain, frame)
+}
+
+/*
+Creates a buffer that both the CPU can write (through `buffer_bytes`) and the GPU can read.
+Prefers memory on the graphics card itself, if the CPU can reach it.
+*/
+@(require_results)
+buffer_create :: proc(device: ^Device, size: int) -> (buffer: Buffer, err: Error) {
+	assert(size > 0, "buffer size must be positive")
+	return _buffer_create(device, size)
+}
+
+// The GPU must be done with it. If in doubt, call `device_wait_idle` first.
+buffer_destroy :: proc(device: ^Device, buffer: Buffer) {
+	_buffer_destroy(device, buffer)
+}
+
+// The buffer's memory, for writing. Reading from it can be extremely slow.
+@(require_results)
+buffer_bytes :: proc(device: ^Device, buffer: Buffer) -> []byte {
+	return _buffer_bytes(device, buffer)
+}
+
+@(require_results)
+buffer_address :: proc(device: ^Device, buffer: Buffer) -> Address {
+	return _buffer_address(device, buffer)
+}
+
+@(require_results)
+pipeline_create :: proc(device: ^Device, desc: Pipeline_Desc) -> (pipeline: Pipeline, err: Error) {
+	assert(len(desc.shader) > 0, "pipeline needs a shader")
+	assert(len(desc.color_formats) <= MAX_COLOR_TARGETS, "too many color targets")
+	return _pipeline_create(device, desc)
+}
+
+// The GPU must be done with it. If in doubt, call `device_wait_idle` first.
+pipeline_destroy :: proc(device: ^Device, pipeline: Pipeline) {
+	_pipeline_destroy(device, pipeline)
+}
+
+/*
+Starts drawing to `colors`, over an area of `size` pixels from the top left corner.
+Whatever the backend, x goes right and y goes *up*, both from -1 to 1.
+*/
+cmd_begin_rendering :: proc(cmd: ^Command_Buffer, size: [2]int, colors: []Color_Target) {
+	assert(!cmd.is_rendering, "already rendering")
+	assert(len(colors) <= MAX_COLOR_TARGETS, "too many color targets")
+	_cmd_begin_rendering(cmd, size, colors)
+	cmd.is_rendering = true
+}
+
+cmd_end_rendering :: proc(cmd: ^Command_Buffer) {
+	assert(cmd.is_rendering, "not rendering")
+	_cmd_end_rendering(cmd)
+	cmd.is_rendering = false
+}
+
+cmd_set_pipeline :: proc(cmd: ^Command_Buffer, pipeline: Pipeline) {
+	_cmd_set_pipeline(cmd, pipeline)
+	cmd.has_pipeline = true
+}
+
+// A small amount of data stored directly in the command buffer: usually pointers to the rest.
+cmd_push_constants :: proc(cmd: ^Command_Buffer, data: ^$T) {
+	#assert(size_of(T) <= MAX_PUSH_CONSTANTS_SIZE, "push constants are too large, put the data in a buffer")
+	#assert(size_of(T) % 4 == 0, "the size of push constants must be a multiple of 4")
+	_cmd_push_constants(cmd, ([^]byte)(data)[:size_of(T)])
+}
+
+cmd_draw :: proc(cmd: ^Command_Buffer, vertex_count: int, instance_count := 1) {
+	assert(cmd.is_rendering, "draw outside of cmd_begin_rendering and cmd_end_rendering")
+	assert(cmd.has_pipeline, "draw without a pipeline")
+	_cmd_draw(cmd, vertex_count, instance_count)
+}
