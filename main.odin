@@ -5,6 +5,7 @@ import "core:log"
 import "core:math"
 @(require) import "core:mem" // only used in debug builds
 import "core:time"
+import "flight"
 import "forge:gpu"
 import "forge:platform"
 
@@ -66,11 +67,15 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 
 	scene := scene_create(device, swapchain.format) or_return
 
+	sim := simulation_start(flight.CESSNA_172)
+
 	camera := Camera{
-		position = SCENE_CENTER + {0, 0, 2},
-		fov_y    = math.to_radians(f64(60)),
-		near     = 0.1,
+		fov_y = math.to_radians(f64(60)),
+		near  = 0.1,
 	}
+	chase_direction := [3]f64{0, 1, 0}
+	free_camera := false
+	title_age: f64
 	last_tick := time.tick_now()
 
 	for !window.should_close {
@@ -84,17 +89,55 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			}
 		}
 		if platform.key_pressed(window, .Escape) { break }
-		camera_fly(&camera, window, dt)
+		if platform.key_pressed(window, .R)      { sim = simulation_start(sim.params) }
+		if platform.key_pressed(window, .C) {
+			free_camera = !free_camera
+			platform.mouse_set_captured(window, false)
+		}
+
+		// Both use W A S D, so only one gets the keyboard.
+		if free_camera {
+			controls_release(&sim.controls)
+		} else {
+			controls_from_keyboard(&sim.controls, window, dt)
+		}
+		simulation_advance(&sim, dt)
+		plane := simulation_blend(sim)
+
+		if free_camera {
+			camera_fly(&camera, window, dt)
+		} else {
+			camera_chase(&camera, &chase_direction, plane, dt)
+		}
+
+		// Our only instruments until we can draw text.
+		title_age += dt
+		if title_age > 0.1 {
+			title_age = 0
+			platform.window_set_title(window, instruments(sim))
+		}
 
 		frame, drawable := gpu.frame_begin(swapchain) or_return
 		if !drawable {
 			time.sleep(10 * time.Millisecond) // minimized: don't use a whole CPU core for nothing
 			continue
 		}
-		scene_draw(&scene, frame, camera) or_return
+		scene_draw(&scene, frame, camera, plane) or_return
 		gpu.frame_end(swapchain, frame) or_return
 	}
 	return nil
+}
+
+// Valid until the end of the frame.
+instruments :: proc(sim: Simulation) -> string {
+	state := sim.current
+	r := flight.readings(state, flight.air_at(state.position))
+	stalled := abs(r.angle_of_attack) > sim.params.stall_angle
+	return fmt.tprintf(
+		"%s | speed %.0f m/s | altitude %.0f m | climb %+.1f m/s | throttle %.0f%% | angle of attack %.1f deg%s",
+		sim.params.name, r.airspeed, flight.altitude(state.position), state.velocity.z,
+		sim.controls.throttle * 100, math.to_degrees(r.angle_of_attack), " | STALL" if stalled else "",
+	)
 }
 
 // The one place where platform and gpu meet.

@@ -63,6 +63,12 @@ _window_destroy :: proc(window: ^Window) {
 }
 
 @(private)
+_window_set_title :: proc(window: ^Window, title: string) {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	glfw.SetWindowTitle(window.backend.handle, strings.clone_to_cstring(title, context.temp_allocator))
+}
+
+@(private)
 _poll_events :: proc(window: ^Window) {
 	// The callbacks below run inside this call.
 	window.ctx = context

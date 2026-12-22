@@ -6,7 +6,7 @@ A backend is one or more files implementing these private procs and types:
 
 	_Window                                      backend part of a Window
 	_init, _shutdown                             process-wide setup
-	_window_create, _window_destroy
+	_window_create, _window_destroy, _window_set_title
 	_poll_events                                 calls _push_event for everything that happened
 	_mouse_set_captured
 	_native_window                               raw OS handles, for whoever draws in the window
@@ -162,6 +162,10 @@ window_destroy :: proc(window: ^Window) {
 	_window_destroy(window)
 	delete(window.events)
 	free(window, window.allocator)
+}
+
+window_set_title :: proc(window: ^Window, title: string) {
+	_window_set_title(window, title)
 }
 
 @(require_results)

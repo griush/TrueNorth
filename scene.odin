@@ -1,24 +1,42 @@
 package fsim
 
 import "core:math"
+import "core:math/linalg"
 import "core:slice"
+import "flight"
 import "forge:gpu"
 
 // An Earth radius away from the origin, where f32 positions would visibly shake.
 SCENE_CENTER :: [3]f64{6_378_137, 0, 0}
 
 Box :: struct {
-	position: [3]f64, // center of the base, relative to SCENE_CENTER
+	position: [3]f64, // center of the base, relative to what it's part of
 	size:     [3]f32,
 	color:    [3]f32,
 }
 
+// Relative to SCENE_CENTER.
 BOXES := [?]Box{
 	{{   0,   10, 0}, {  1,   1,    1}, {0.80, 0.15, 0.10}},
 	{{   3,   14, 0}, {  2,   2,    2}, {0.90, 0.60, 0.10}},
 	{{  -8,   30, 0}, {  4,   4,   10}, {0.15, 0.50, 0.80}},
 	{{  60,  300, 0}, { 20,  20,   80}, {0.70, 0.70, 0.75}},
 	{{-900, 5000, 0}, {200, 200, 1000}, {0.55, 0.55, 0.60}},
+}
+
+// Placeholder until we can load real models. In the plane's own axes: x = right, y = forward, z = up.
+AIRCRAFT_PARTS := [?]Box{
+	{{ 0.0,  0.6, -0.70}, { 1.1, 3.4, 1.40}, {0.90, 0.90, 0.92}}, // cabin
+	{{ 0.0,  2.8, -0.60}, { 0.9, 1.2, 0.85}, {0.75, 0.10, 0.10}}, // engine
+	{{ 0.0, -2.9, -0.25}, { 0.5, 3.8, 0.60}, {0.90, 0.90, 0.92}}, // tail boom
+	{{ 0.0,  0.8,  0.70}, {11.0, 1.5, 0.16}, {0.90, 0.90, 0.92}}, // wing
+	{{-5.2,  0.8,  0.69}, { 0.6, 1.5, 0.18}, {0.80, 0.10, 0.10}}, // left wing tip, red like its light
+	{{ 5.2,  0.8,  0.69}, { 0.6, 1.5, 0.18}, {0.10, 0.60, 0.15}}, // right wing tip, green
+	{{ 0.0, -4.4,  0.10}, { 3.4, 0.9, 0.10}, {0.90, 0.90, 0.92}}, // horizontal tail
+	{{ 0.0, -4.4,  0.20}, { 0.1, 1.0, 1.40}, {0.75, 0.10, 0.10}}, // vertical tail
+	{{ 0.0,  2.4, -1.30}, { 0.2, 0.4, 0.70}, {0.15, 0.15, 0.15}}, // nose wheel
+	{{-1.2,  0.2, -1.30}, { 0.2, 0.4, 0.60}, {0.15, 0.15, 0.15}}, // left wheel
+	{{ 1.2,  0.2, -1.30}, { 0.2, 0.4, 0.60}, {0.15, 0.15, 0.15}}, // right wheel
 }
 
 // Structs from here to the end must match those with the same names in shaders/.
@@ -30,6 +48,7 @@ Box_Vertex :: struct {
 Box_Constants :: struct {
 	camera:   matrix[4, 4]f32,
 	vertices: gpu.Address,
+	rotation: [4]f32, // quaternion: x, y, z, w
 	position: [3]f32, // relative to the camera
 	size:     [3]f32,
 	color:    [3]f32,
@@ -86,7 +105,7 @@ scene_create :: proc(device: ^gpu.Device, color_format: gpu.Format) -> (scene: S
 	return
 }
 
-scene_draw :: proc(scene: ^Scene, frame: gpu.Frame, camera: Camera) -> gpu.Error {
+scene_draw :: proc(scene: ^Scene, frame: gpu.Frame, camera: Camera, plane: flight.State) -> gpu.Error {
 	// The depth target must be as large as the window.
 	if scene.depth_size != frame.size {
 		if scene.depth != {} {
@@ -111,15 +130,8 @@ scene_draw :: proc(scene: ^Scene, frame: gpu.Frame, camera: Camera) -> gpu.Error
 		camera   = camera_matrix(camera, aspect),
 		vertices = gpu.buffer_address(scene.device, scene.box_vertices),
 	}
-	for box in BOXES {
-		// The subtraction happens in f64. Only its result, which is small, becomes f32.
-		relative := SCENE_CENTER + box.position - camera.position
-		box_constants.position = vec3_f32(relative)
-		box_constants.size     = box.size
-		box_constants.color    = box.color
-		gpu.cmd_push_constants(cmd, &box_constants)
-		gpu.cmd_draw(cmd, BOX_VERTEX_COUNT)
-	}
+	draw_boxes(cmd, &box_constants, BOXES[:],          SCENE_CENTER   - camera.position, 1)
+	draw_boxes(cmd, &box_constants, AIRCRAFT_PARTS[:], plane.position - camera.position, plane.orientation)
 
 	// Drawn last, so the GPU can skip most pixels that are already covered.
 	axes   := camera_axes(camera)
@@ -142,6 +154,19 @@ scene_draw :: proc(scene: ^Scene, frame: gpu.Frame, camera: Camera) -> gpu.Error
 
 	gpu.cmd_end_rendering(cmd)
 	return nil
+}
+
+// `position` is where all boxes are relative to, itself relative to the camera. That subtraction happens
+// in f64, and only its result, which is small, becomes f32.
+draw_boxes :: proc(cmd: ^gpu.Command_Buffer, constants: ^Box_Constants, boxes: []Box, position: [3]f64, orientation: quaternion256) {
+	constants.rotation = {f32(orientation.x), f32(orientation.y), f32(orientation.z), f32(orientation.w)}
+	for box in boxes {
+		constants.position = vec3_f32(position + linalg.quaternion256_mul_vector3(orientation, box.position))
+		constants.size     = box.size
+		constants.color    = box.color
+		gpu.cmd_push_constants(cmd, constants)
+		gpu.cmd_draw(cmd, BOX_VERTEX_COUNT)
+	}
 }
 
 BOX_VERTEX_COUNT :: 6 * 6

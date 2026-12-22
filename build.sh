@@ -1,7 +1,13 @@
 #!/bin/sh
 # Usage: ./build.sh [release] [run]
+#        ./build.sh test
 set -eu
 cd "$(dirname "$0")"
+
+if [ "${1:-}" = test ]; then
+	mkdir -p build
+	exec odin test flight -out:build/flight_test -vet -strict-style
+fi
 
 flags="-debug"
 run=""

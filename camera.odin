@@ -2,6 +2,7 @@ package fsim
 
 import "core:math"
 import "core:math/linalg"
+import "flight"
 import "forge:platform"
 
 /*
@@ -114,4 +115,30 @@ camera_fly :: proc(camera: ^Camera, window: ^platform.Window, dt: f64) {
 	}
 
 	camera.position += linalg.normalize(move) * dt * speed
+}
+
+CHASE_DISTANCE :: 15.0 // m, behind the plane
+CHASE_HEIGHT   :: 3.0  // m, above it
+CHASE_LAG      :: 0.4  // s, roughly how far it stays behind when the plane turns
+
+/*
+Follows a plane from behind. `direction` is where the camera flies towards, and must be kept between frames.
+
+It turns towards the nose with a delay, so that you see the plane rotate instead of the world. The horizon
+always stays level. The plane's position is followed exactly: any delay there would look like shaking.
+*/
+camera_chase :: proc(camera: ^Camera, direction: ^[3]f64, plane: flight.State, dt: f64) {
+	nose := linalg.quaternion256_mul_vector3(plane.orientation, [3]f64{0, 1, 0})
+
+	// Covers the same fraction of what is left in the same time, for any frame rate. A plain
+	// `(nose - direction) * dt / CHASE_LAG` would not.
+	direction^ += (nose - direction^) * (1 - math.exp(-dt / CHASE_LAG))
+	direction^  = linalg.normalize(direction^)
+
+	camera.position = plane.position - direction^ * CHASE_DISTANCE + {0, 0, CHASE_HEIGHT}
+
+	// Look at a point a bit above the plane, which leaves it just below the center of the screen.
+	view := linalg.normalize(plane.position + {0, 0, CHASE_HEIGHT / 2} - camera.position)
+	camera.heading = math.atan2(view.x, view.y)
+	camera.pitch   = math.asin(clamp(view.z, -1, 1))
 }
