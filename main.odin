@@ -4,32 +4,11 @@ import "core:fmt"
 import "core:log"
 import "core:math"
 @(require) import "core:mem" // only used in debug builds
-import "core:slice"
 import "core:time"
 import "forge:gpu"
 import "forge:platform"
 
 FSIM_VERSION :: "0.1.0"
-
-BACKGROUND :: [4]f32{0.01, 0.02, 0.04, 1}
-
-// Must match the structs with the same names in shaders/triangle.slang.
-Vertex :: struct {
-	position: [2]f32,
-	color:    [3]f32,
-}
-
-Triangle_Constants :: struct {
-	vertices: gpu.Address,
-	offset:   [2]f32,
-	scale:    [2]f32,
-}
-
-TRIANGLE := [?]Vertex{
-	{{ 0.0,  0.5}, {1, 0, 0}},
-	{{-0.5, -0.5}, {0, 1, 0}},
-	{{ 0.5, -0.5}, {0, 0, 1}},
-}
 
 main :: proc() {
 	context.logger = log.create_console_logger(.Debug when ODIN_DEBUG else .Info)
@@ -85,62 +64,34 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 	}) or_return
 	defer gpu.swapchain_destroy(swapchain)
 
-	// Compiled from shaders/triangle.slang by build.sh, and embedded in the executable.
-	pipeline := gpu.pipeline_create(device, {
-		shader         = #load("build/shaders/triangle.spv", []u32),
-		vertex_entry   = "vertex_main",
-		fragment_entry = "fragment_main",
-		color_formats  = {swapchain.format},
-	}) or_return
+	scene := scene_create(device, swapchain.format) or_return
 
-	vertices := gpu.buffer_create(device, size_of(TRIANGLE)) or_return
-	copy(gpu.buffer_bytes(device, vertices), slice.to_bytes(TRIANGLE[:]))
-
-	offset: [2]f32
-	zoom: f32 = 1
+	camera := Camera{
+		position = SCENE_CENTER + {0, 0, 2},
+		fov_y    = math.to_radians(f64(60)),
+		near     = 0.1,
+	}
 	last_tick := time.tick_now()
 
 	for !window.should_close {
 		defer free_all(context.temp_allocator)
-		dt := f32(time.duration_seconds(time.tick_lap_time(&last_tick)))
+		dt := time.duration_seconds(time.tick_lap_time(&last_tick))
 
 		for event in platform.poll_events(window) {
 			#partial switch e in event {
 			case platform.Event_Resize:
 				gpu.swapchain_resize(swapchain, e.size)
-			case platform.Event_Key, platform.Event_Mouse_Button:
-				log.debug(e)
 			}
 		}
-
 		if platform.key_pressed(window, .Escape) { break }
-		if platform.key_pressed(window, .R)      { offset, zoom = 0, 1 }
-		if platform.key_down(window, .Left)      { offset.x -= dt }
-		if platform.key_down(window, .Right)     { offset.x += dt }
-		if platform.key_down(window, .Down)      { offset.y -= dt }
-		if platform.key_down(window, .Up)        { offset.y += dt }
-		zoom = clamp(zoom * math.pow(1.1, f32(window.scroll_delta.y)), 0.1, 10)
+		camera_fly(&camera, window, dt)
 
 		frame, drawable := gpu.frame_begin(swapchain) or_return
 		if !drawable {
 			time.sleep(10 * time.Millisecond) // minimized: don't use a whole CPU core for nothing
 			continue
 		}
-
-		// The screen is 2 units wide and 2 high whatever its shape, so compensate for that.
-		aspect := f32(frame.size.x) / f32(frame.size.y)
-		constants := Triangle_Constants{
-			vertices = gpu.buffer_address(device, vertices),
-			offset   = offset,
-			scale    = {zoom / aspect, zoom},
-		}
-
-		gpu.cmd_begin_rendering(frame.cmd, frame.size, {{texture = frame.target, clear_color = BACKGROUND}})
-		gpu.cmd_set_pipeline(frame.cmd, pipeline)
-		gpu.cmd_push_constants(frame.cmd, &constants)
-		gpu.cmd_draw(frame.cmd, len(TRIANGLE))
-		gpu.cmd_end_rendering(frame.cmd)
-
+		scene_draw(&scene, frame, camera) or_return
 		gpu.frame_end(swapchain, frame) or_return
 	}
 	return nil

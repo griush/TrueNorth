@@ -366,12 +366,13 @@ _frame_begin :: proc(swapchain: ^Swapchain) -> (frame: Frame, ok: bool, err: Err
 	*/
 	texture := s.images[s.image_index].texture
 	_image_barrier(slot.cmd.backend.buffer, vk.ImageMemoryBarrier2{
-		srcStageMask  = {.COLOR_ATTACHMENT_OUTPUT},
-		dstStageMask  = {.COLOR_ATTACHMENT_OUTPUT},
-		dstAccessMask = {.COLOR_ATTACHMENT_READ, .COLOR_ATTACHMENT_WRITE},
-		oldLayout     = .UNDEFINED,
-		newLayout     = .COLOR_ATTACHMENT_OPTIMAL,
-		image         = _get_texture(d, texture).image,
+		srcStageMask     = {.COLOR_ATTACHMENT_OUTPUT},
+		dstStageMask     = {.COLOR_ATTACHMENT_OUTPUT},
+		dstAccessMask    = {.COLOR_ATTACHMENT_READ, .COLOR_ATTACHMENT_WRITE},
+		oldLayout        = .UNDEFINED,
+		newLayout        = .COLOR_ATTACHMENT_OPTIMAL,
+		image            = _get_texture(d, texture).image,
+		subresourceRange = _COLOR_RANGE,
 	})
 
 	s.frame_number = number
@@ -397,11 +398,12 @@ _frame_end :: proc(swapchain: ^Swapchain, frame: Frame) -> Error {
 
 	// Nothing to wait for in `dst`: presenting waits for the `render_finished` semaphore.
 	_image_barrier(cmd, vk.ImageMemoryBarrier2{
-		srcStageMask  = {.COLOR_ATTACHMENT_OUTPUT},
-		srcAccessMask = {.COLOR_ATTACHMENT_WRITE},
-		oldLayout     = .COLOR_ATTACHMENT_OPTIMAL,
-		newLayout     = .PRESENT_SRC_KHR,
-		image         = _get_texture(d, image.texture).image,
+		srcStageMask     = {.COLOR_ATTACHMENT_OUTPUT},
+		srcAccessMask    = {.COLOR_ATTACHMENT_WRITE},
+		oldLayout        = .COLOR_ATTACHMENT_OPTIMAL,
+		newLayout        = .PRESENT_SRC_KHR,
+		image            = _get_texture(d, image.texture).image,
+		subresourceRange = _COLOR_RANGE,
 	})
 	_check(vk.EndCommandBuffer(cmd)) or_return
 
@@ -451,25 +453,44 @@ _frame_end :: proc(swapchain: ^Swapchain, frame: Frame) -> Error {
 }
 
 @(private)
-_cmd_begin_rendering :: proc(cmd: ^Command_Buffer, size: [2]int, colors: []Color_Target) {
+_cmd_begin_rendering :: proc(cmd: ^Command_Buffer, size: [2]int, colors: []Color_Target, depth: Maybe(Depth_Target)) {
 	d := &cmd.device.backend
 
 	attachments: [MAX_COLOR_TARGETS]vk.RenderingAttachmentInfo
 	for color, i in colors {
-		load_op: vk.AttachmentLoadOp
-		switch color.load_op {
-		case .Clear:     load_op = .CLEAR
-		case .Load:      load_op = .LOAD
-		case .Dont_Care: load_op = .DONT_CARE
-		}
 		attachments[i] = {
 			sType       = .RENDERING_ATTACHMENT_INFO,
 			imageView   = _get_texture(d, color.texture).view,
 			imageLayout = .COLOR_ATTACHMENT_OPTIMAL,
-			loadOp      = load_op,
+			loadOp      = _LOAD_OPS[color.load_op],
 			storeOp     = .STORE,
 			clearValue  = {color = {float32 = color.clear_color}},
 		}
+	}
+
+	depth_attachment: vk.RenderingAttachmentInfo
+	if target, has_depth := depth.?; has_depth {
+		texture := _get_texture(d, target.texture)
+		depth_attachment = {
+			sType       = .RENDERING_ATTACHMENT_INFO,
+			imageView   = texture.view,
+			imageLayout = .DEPTH_ATTACHMENT_OPTIMAL,
+			loadOp      = _LOAD_OPS[target.load_op],
+			storeOp     = .STORE,
+			clearValue  = {depthStencil = {depth = target.clear_depth}},
+		}
+		// All frames share the texture, so wait until the previous one is done with it. The GPU tests
+		// depth before the fragment shader if it can ("early"), and otherwise after it ("late").
+		_image_barrier(cmd.backend.buffer, vk.ImageMemoryBarrier2{
+			srcStageMask     = {.EARLY_FRAGMENT_TESTS, .LATE_FRAGMENT_TESTS},
+			srcAccessMask    = {.DEPTH_STENCIL_ATTACHMENT_WRITE},
+			dstStageMask     = {.EARLY_FRAGMENT_TESTS, .LATE_FRAGMENT_TESTS},
+			dstAccessMask    = {.DEPTH_STENCIL_ATTACHMENT_READ, .DEPTH_STENCIL_ATTACHMENT_WRITE},
+			oldLayout        = .DEPTH_ATTACHMENT_OPTIMAL if target.load_op == .Load else .UNDEFINED,
+			newLayout        = .DEPTH_ATTACHMENT_OPTIMAL,
+			image            = texture.image,
+			subresourceRange = {aspectMask = {.DEPTH}, levelCount = 1, layerCount = 1},
+		})
 	}
 
 	area := vk.Rect2D{extent = {u32(size.x), u32(size.y)}}
@@ -479,6 +500,7 @@ _cmd_begin_rendering :: proc(cmd: ^Command_Buffer, size: [2]int, colors: []Color
 		layerCount           = 1,
 		colorAttachmentCount = u32(len(colors)),
 		pColorAttachments    = raw_data(&attachments),
+		pDepthAttachment     = &depth_attachment if depth != nil else nil,
 	})
 
 	// Vulkan's y goes down, unlike most other APIs. A negative height flips it.
@@ -489,6 +511,13 @@ _cmd_begin_rendering :: proc(cmd: ^Command_Buffer, size: [2]int, colors: []Color
 		maxDepth = 1,
 	})
 	vk.CmdSetScissor(cmd.backend.buffer, 0, 1, &area)
+}
+
+@(private="file")
+_LOAD_OPS := [Load_Op]vk.AttachmentLoadOp{
+	.Clear     = .CLEAR,
+	.Load      = .LOAD,
+	.Dont_Care = .DONT_CARE,
 }
 
 @(private)
@@ -520,7 +549,6 @@ _image_barrier :: proc(cmd: vk.CommandBuffer, barrier: vk.ImageMemoryBarrier2) {
 	barrier.sType               = .IMAGE_MEMORY_BARRIER_2
 	barrier.srcQueueFamilyIndex = vk.QUEUE_FAMILY_IGNORED
 	barrier.dstQueueFamilyIndex = vk.QUEUE_FAMILY_IGNORED
-	barrier.subresourceRange    = _COLOR_RANGE
 	vk.CmdPipelineBarrier2(cmd, &vk.DependencyInfo{
 		sType                   = .DEPENDENCY_INFO,
 		imageMemoryBarrierCount = 1,

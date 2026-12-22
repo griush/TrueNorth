@@ -115,6 +115,7 @@ Format :: enum {
 	BGRA8_Srgb,
 	RGBA8_Unorm,
 	RGBA8_Srgb,
+	D32_Float, // for depth only
 }
 
 /*
@@ -126,6 +127,20 @@ Pipeline_Desc :: struct {
 	vertex_entry:   string,
 	fragment_entry: string,
 	color_formats:  []Format, // of the targets it will draw to
+
+	// Leave as `.Unknown` to draw without a depth target.
+	depth_format:   Format,
+	depth_compare:  Compare_Op, // draw a pixel only if: its depth <op> the depth already there
+	depth_write:    bool,       // replace the depth already there
+}
+
+Compare_Op :: enum {
+	Always,
+	Less,
+	Less_Equal,
+	Greater,
+	Greater_Equal,
+	Equal,
 }
 
 Load_Op :: enum {
@@ -138,6 +153,18 @@ Color_Target :: struct {
 	texture:     Texture,
 	load_op:     Load_Op,
 	clear_color: [4]f32, // linear
+}
+
+// Stores the depth of every pixel, so that near things cover far ones whatever the drawing order.
+Depth_Target :: struct {
+	texture:     Texture,
+	load_op:     Load_Op,
+	clear_depth: f32,
+}
+
+Texture_Desc :: struct {
+	size:   [2]int,
+	format: Format,
 }
 
 @(require_results)
@@ -155,7 +182,7 @@ device_create :: proc(desc: Device_Desc, allocator := context.allocator) -> (dev
 	return d, nil
 }
 
-// Also destroys remaining buffers and pipelines, but swapchains must be destroyed first.
+// Also destroys remaining buffers, textures and pipelines, but swapchains must be destroyed first.
 device_destroy :: proc(device: ^Device) {
 	if device == nil { return }
 	device_wait_idle(device)
@@ -246,6 +273,19 @@ buffer_address :: proc(device: ^Device, buffer: Buffer) -> Address {
 	return _buffer_address(device, buffer)
 }
 
+// Creates a texture to use as a depth target, which is the only kind supported for now.
+@(require_results)
+texture_create :: proc(device: ^Device, desc: Texture_Desc) -> (texture: Texture, err: Error) {
+	assert(desc.size.x > 0 && desc.size.y > 0, "texture size must be positive")
+	assert(desc.format == .D32_Float, "only depth textures are supported for now")
+	return _texture_create(device, desc)
+}
+
+// The GPU must be done with it. If in doubt, call `device_wait_idle` first.
+texture_destroy :: proc(device: ^Device, texture: Texture) {
+	_texture_destroy(device, texture)
+}
+
 @(require_results)
 pipeline_create :: proc(device: ^Device, desc: Pipeline_Desc) -> (pipeline: Pipeline, err: Error) {
 	assert(len(desc.shader) > 0, "pipeline needs a shader")
@@ -259,13 +299,13 @@ pipeline_destroy :: proc(device: ^Device, pipeline: Pipeline) {
 }
 
 /*
-Starts drawing to `colors`, over an area of `size` pixels from the top left corner.
+Starts drawing to `colors` and optionally `depth`, over an area of `size` pixels from the top left corner.
 Whatever the backend, x goes right and y goes *up*, both from -1 to 1.
 */
-cmd_begin_rendering :: proc(cmd: ^Command_Buffer, size: [2]int, colors: []Color_Target) {
+cmd_begin_rendering :: proc(cmd: ^Command_Buffer, size: [2]int, colors: []Color_Target, depth: Maybe(Depth_Target) = nil) {
 	assert(!cmd.is_rendering, "already rendering")
 	assert(len(colors) <= MAX_COLOR_TARGETS, "too many color targets")
-	_cmd_begin_rendering(cmd, size, colors)
+	_cmd_begin_rendering(cmd, size, colors, depth)
 	cmd.is_rendering = true
 }
 

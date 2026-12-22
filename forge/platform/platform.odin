@@ -8,6 +8,7 @@ A backend is one or more files implementing these private procs and types:
 	_init, _shutdown                             process-wide setup
 	_window_create, _window_destroy
 	_poll_events                                 calls _push_event for everything that happened
+	_mouse_set_captured
 	_native_window                               raw OS handles, for whoever draws in the window
 
 Which backend is compiled is chosen with `-define:FORGE_PLATFORM=<name>`.
@@ -37,7 +38,8 @@ Window :: struct {
 	keys:             Input_State(Key),
 	mouse_buttons:    Input_State(Mouse_Button),
 	mouse_position:   [2]f64, // logical units (not pixels) from the top left corner
-	mouse_delta:      [2]f64, // movement during the last poll
+	mouse_delta:      [2]f64, // movement during the last poll, x goes right and y goes *down*
+	mouse_captured:   bool,
 	scroll_delta:     [2]f64, // scrolling during the last poll
 
 	events:           [dynamic]Event,
@@ -201,6 +203,17 @@ mouse_pressed :: proc(window: ^Window, button: Mouse_Button) -> bool { return bu
 
 @(require_results)
 mouse_released :: proc(window: ^Window, button: Mouse_Button) -> bool { return button in window.mouse_buttons.released }
+
+/*
+Hides the cursor and lets it move endlessly, for looking around with `mouse_delta`.
+`mouse_position` is meaningless meanwhile. The cursor reappears where it was.
+*/
+mouse_set_captured :: proc(window: ^Window, captured: bool) {
+	if window.mouse_captured == captured { return }
+	_mouse_set_captured(window, captured)
+	window.mouse_captured  = captured
+	window.has_mouse_moved = false // the position may jump, which is not a movement
+}
 
 // The single entry point for backends to report events: keeps state and events consistent.
 @(private)

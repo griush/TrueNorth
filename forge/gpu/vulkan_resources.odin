@@ -1,7 +1,7 @@
 #+build linux
 package gpu
 
-// Buffers and pipelines.
+// Buffers, textures and pipelines.
 
 import "base:runtime"
 import hm "core:container/handle_map"
@@ -26,11 +26,11 @@ _Pipeline :: struct {
 	pipeline: vk.Pipeline,
 }
 
-// Only swapchain images for now, which are owned by the swapchain.
 @(private)
 _Texture :: struct {
 	handle: Texture,
 	image:  vk.Image,
+	memory: vk.DeviceMemory, // zero for the images of a swapchain, which owns them
 	view:   vk.ImageView, // how to interpret the image; most of Vulkan wants this rather than the image
 }
 
@@ -130,6 +130,69 @@ _find_memory_type :: proc(d: ^_Device, allowed: u32, flags: vk.MemoryPropertyFla
 }
 
 @(private)
+_texture_create :: proc(device: ^Device, desc: Texture_Desc) -> (handle: Texture, err: Error) {
+	d := &device.backend
+
+	t: _Texture
+	defer if err != nil { _texture_free(d, &t) }
+
+	_check(vk.CreateImage(d.logical, &vk.ImageCreateInfo{
+		sType       = .IMAGE_CREATE_INFO,
+		imageType   = .D2,
+		format      = _FORMATS[desc.format],
+		extent      = {u32(desc.size.x), u32(desc.size.y), 1},
+		mipLevels   = 1,
+		arrayLayers = 1,
+		samples     = {._1},
+		tiling      = .OPTIMAL, // the driver arranges the pixels as it likes, usually in small tiles
+		usage       = {.DEPTH_STENCIL_ATTACHMENT},
+	}, nil, &t.image)) or_return
+
+	requirements: vk.MemoryRequirements
+	vk.GetImageMemoryRequirements(d.logical, t.image, &requirements)
+	memory_type, found := _find_memory_type(d, requirements.memoryTypeBits, {.DEVICE_LOCAL})
+	if !found {
+		return {}, .Out_Of_Memory
+	}
+	_check(vk.AllocateMemory(d.logical, &vk.MemoryAllocateInfo{
+		sType           = .MEMORY_ALLOCATE_INFO,
+		allocationSize  = requirements.size,
+		memoryTypeIndex = memory_type,
+	}, nil, &t.memory)) or_return
+	_check(vk.BindImageMemory(d.logical, t.image, t.memory, 0)) or_return
+
+	_check(vk.CreateImageView(d.logical, &vk.ImageViewCreateInfo{
+		sType            = .IMAGE_VIEW_CREATE_INFO,
+		image            = t.image,
+		viewType         = .D2,
+		format           = _FORMATS[desc.format],
+		subresourceRange = {aspectMask = {.DEPTH}, levelCount = 1, layerCount = 1},
+	}, nil, &t.view)) or_return
+
+	ok: bool
+	if handle, ok = hm.add(&d.textures, t); !ok {
+		return {}, .Out_Of_Handles
+	}
+	return handle, nil
+}
+
+@(private)
+_texture_destroy :: proc(device: ^Device, handle: Texture) {
+	d := &device.backend
+	t := _get_texture(d, handle)
+	assert(t.memory != 0, "swapchain textures cannot be destroyed")
+	_texture_free(d, t)
+	hm.remove(&d.textures, handle)
+}
+
+@(private)
+_texture_free :: proc(d: ^_Device, t: ^_Texture) {
+	vk.DestroyImageView(d.logical, t.view, nil)
+	vk.DestroyImage(d.logical, t.image, nil)
+	vk.FreeMemory(d.logical, t.memory, nil)
+}
+
+@(private)
 _pipeline_create :: proc(device: ^Device, desc: Pipeline_Desc) -> (handle: Pipeline, err: Error) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	d := &device.backend
@@ -174,6 +237,7 @@ _pipeline_create :: proc(device: ^Device, desc: Pipeline_Desc) -> (handle: Pipel
 			sType                   = .PIPELINE_RENDERING_CREATE_INFO,
 			colorAttachmentCount    = u32(len(desc.color_formats)),
 			pColorAttachmentFormats = raw_data(&formats),
+			depthAttachmentFormat   = _FORMATS[desc.depth_format],
 		},
 		stageCount          = len(stages),
 		pStages             = raw_data(&stages),
@@ -199,6 +263,12 @@ _pipeline_create :: proc(device: ^Device, desc: Pipeline_Desc) -> (handle: Pipel
 			sType                = .PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
 			rasterizationSamples = {._1},
 		},
+		pDepthStencilState  = &vk.PipelineDepthStencilStateCreateInfo{
+			sType            = .PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+			depthTestEnable  = desc.depth_format != .Unknown,
+			depthWriteEnable = b32(desc.depth_write),
+			depthCompareOp   = _COMPARE_OPS[desc.depth_compare],
+		},
 		pColorBlendState    = &vk.PipelineColorBlendStateCreateInfo{
 			sType           = .PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
 			attachmentCount = u32(len(desc.color_formats)),
@@ -219,6 +289,16 @@ _pipeline_create :: proc(device: ^Device, desc: Pipeline_Desc) -> (handle: Pipel
 		return {}, .Out_Of_Handles
 	}
 	return handle, nil
+}
+
+@(private="file")
+_COMPARE_OPS := [Compare_Op]vk.CompareOp{
+	.Always        = .ALWAYS,
+	.Less          = .LESS,
+	.Less_Equal    = .LESS_OR_EQUAL,
+	.Greater       = .GREATER,
+	.Greater_Equal = .GREATER_OR_EQUAL,
+	.Equal         = .EQUAL,
 }
 
 @(private)

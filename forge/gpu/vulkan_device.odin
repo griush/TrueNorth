@@ -75,6 +75,10 @@ _device_destroy :: proc(device: ^Device) {
 		for pipeline, _ in hm.iterate(&pipelines) {
 			vk.DestroyPipeline(d.logical, pipeline.pipeline, nil)
 		}
+		textures := hm.iterator_make(&d.textures)
+		for texture, _ in hm.iterate(&textures) {
+			_texture_free(d, texture)
+		}
 		vk.DestroyPipelineLayout(d.logical, d.pipeline_layout, nil)
 		vk.DestroyDevice(d.logical, nil)
 	}
@@ -375,6 +379,7 @@ _FORMATS := [Format]vk.Format{
 	.BGRA8_Srgb  = .B8G8R8A8_SRGB,
 	.RGBA8_Unorm = .R8G8B8A8_UNORM,
 	.RGBA8_Srgb  = .R8G8B8A8_SRGB,
+	.D32_Float   = .D32_SFLOAT,
 }
 
 @(private)

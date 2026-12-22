@@ -70,6 +70,16 @@ _poll_events :: proc(window: ^Window) {
 }
 
 @(private)
+_mouse_set_captured :: proc(window: ^Window, captured: bool) {
+	handle := window.backend.handle
+	glfw.SetInputMode(handle, glfw.CURSOR, glfw.CURSOR_DISABLED if captured else glfw.CURSOR_NORMAL)
+	// Raw motion comes without the desktop's pointer acceleration.
+	if glfw.RawMouseMotionSupported() {
+		glfw.SetInputMode(handle, glfw.RAW_MOUSE_MOTION, i32(captured))
+	}
+}
+
+@(private)
 _native_window :: proc(window: ^Window) -> Native_Window {
 	switch glfw.GetPlatform() {
 	case glfw.PLATFORM_WAYLAND:
