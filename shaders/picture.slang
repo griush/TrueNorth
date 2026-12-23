@@ -4,13 +4,17 @@ as a shadow. A screen can't show that, and neither can an eye or a camera see it
 
 	1. meter:  measure how bright the image is, in a small version of it.
 	2. adapt:  move the eye towards that, a bit every frame. The result is a texture of a single pixel.
-	3. show:   multiply everything by the exposure that belongs to it, and squeeze the rest between black and white.
+	3. show:   add the bloom, multiply everything by the exposure that belongs to it, and squeeze the rest between black and white.
 */
 import frame;
 import bindless;
+import bloom_cells;
 
 // Must match picture.odin.
 struct Picture_Constants {
+	float4 *bloom;     // see bloom.slang
+	float2  bloom_size;
+	float   strength;  // the part of the light that goes astray
 	uint   image;
 	uint   meter;
 	uint   adapted;    // for step 2 the one of the last frame, for step 3 that of this one
@@ -61,7 +65,7 @@ float meter_fragment(Varyings input) : SV_Target {
 	for (int y = 0; y < 4; y++) {
 		for (int x = 0; x < 4; x++) {
 			float2 uv = input.uv + (float2(x, y) - 1.5) / 4 / METER_SIZE;
-			sum += log2(clamp(luminance(sample_texture_mipmap(constants.image, Sampler.Linear_Clamp, uv, 0).rgb), 1e-5, 1e3));
+			sum += log2(clamp(luminance(sample_texture_mipmap(constants.image, Sampler.Linear_Clamp, uv, 0).rgb), 1e-5, 64));
 		}
 	}
 	return sum / 16;
@@ -166,9 +170,26 @@ float3 to_screen(float3 color) {
 	}
 }
 
+// A mix of the 4 closest cells, as a sampler does with textures.
+float4 bloom_at(float2 uv) {
+	float2 p    = clamp(uv * constants.bloom_size - 0.5, 0, constants.bloom_size - 1);
+	uint2  a    = uint2(p), b = min(a + 1, uint2(constants.bloom_size) - 1);
+	float2 part = p - a;
+	return lerp(
+		lerp(constants.bloom[cell_at(a.x, a.y)], constants.bloom[cell_at(b.x, a.y)], part.x),
+		lerp(constants.bloom[cell_at(a.x, b.y)], constants.bloom[cell_at(b.x, b.y)], part.x), part.y);
+}
+
 [shader("fragment")]
 float4 show_fragment(Varyings input) : SV_Target {
 	float3 color = sample_texture_mipmap(constants.image, Sampler.Nearest_Clamp, input.uv, 0).rgb;
+
+	// What goes astray is missing where it came from. Near the edge of the screen, less comes in from outside, as we don't know
+	// what is there. So take away less too, or the edges would be darker.
+	if (constants.strength > 0) {
+		float4 bloom = bloom_at(input.uv);
+		color = color * (1 - constants.strength * bloom.a) + bloom.rgb * constants.strength;
+	}
 
 	float exposure = constants.exposure;
 	if (constants.automatic != 0) {

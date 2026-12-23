@@ -59,20 +59,20 @@ _bindless_create :: proc(d: ^_Device) -> Error {
 			binding         = 0,
 			descriptorType  = .SAMPLED_IMAGE,
 			descriptorCount = MAX_TEXTURES,
-			stageFlags      = {.VERTEX, .FRAGMENT},
+			stageFlags      = _SHADER_STAGES,
 		},
 		{
 			binding            = 1,
 			descriptorType     = .SAMPLER,
 			descriptorCount    = len(Sampler),
-			stageFlags         = {.VERTEX, .FRAGMENT},
+			stageFlags         = _SHADER_STAGES,
 			pImmutableSamplers = raw_data(&b.samplers),
 		},
 		{
 			binding            = 2,
 			descriptorType     = .SAMPLER,
 			descriptorCount    = 1,
-			stageFlags         = {.VERTEX, .FRAGMENT},
+			stageFlags         = _SHADER_STAGES,
 			pImmutableSamplers = &b.shadow,
 		},
 	}
@@ -144,6 +144,7 @@ _bindless_write :: proc(d: ^_Device, index: u32, view: vk.ImageView) {
 @(private)
 _bindless_bind :: proc(d: ^_Device, cmd: vk.CommandBuffer) {
 	vk.CmdBindDescriptorSets(cmd, .GRAPHICS, d.pipeline_layout, 0, 1, &d.bindless.set, 0, nil)
+	vk.CmdBindDescriptorSets(cmd, .COMPUTE,  d.pipeline_layout, 0, 1, &d.bindless.set, 0, nil)
 }
 
 }

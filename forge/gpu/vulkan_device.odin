@@ -57,7 +57,7 @@ _device_create :: proc(device: ^Device, desc: Device_Desc) -> Error {
 	_bindless_create(&device.backend) or_return
 
 	push_constants := vk.PushConstantRange{
-		stageFlags = {.VERTEX, .FRAGMENT},
+		stageFlags = _SHADER_STAGES,
 		size       = MAX_PUSH_CONSTANTS_SIZE,
 	}
 	return _check(vk.CreatePipelineLayout(device.backend.logical, &vk.PipelineLayoutCreateInfo{

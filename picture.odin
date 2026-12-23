@@ -30,6 +30,9 @@ Look :: struct {
 	warmth:     f64,
 	night:      f64, // how much color disappears in the dark
 	vignette:   f64, // how much darker the corners are
+	bloom:      f64, // the part of the light that goes astray
+	blades:     f64, // of the lens, only for cameras
+	roundness:  f64, // of the blades: 0 is straight, 1 a circle
 }
 
 // How light becomes a color on the screen. Must match picture.slang.
@@ -43,8 +46,8 @@ CURVE_NAMES := [Curve]string{.AgX = "AgX", .ACES = "ACES", .Neutral = "PBR Neutr
 @(rodata)
 LOOKS := [View]Look{
 	// A night still looks like a night. Real eyes need half an hour to adapt to it, but nobody wants to wait for that.
-	.Eye    = {adaptation = 0.75, brighter = 0.4, darker = 2.5, contrast = 1.08, saturation = 1.2, night = 0.8},
-	.Camera = {adaptation = 0.92, brighter = 0.8, darker = 0.8, contrast = 1.25, saturation = 1.2, vignette = 0.35},
+	.Eye    = {adaptation = 0.75, brighter = 0.4, darker = 2.5, contrast = 1.08, saturation = 1.2, night = 0.8, bloom = 0.08, blades = 7},
+	.Camera = {adaptation = 0.92, brighter = 0.8, darker = 0.8, contrast = 1.25, saturation = 1.2, vignette = 0.35, bloom = 0.05, blades = 7, roundness = 0.1},
 }
 
 graphics_default :: proc() -> Graphics {
@@ -53,7 +56,7 @@ graphics_default :: proc() -> Graphics {
 
 graphics_panel :: proc(ui: ^debug_ui.State, g: ^Graphics) {
 	ctx := &ui.ctx
-	if mu.window(ctx, "Graphics", {900, 20, 340, 540}, {.NO_CLOSE}) {
+	if mu.window(ctx, "Graphics", {900, 20, 340, 650}, {.NO_CLOSE}) {
 		if .ACTIVE in mu.header(ctx, "Picture", {.EXPANDED}) {
 			if debug_ui.dropdown(ui, "Seen by", &g.view, VIEW_NAMES) { g.look = LOOKS[g.view] }
 			debug_ui.dropdown(ui, "Light curve", &g.curve, CURVE_NAMES)
@@ -72,6 +75,14 @@ graphics_panel :: proc(ui: ^debug_ui.State, g: ^Graphics) {
 			debug_ui.slider(ui, "To brighter",    &g.brighter,   0.05, 5,  "%.1f s")
 			debug_ui.slider(ui, "To darker",      &g.darker,     0.05, 20, "%.1f s")
 			debug_ui.slider(ui, "Gray at night",  &g.night,      0,    1,  "%.2f")
+			mu.layout_row(ctx, {-1})
+		}
+		if .ACTIVE in mu.header(ctx, "Bloom", {.EXPANDED}) {
+			debug_ui.slider(ui, "Strength", &g.bloom, 0, 0.5, "%.3f")
+			if g.view == .Camera {
+				debug_ui.slider(ui, "Blades",    &g.blades,    3, 12, "%.0f")
+				debug_ui.slider(ui, "Roundness", &g.roundness, 0, 1,  "%.2f")
+			}
 			mu.layout_row(ctx, {-1})
 		}
 		if .ACTIVE in mu.header(ctx, "World", {.EXPANDED}) {
@@ -93,6 +104,7 @@ Picture :: struct {
 	meter:          gpu.Texture,
 	adapted:        [2]gpu.Texture, // this frame and the last one, in turns
 	current:        int,
+	bloom:          Bloom,
 	started:        bool, // `adapted` has something in it
 }
 
@@ -103,6 +115,8 @@ WORLD_FORMAT :: gpu.Format.RGBA16_Float
 @(private="file") DAY_EXPOSURE :: 0.55
 
 Picture_Constants :: struct {
+	bloom:      Bloom_Result,
+	strength:   f32, // of the bloom
 	image:      u32,
 	meter:      u32,
 	adapted:    u32,
@@ -132,6 +146,7 @@ picture_create :: proc(p: ^Picture, device: ^gpu.Device, screen_format: gpu.Form
 	p.meter_pipeline = create(device, "meter_fragment", .R32_Float) or_return
 	p.adapt_pipeline = create(device, "adapt_fragment", .R32_Float) or_return
 	p.show_pipeline  = create(device, "show_fragment",  screen_format) or_return
+	bloom_create(&p.bloom, device) or_return
 	p.meter = gpu.texture_create(device, {size = METER_SIZE, format = .R32_Float}) or_return
 	for &t in p.adapted { t = gpu.texture_create(device, {size = 1, format = .R32_Float}) or_return }
 	return nil
@@ -159,6 +174,7 @@ picture_draw :: proc(p: ^Picture, frame: gpu.Frame, g: Graphics, dt: f64, jumped
 	p.started = true
 
 	constants := Picture_Constants{
+		strength   = f32(g.bloom),
 		image      = gpu.texture_index(p.device, p.image),
 		meter      = gpu.texture_index(p.device, p.meter),
 		adapted    = gpu.texture_index(p.device, p.adapted[before]),
@@ -184,5 +200,10 @@ picture_draw :: proc(p: ^Picture, frame: gpu.Frame, g: Graphics, dt: f64, jumped
 	pass(cmd, p.meter_pipeline, p.meter, METER_SIZE, &constants)
 	pass(cmd, p.adapt_pipeline, p.adapted[p.current], 1, &constants)
 	constants.adapted = gpu.texture_index(p.device, p.adapted[p.current])
+	if g.bloom > 0 {
+		gpu.cmd_time(cmd, "Bloom")
+		constants.bloom = bloom_draw(&p.bloom, cmd, p.image, frame.size, g)
+		gpu.cmd_time(cmd, "Picture")
+	}
 	pass(cmd, p.show_pipeline, frame.target, frame.size, &constants)
 }

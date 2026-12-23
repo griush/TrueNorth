@@ -38,3 +38,8 @@ than mixing 4 depths, and then comparing.
 public float sample_shadow(uint texture, float2 uv, float depth) {
 	return textures[NonUniformResourceIndex(texture)].SampleCmpLevelZero(shadow_sampler, uv, depth);
 }
+
+// In pixels.
+public void texture_size(uint texture, out uint2 size) {
+	textures[NonUniformResourceIndex(texture)].GetDimensions(size.x, size.y);
+}

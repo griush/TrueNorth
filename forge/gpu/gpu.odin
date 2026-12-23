@@ -85,6 +85,7 @@ Command_Buffer :: struct {
 	render_size:      [2]int,
 	is_rendering:     bool,
 	has_pipeline:     bool,
+	is_compute:       bool, // the pipeline
 	backend:          _Command_Buffer,
 }
 
@@ -377,6 +378,16 @@ pipeline_create :: proc(device: ^Device, desc: Pipeline_Desc) -> (pipeline: Pipe
 	return _pipeline_create(device, desc)
 }
 
+/*
+A pipeline that draws nothing: the GPU only calculates, and writes the results to buffers. `entry` is marked with
+[shader("compute")] and has [numthreads(x, y, z)], the size of a "group". See `cmd_dispatch`.
+*/
+@(require_results)
+compute_pipeline_create :: proc(device: ^Device, shader: []u32, entry: string) -> (pipeline: Pipeline, err: Error) {
+	assert(len(shader) > 0, "pipeline needs a shader")
+	return _compute_pipeline_create(device, shader, entry)
+}
+
 // The GPU must be done with it. If in doubt, call `device_wait_idle` first.
 pipeline_destroy :: proc(device: ^Device, pipeline: Pipeline) {
 	_pipeline_destroy(device, pipeline)
@@ -426,7 +437,7 @@ cmd_copy_buffer :: proc(cmd: ^Command_Buffer, from: Buffer, from_offset: int, to
 }
 
 cmd_set_pipeline :: proc(cmd: ^Command_Buffer, pipeline: Pipeline) {
-	_cmd_set_pipeline(cmd, pipeline)
+	cmd.is_compute   = _cmd_set_pipeline(cmd, pipeline)
 	cmd.has_pipeline = true
 }
 
@@ -445,9 +456,21 @@ cmd_push_constants :: proc(cmd: ^Command_Buffer, data: ^$T) {
 	_cmd_push_constants(cmd, ([^]byte)(data)[:size_of(T)])
 }
 
+/*
+Runs a compute shader in `groups` groups of threads, many at the same time and in any order. The threads of one group can
+share memory and wait for each other, but groups can't.
+
+It starts when everything before it is done with its buffers, and later commands see the results. Not while rendering.
+*/
+cmd_dispatch :: proc(cmd: ^Command_Buffer, groups: [3]int) {
+	assert(!cmd.is_rendering, "cannot compute between cmd_begin_rendering and cmd_end_rendering")
+	assert(cmd.has_pipeline && cmd.is_compute, "dispatch without a compute pipeline")
+	_cmd_dispatch(cmd, groups)
+}
+
 cmd_draw :: proc(cmd: ^Command_Buffer, vertex_count: int, instance_count := 1) {
 	assert(cmd.is_rendering, "draw outside of cmd_begin_rendering and cmd_end_rendering")
-	assert(cmd.has_pipeline, "draw without a pipeline")
+	assert(cmd.has_pipeline && !cmd.is_compute, "draw without a pipeline for drawing")
 	_cmd_draw(cmd, vertex_count, instance_count)
 }
 
@@ -457,6 +480,6 @@ When triangles share a vertex, the GPU then only has to calculate it once.
 */
 cmd_draw_indexed :: proc(cmd: ^Command_Buffer, indices: Buffer, first, count: int) {
 	assert(cmd.is_rendering, "draw outside of cmd_begin_rendering and cmd_end_rendering")
-	assert(cmd.has_pipeline, "draw without a pipeline")
+	assert(cmd.has_pipeline && !cmd.is_compute, "draw without a pipeline for drawing")
 	_cmd_draw_indexed(cmd, indices, first, count)
 }

@@ -23,9 +23,14 @@ _Buffer :: struct {
 
 @(private)
 _Pipeline :: struct {
-	handle:   Pipeline,
-	pipeline: vk.Pipeline,
+	handle:     Pipeline,
+	pipeline:   vk.Pipeline,
+	is_compute: bool,
 }
+
+// The kinds of shaders that can use textures and push constants.
+@(private)
+_SHADER_STAGES :: vk.ShaderStageFlags{.VERTEX, .FRAGMENT, .COMPUTE}
 
 @(private)
 _Texture :: struct {
@@ -253,7 +258,7 @@ _upload_pixels :: proc(device: ^Device, image: vk.Image, desc: Texture_Desc) -> 
 	_image_barrier(cmd, vk.ImageMemoryBarrier2{
 		srcStageMask     = {.COPY},
 		srcAccessMask    = {.TRANSFER_WRITE},
-		dstStageMask     = {.VERTEX_SHADER, .FRAGMENT_SHADER},
+		dstStageMask     = {.VERTEX_SHADER, .FRAGMENT_SHADER, .COMPUTE_SHADER},
 		dstAccessMask    = {.SHADER_SAMPLED_READ},
 		oldLayout        = .TRANSFER_DST_OPTIMAL,
 		newLayout        = .SHADER_READ_ONLY_OPTIMAL,
@@ -301,12 +306,7 @@ _pipeline_create :: proc(device: ^Device, desc: Pipeline_Desc) -> (handle: Pipel
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	d := &device.backend
 
-	module: vk.ShaderModule
-	_check(vk.CreateShaderModule(d.logical, &vk.ShaderModuleCreateInfo{
-		sType    = .SHADER_MODULE_CREATE_INFO,
-		codeSize = len(desc.shader) * size_of(u32),
-		pCode    = raw_data(desc.shader),
-	}, nil, &module)) or_return
+	module := _shader_module_create(d, desc.shader) or_return
 	defer vk.DestroyShaderModule(d.logical, module, nil) // only needed during creation
 
 	stages := [?]vk.PipelineShaderStageCreateInfo{
@@ -395,10 +395,47 @@ _pipeline_create :: proc(device: ^Device, desc: Pipeline_Desc) -> (handle: Pipel
 		layout              = d.pipeline_layout,
 	}, nil, &pipeline)) or_return
 
+	return _pipeline_add(d, {pipeline = pipeline})
+}
+
+@(private)
+_compute_pipeline_create :: proc(device: ^Device, shader: []u32, entry: string) -> (handle: Pipeline, err: Error) {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	d := &device.backend
+
+	module := _shader_module_create(d, shader) or_return
+	defer vk.DestroyShaderModule(d.logical, module, nil)
+
+	pipeline: vk.Pipeline
+	_check(vk.CreateComputePipelines(d.logical, 0, 1, &vk.ComputePipelineCreateInfo{
+		sType  = .COMPUTE_PIPELINE_CREATE_INFO,
+		stage  = {
+			sType  = .PIPELINE_SHADER_STAGE_CREATE_INFO,
+			stage  = {.COMPUTE},
+			module = module,
+			pName  = strings.clone_to_cstring(entry, context.temp_allocator),
+		},
+		layout = d.pipeline_layout,
+	}, nil, &pipeline)) or_return
+	return _pipeline_add(d, {pipeline = pipeline, is_compute = true})
+}
+
+@(private="file")
+_shader_module_create :: proc(d: ^_Device, shader: []u32) -> (module: vk.ShaderModule, err: Error) {
+	err = _check(vk.CreateShaderModule(d.logical, &vk.ShaderModuleCreateInfo{
+		sType    = .SHADER_MODULE_CREATE_INFO,
+		codeSize = len(shader) * size_of(u32),
+		pCode    = raw_data(shader),
+	}, nil, &module))
+	return
+}
+
+@(private="file")
+_pipeline_add :: proc(d: ^_Device, pipeline: _Pipeline) -> (handle: Pipeline, err: Error) {
 	ok: bool
-	if handle, ok = hm.add(&d.pipelines, _Pipeline{pipeline = pipeline}); !ok {
+	if handle, ok = hm.add(&d.pipelines, pipeline); !ok {
 		log.error("Too many pipelines")
-		vk.DestroyPipeline(d.logical, pipeline, nil)
+		vk.DestroyPipeline(d.logical, pipeline.pipeline, nil)
 		return {}, .Out_Of_Handles
 	}
 	return handle, nil

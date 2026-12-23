@@ -585,7 +585,7 @@ The GPU tests depth before the fragment shader if it can ("early"), and otherwis
 @(private="file")
 _target_barrier :: proc(cmd: ^Command_Buffer, target: Texture, layout: vk.ImageLayout, load_op: Load_Op) {
 	DRAWING :: vk.PipelineStageFlags2{.COLOR_ATTACHMENT_OUTPUT, .EARLY_FRAGMENT_TESTS, .LATE_FRAGMENT_TESTS}
-	READING :: vk.PipelineStageFlags2{.VERTEX_SHADER, .FRAGMENT_SHADER}
+	READING :: vk.PipelineStageFlags2{.VERTEX_SHADER, .FRAGMENT_SHADER, .COMPUTE_SHADER}
 	WRITES  :: vk.AccessFlags2{.COLOR_ATTACHMENT_WRITE, .DEPTH_STENCIL_ATTACHMENT_WRITE}
 	READS   :: vk.AccessFlags2{.COLOR_ATTACHMENT_READ, .DEPTH_STENCIL_ATTACHMENT_READ}
 
@@ -606,8 +606,35 @@ _target_barrier :: proc(cmd: ^Command_Buffer, target: Texture, layout: vk.ImageL
 }
 
 @(private)
-_cmd_set_pipeline :: proc(cmd: ^Command_Buffer, pipeline: Pipeline) {
-	vk.CmdBindPipeline(cmd.backend.buffer, .GRAPHICS, _get_pipeline(&cmd.device.backend, pipeline).pipeline)
+_cmd_set_pipeline :: proc(cmd: ^Command_Buffer, pipeline: Pipeline) -> (is_compute: bool) {
+	p := _get_pipeline(&cmd.device.backend, pipeline)
+	vk.CmdBindPipeline(cmd.backend.buffer, .COMPUTE if p.is_compute else .GRAPHICS, p.pipeline)
+	return p.is_compute
+}
+
+@(private)
+_cmd_dispatch :: proc(cmd: ^Command_Buffer, groups: [3]int) {
+	barrier :: proc(cmd: ^Command_Buffer, barrier: vk.MemoryBarrier2) {
+		barrier := barrier
+		barrier.sType = .MEMORY_BARRIER_2
+		vk.CmdPipelineBarrier2(cmd.backend.buffer, &vk.DependencyInfo{
+			sType              = .DEPENDENCY_INFO,
+			memoryBarrierCount = 1,
+			pMemoryBarriers    = &barrier,
+		})
+	}
+	// Whoever still reads the buffers, also in the previous frame, has to finish before we overwrite them.
+	barrier(cmd, {
+		srcStageMask = {.VERTEX_SHADER, .FRAGMENT_SHADER, .COMPUTE_SHADER},
+		dstStageMask = {.COMPUTE_SHADER},
+	})
+	vk.CmdDispatch(cmd.backend.buffer, u32(groups.x), u32(groups.y), u32(groups.z))
+	barrier(cmd, {
+		srcStageMask  = {.COMPUTE_SHADER},
+		srcAccessMask = {.SHADER_WRITE},
+		dstStageMask  = {.VERTEX_SHADER, .FRAGMENT_SHADER, .COMPUTE_SHADER, .INDEX_INPUT, .COPY},
+		dstAccessMask = {.SHADER_READ, .SHADER_WRITE, .INDEX_READ, .TRANSFER_READ},
+	})
 }
 
 @(private)
@@ -620,7 +647,7 @@ _cmd_set_scissor :: proc(cmd: ^Command_Buffer, position, size: [2]int) {
 
 @(private)
 _cmd_push_constants :: proc(cmd: ^Command_Buffer, data: []byte) {
-	vk.CmdPushConstants(cmd.backend.buffer, cmd.device.backend.pipeline_layout, {.VERTEX, .FRAGMENT}, 0, u32(len(data)), raw_data(data))
+	vk.CmdPushConstants(cmd.backend.buffer, cmd.device.backend.pipeline_layout, _SHADER_STAGES, 0, u32(len(data)), raw_data(data))
 }
 
 @(private)
@@ -652,7 +679,7 @@ _cmd_copy_buffer :: proc(cmd: ^Command_Buffer, from: Buffer, from_offset: int, t
 			sType         = .MEMORY_BARRIER_2,
 			srcStageMask  = {.COPY},
 			srcAccessMask = {.TRANSFER_WRITE},
-			dstStageMask  = {.VERTEX_SHADER, .FRAGMENT_SHADER, .INDEX_INPUT},
+			dstStageMask  = {.VERTEX_SHADER, .FRAGMENT_SHADER, .COMPUTE_SHADER, .INDEX_INPUT},
 			dstAccessMask = {.SHADER_READ, .INDEX_READ},
 		},
 	})

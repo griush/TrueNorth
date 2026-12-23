@@ -7,6 +7,11 @@ import frame;
 import atmosphere;
 import sea;
 
+// The surface of the Sun. It should be 300000: 20 of sunlight, from such a small circle. But this is the most our image can
+// hold, with some space left for the rest.
+static const float SUN      = 60000;
+static const float SUN_SIZE = 0.00465; // radians, from the center to the edge
+
 struct Sky_Constants {
 	Frame_Constants *frame;
 };
@@ -33,6 +38,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 	Frame_Constants *f = constants.frame;
 	float3 direction = normalize(input.direction);
 	float  distance  = hit_sea(f, input.direction);
+	float  pixel     = max(length(fwidth(direction)) / sqrt(2), 1e-7); // how large one is, in radians
 
 	float3    relative = input.direction * max(distance, 1e-3);
 	Sea_Point point    = sea_point(f, relative);
@@ -45,8 +51,9 @@ float4 fragment_main(Varyings input) : SV_Target {
 
 		// These directions are so close together that dot products lose all precision. The sine doesn't.
 		float sun_offset = length(cross(direction, f->sun_direction));
-		if (dot(direction, f->sun_direction) > 0 && sun_offset < 0.00465) {
-			light += 40;
+		if (dot(direction, f->sun_direction) > 0) {
+			// A smooth edge of one pixel, or its light would flicker while it moves.
+			light += SUN * saturate((SUN_SIZE - sun_offset) / pixel + 0.5);
 		}
 
 		float3 moon = f->moon_direction;
