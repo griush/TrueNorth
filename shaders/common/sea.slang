@@ -110,12 +110,13 @@ public float3 water_light(Frame_Constants *f, float3 relative, float3 color) {
 	float3 sun       = f->sun_direction;
 	float  slope     = dot(up, sun);
 	float3 sunlight  = sunlight_at(f, 0, slope) * sun_visible(f, relative);
-	float3 light     = color * (sunlight * max(slope, 0) / 3.14159 * 2 + skylight_at(0, slope, f->moon_light));
+	float3 skylight  = skylight_at(f, 0, up) / PI;
+	float3 light     = color * (sunlight * max(slope, 0) / PI + skylight) * 2;
 
 	// Water mirrors the sky, more so at a shallow angle, and waves blur the Sun into a bright patch.
 	float  fresnel = 0.02 + 0.98 * pow(1 - saturate(dot(up, -direction)), 5);
 	float3 halfway = normalize(sun - direction);
-	light += skylight_at(0, slope, f->moon_light) * fresnel * 0.35;
+	light += skylight * fresnel;
 	light += sunlight * pow(saturate(dot(up, halfway)), 400) * fresnel * 4;
 	return light;
 }

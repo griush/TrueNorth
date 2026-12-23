@@ -170,7 +170,7 @@ shadows_draw :: proc(s: ^Shadow_Maps, ground: ^Ground, frame: gpu.Frame, camera:
 	right   := linalg.normalize(linalg.cross(sun, [3]f64{0, 0, 1} if abs(sun.z) < 0.9 else {1, 0, 0}))
 	upward  := linalg.cross(right, sun)
 	radius: f32
-	for v in plane_mesh.vertices[:plane_mesh.solid] { radius = max(radius, linalg.dot(v.position, v.position)) }
+	for v in plane_mesh.vertices[:plane_mesh.count] { radius = max(radius, linalg.dot(v.position, v.position)) }
 	radius = math.sqrt(radius) + 0.1
 	sh.plane_center = plane.position
 	sh.plane_right  = vec3_f32(right)
@@ -216,7 +216,7 @@ shadows_draw :: proc(s: ^Shadow_Maps, ground: ^Ground, frame: gpu.Frame, camera:
 	gpu.cmd_begin_rendering(cmd, PLANE_SHADOW_PIXELS, {}, gpu.Depth_Target{texture = s.plane, load_op = .Clear})
 	gpu.cmd_set_pipeline(cmd, s.plane_pipeline)
 	gpu.cmd_push_constants(cmd, &constants)
-	gpu.cmd_draw(cmd, plane_mesh.solid)
+	gpu.cmd_draw(cmd, plane_mesh.count)
 	gpu.cmd_end_rendering(cmd)
 	return address
 }

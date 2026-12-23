@@ -17,7 +17,7 @@ public float sun_visible(Frame_Constants *f, float3 relative) {
 The mountains. See shaders/shadow.slang, which makes the textures: they say how high you have to be to see the first bit of
 the Sun, and to see all of it. That works for the ground, and also for a plane above it.
 */
-float terrain_shadow(Shadows *s, float3 relative) {
+public float terrain_shadow(Shadows *s, float3 relative) {
 	float light = 1, left = 1; // how much the levels until now don't decide
 	for (int i = 0; i < SHADOW_LEVELS; i++) {
 		Shadow_Level level = s->levels[i];

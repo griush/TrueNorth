@@ -43,7 +43,7 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	// Air dims the stars, most at the horizon, and a bright sky outshines them. That is why they disappear by
 	// day, but not in space.
 	float3 direction = rotate(f->stars_rotation, star.direction);
-	Air    air       = look_through(f, direction, 1e12);
+	Air    air       = look_through(f, direction, 1e12, 12, false);
 	float3 visible   = air.transmitted * exp(-150 * dot(air.light, float3(0.2, 0.7, 0.1)));
 
 	// The Moon hides stars, and so does the Earth, also where its terrain is not loaded yet.

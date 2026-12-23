@@ -62,7 +62,7 @@ public struct Frame_Constants {
 	public float2   map_coarse;     // the same, within 10 degrees
 
 	public float3   sun_direction;
-	public float    moon_light;     // on the ground, 1 is a full Moon overhead
+	public float    moon_light;     // compared to sunlight
 	public float3   moon_direction;
 	public float    moon_size;      // sine of its radius as an angle
 	public float4   moon_rotation;  // to the Moon's own axes
@@ -76,6 +76,7 @@ public struct Frame_Constants {
 	public uint     colors;         // texture, see terrain/colors.odin
 
 	public float3  *sunlight;       // table, see sunlight_at in atmosphere.slang
+	public float3  *skylight;       // the same, for sky_at
 	public uint     sea_grid;       // draw lines on it
 	public Shadows *shadows;        // see `sun_visible` in shadow.slang
 };

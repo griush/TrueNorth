@@ -105,8 +105,17 @@ Frame_Constants :: struct {
 	colors:           u32,
 
 	sunlight:         gpu.Address,
+	skylight:         gpu.Address,
 	sea_grid:         b32,
 	shadows:          gpu.Address,
+}
+
+// Of a full Moon, compared to the Sun. Really it's 1 / 400,000, but a screen can't show anything that dark.
+MOONLIGHT :: 0.004
+
+Light_Tables :: struct {
+	sun: Sunlight_Table,
+	sky: Skylight_Table,
 }
 
 NOISE_PERIOD :: 65536.0 // m, see noise.slang
@@ -129,7 +138,7 @@ Scene :: struct {
 	stars_pipeline: gpu.Pipeline,
 	box_vertices:   gpu.Buffer,
 	stars:          gpu.Buffer,
-	sunlight:       gpu.Buffer, // Sunlight_Table
+	sunlight:       gpu.Buffer, // Light_Tables
 	colors:         gpu.Texture, // WORLD_COLORS
 	moon:           gpu.Texture, // MOON
 	// One for each frame that can be in flight, as the GPU may still be reading the previous one.
@@ -180,10 +189,11 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format) -> (scene: 
 	scene.stars = gpu.buffer_create(device, slice.size(STARS)) or_return
 	copy(gpu.buffer_bytes(device, scene.stars), slice.to_bytes(STARS))
 
-	table := new(Sunlight_Table, context.temp_allocator)
-	sunlight_table(table)
-	scene.sunlight = gpu.buffer_create(device, size_of(table^)) or_return
-	copy(gpu.buffer_bytes(device, scene.sunlight), mem.ptr_to_bytes(table))
+	tables := new(Light_Tables, context.temp_allocator)
+	sunlight_table(&tables.sun)
+	skylight_table(&tables.sky, &tables.sun)
+	scene.sunlight = gpu.buffer_create(device, size_of(tables^)) or_return
+	copy(gpu.buffer_bytes(device, scene.sunlight), mem.ptr_to_bytes(tables))
 
 	blocks, colors_err := terrain.world_colors_decompress(WORLD_COLORS)
 	assert(colors_err == nil, "assets/world_colors.bin is broken")
@@ -223,6 +233,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Cam
 
 	constants := frame_constants(camera, now, frame.size)
 	constants.sunlight = gpu.buffer_address(scene.device, scene.sunlight)
+	constants.skylight = constants.sunlight + gpu.Address(offset_of(Light_Tables, sky))
 	constants.sea_grid = b32(graphics.sea_grid)
 	constants.moon_map = gpu.texture_index(scene.device, scene.moon)
 	constants.colors   = gpu.texture_index(scene.device, scene.colors)
@@ -360,7 +371,7 @@ frame_constants :: proc(camera: Camera, now: astronomy.Time, screen: [2]int) -> 
 	c.moon_brightness = f32(math.lerp(0.25, 1.2, math.smoothstep(-0.2, 0.05, linalg.dot(sun, here.up))))
 	// The half that faces the Sun is lit, and we see more of it the further the two are apart in the sky.
 	full        := (1 - linalg.dot(sun, moon)) / 2
-	c.moon_light = f32(full * full * max(linalg.dot(moon, here.up), 0))
+	c.moon_light = f32(MOONLIGHT * full * full)
 
 	c.season = f32(season(now))
 	for i in 0..<3 {

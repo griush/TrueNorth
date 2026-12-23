@@ -3,6 +3,7 @@ From light to a picture. The world is drawn with real amounts of light, where th
 as a shadow. A screen can't show that, and neither can an eye or a camera see it all at once. So:
 
 	1. meter:  measure how bright the image is, in a small version of it.
+	   blur:   make that blurry, so that it says how bright each region is.
 	2. adapt:  move the eye towards that, a bit every frame. The result is a texture of a single pixel.
 	3. show:   add the bloom, multiply everything by the exposure that belongs to it, and squeeze the rest between black and white.
 */
@@ -17,6 +18,7 @@ struct Picture_Constants {
 	float   strength;  // the part of the light that goes astray
 	uint   image;
 	uint   meter;
+	uint   regions;    // the meter, but blurry
 	uint   adapted;    // for step 2 the one of the last frame, for step 3 that of this one
 	uint   curve;
 	uint   automatic;
@@ -27,6 +29,7 @@ struct Picture_Constants {
 	float  contrast;
 	float  saturation;
 	float  warmth;
+	float  local;      // how much each part of the image adapts by itself
 	float  night;      // how much color disappears in the dark
 	float  vignette;
 };
@@ -69,6 +72,20 @@ float meter_fragment(Varyings input) : SV_Target {
 		}
 	}
 	return sum / 16;
+}
+
+[shader("fragment")]
+float blur_fragment(Varyings input) : SV_Target {
+	const int REACH = 9;
+	float sum = 0, weights = 0;
+	for (int y = -REACH; y <= REACH; y++) {
+		for (int x = -REACH; x <= REACH; x++) {
+			float weight = exp(-dot(float2(x, y), float2(x, y)) / 32);
+			sum     += weight * sample_texture_mipmap(constants.meter, Sampler.Nearest_Clamp, input.uv + float2(x, y) / METER_SIZE, 0).x;
+			weights += weight;
+		}
+	}
+	return sum / weights;
 }
 
 // ---- 2
@@ -199,11 +216,16 @@ float4 show_fragment(Varyings input) : SV_Target {
 		float stops = (DAY - used) * constants.adaptation;
 		exposure *= exp2(stops > 0 ? LIMIT * (1 - exp(-stops / LIMIT)) : stops);
 
+		// Each part of an eye also adapts a bit by itself, so we can see what is in a shadow while the sky is bright. The
+		// regions are very blurry, or there would be a bright line around every mountain.
+		float region = sample_texture_mipmap(constants.regions, Sampler.Linear_Clamp, input.uv, 0).x;
+		exposure *= exp2(clamp((used - region) * constants.local, -1, 2));
+
 		// In the dark, only the cells in our eyes that don't see color still work. They prefer blue: a red
 		// flower turns black at night before its leaves do.
-		float dark  = (1 - smoothstep(-10, -5.5, used)) * constants.night;
+		float dark  = (1 - smoothstep(-9.5, -5.5, used)) * constants.night;
 		float seen  = dot(color, float3(0.06, 0.5, 0.44));
-		color       = lerp(color, seen * float3(0.85, 0.97, 1.25), dark);
+		color       = lerp(color, seen * float3(0.93, 0.99, 1.14), dark);
 	}
 	color *= exposure;
 

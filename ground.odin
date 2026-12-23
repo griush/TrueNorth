@@ -16,7 +16,8 @@ import "terrain"
 Real terrain: the whole Earth with little detail, which is part of the game, and region files in `data/`. See package terrain for how the Earth is divided in tiles.
 
 Each frame we start with the largest tiles, and replace every tile that is close by the 4 more detailed ones
-inside it, and so on. This "level of detail" makes triangles about equally large on the screen, near and far.
+inside it, and so on. This "level of detail" makes triangles about equally large on the screen, near and far. Before a
+tile is replaced, its shape slowly changes into that of the other, so you don't see it happen.
 
 Tiles are read from disk by other threads, so that flying never waits for them. Then we copy a few per frame to
 the graphics card. Until the detailed ones are there, we draw the coarse one. See also ground_loader.odin.
@@ -95,6 +96,9 @@ Terrain_Constants :: struct {
 	frame:  gpu.Address,
 	tile:   gpu.Address,
 	center: [3]f32,
+	switch_distance: f32,
+	parent: gpu.Address,
+	corner: [2]i32,
 }
 
 TILE_POINTS    :: 17
@@ -378,6 +382,15 @@ ground_draw :: proc(ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Addres
 			frame  = frame,
 			tile   = tiles + gpu.Address(draw.slot * size_of(Terrain_Tile)),
 			center = vec3_f32(center),
+			switch_distance = max(f32),
+		}
+		// The one it's a part of is always in memory, as we came from it.
+		if slot.tile.level > 0 {
+			if parent, found := ground.loaded[terrain.tile_parent(slot.tile)]; found {
+				constants.parent          = tiles + gpu.Address(parent * size_of(Terrain_Tile))
+				constants.corner          = {i32(slot.tile.x % 2), i32(slot.tile.y % 2)} * terrain.QUADS
+				constants.switch_distance = f32(terrain.level_spacing(slot.tile.level - 1) * terrain.QUADS * DETAIL_DISTANCE)
+			}
 		}
 		gpu.cmd_push_constants(cmd, &constants)
 		gpu.cmd_draw_indexed(cmd, ground.indices, draw.quadrant * QUADRANT_INDICES, count * QUADRANT_INDICES)
@@ -414,6 +427,7 @@ ground_draw_from_above :: proc(ground: ^Ground, cmd: ^gpu.Command_Buffer, frame:
 			frame  = frame,
 			tile   = tiles + gpu.Address(draw.slot * size_of(Terrain_Tile)),
 			center = vec3_f32(from),
+			switch_distance = max(f32),
 		}
 		gpu.cmd_push_constants(cmd, &constants)
 		gpu.cmd_draw_indexed(cmd, ground.indices, draw.quadrant * QUADRANT_INDICES, QUADRANT_INDICES)

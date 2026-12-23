@@ -40,6 +40,9 @@ struct Terrain_Constants {
 	Frame_Constants *frame;
 	Terrain_Tile    *tile;
 	float3           center; // relative to the camera
+	float            switch_distance; // closer than this, `parent` is replaced by this tile and its 3 neighbors
+	Terrain_Tile    *parent;
+	int2             corner; // of this tile in the parent, in our quads
 };
 [[vk::push_constant]] ConstantBuffer<Terrain_Constants> constants;
 
@@ -54,15 +57,23 @@ struct Varyings {
 	float  land     : LAND;     // 1 for land, 0 for sea, and in between next to a coast
 };
 
-uint sample(int2 at) {
+uint sample(Terrain_Tile *tile, int2 at) {
 	uint i    = (at.y + BORDER) * STRIDE + at.x + BORDER;
-	uint pair = constants.tile->heights[i / 2];
+	uint pair = tile->heights[i / 2];
 	return (i & 1) != 0 ? pair >> 16 : pair & 0xFFFF;
 }
 
-float height_or(int2 at, float otherwise) {
-	uint s = sample(at);
-	return s == NO_DATA ? otherwise : constants.tile->height_offset + constants.tile->height_scale * s;
+float height_or(Terrain_Tile *tile, int2 at, float otherwise) {
+	uint s = sample(tile, at);
+	return s == NO_DATA ? otherwise : tile->height_offset + tile->height_scale * s;
+}
+
+// The height of the parent at our place `at`. It has half of our points, so the others are in the middle of 2 or 4 of its.
+float parent_height(int2 at, float otherwise) {
+	at += constants.corner;
+	int2 a = at >> 1, b = (at + 1) >> 1;
+	Terrain_Tile *p = constants.parent;
+	return (height_or(p, a, otherwise) + height_or(p, int2(b.x, a.y), otherwise) + height_or(p, int2(a.x, b.y), otherwise) + height_or(p, b, otherwise)) / 4;
 }
 
 [shader("vertex")]
@@ -75,7 +86,7 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	int2 at = int2(index % SAMPLES, index / SAMPLES);
 
 	Varyings output;
-	if (sample(at) == NO_DATA) {
+	if (sample(tile, at) == NO_DATA) {
 		// The GPU skips triangles with a vertex that is not a number.
 		output          = (Varyings)0;
 		output.position = asfloat(0x7FC00000);
@@ -93,7 +104,8 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	// Between those points the Earth bulges above the straight line, by up to 8 km for the largest tiles.
 	float2 squared = float2(lerp(dot(b - a, b - a), dot(d - c, d - c), t.y), lerp(dot(c - a, c - a), dot(d - b, d - b), t.x));
 	float2 bulge   = t * (1 - t) * squared / (2 * EARTH_RADIUS);
-	float height = height_or(at, 0);
+	float height = height_or(tile, at, 0);
+	float land   = height != 0 ? 1 : 0; // only the sea is at exactly 0, see terrain/region.odin
 	float drop   = is_skirt ? tile->skirt : 0;
 
 	// How the surface moves for one step in x and y. The normal is at right angles to both.
@@ -102,8 +114,23 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	// Those are straight lines between the points. Without this, light would show the cells on large, curved tiles.
 	step_x -= up * dot(step_x, up);
 	step_y -= up * dot(step_y, up);
-	step_x += up * (height_or(at + int2(1, 0), height) - height_or(at - int2(1, 0), height)) / 2;
-	step_y += up * (height_or(at + int2(0, 1), height) - height_or(at - int2(0, 1), height)) / 2;
+	float2 slope;
+	slope.x = (height_or(tile, at + int2(1, 0), height) - height_or(tile, at - int2(1, 0), height)) / 2;
+	slope.y = (height_or(tile, at + int2(0, 1), height) - height_or(tile, at - int2(0, 1), height)) / 2;
+
+	// Become like the parent before it takes our place, or mountains would jump.
+	float change = smoothstep(0.7, 1, length(constants.center + base) / constants.switch_distance);
+	if (change > 0) {
+		float  h = parent_height(at, height);
+		float2 s;
+		s.x    = (parent_height(at + int2(2, 0), h) - parent_height(at - int2(2, 0), h)) / 4;
+		s.y    = (parent_height(at + int2(0, 2), h) - parent_height(at - int2(0, 2), h)) / 4;
+		land   = lerp(land, h != 0 ? 1 : 0, change);
+		height = lerp(height, h, change);
+		slope  = lerp(slope, s, change);
+	}
+	step_x += up * slope.x;
+	step_y += up * slope.y;
 
 	output.relative = constants.center + base + up * (bulge.x + bulge.y + height - drop);
 	output.position = mul(constants.frame->camera, float4(output.relative, 1));
@@ -112,7 +139,7 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	output.height   = height;
 	output.at       = at;
 	output.detail   = lerp(lerp(tile->detail[i], tile->detail[i + 1], t.x), lerp(tile->detail[i + POINTS], tile->detail[i + POINTS + 1], t.x), t.y);
-	output.land     = height != 0 ? 1 : 0; // only the sea is at exactly 0, see terrain/region.odin
+	output.land     = land;
 	return output;
 }
 

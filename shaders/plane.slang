@@ -39,13 +39,27 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 }
 
 // For shadows, only the depth counts.
+struct Depth_Varyings {
+	float4 position : SV_Position;
+	float  opacity  : OPACITY;
+};
+
 [shader("vertex")]
-float4 depth_vertex(uint index : SV_VulkanVertexID) : SV_Position {
-	return vertex_main(index).position;
+Depth_Varyings depth_vertex(uint index : SV_VulkanVertexID) {
+	Varyings v = vertex_main(index);
+	Depth_Varyings output;
+	output.position = v.position;
+	output.opacity  = v.color.a;
+	return output;
 }
 
+// The turning propeller only stops a part of the light, but depth can't be half there. So we leave out random pixels. The shadow
+// is a mix of many of them, which makes it even again.
 [shader("fragment")]
-void depth_fragment() {}
+void depth_fragment(Depth_Varyings input) {
+	float random = frac(52.9829189 * frac(dot(input.position.xy, float2(0.06711056, 0.00583715))));
+	if (input.opacity <= random) discard;
+}
 
 static const float SHININESS = 300; // the higher, the smaller the reflection of the Sun
 
@@ -63,8 +77,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 	float  upward   = dot(mirrored, f->local_up);
 	float  sun      = dot(f->sun_direction, f->local_up);
 	// The sky, or the ground, which is a lot darker.
-	float3 seen = skylight_at(f->height, sun, f->moon_light) * lerp(0.2, 1, smoothstep(-0.1, 0.1, upward));
-	seen *= 1.5 / PI;
+	float3 seen = skylight_at(f, f->height, f->local_up) / PI * lerp(0.2, 1, smoothstep(-0.1, 0.1, upward));
 	seen += sunlight_at(f, f->height, sun) * pow(saturate(dot(mirrored, f->sun_direction)), SHININESS) * 10 * sun_visible(f, input.relative);
 	light = lerp(light, seen, saturate(mirror));
 

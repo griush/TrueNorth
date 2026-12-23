@@ -12,8 +12,10 @@ went through so much air that all blue is gone, haze over distant mountains, and
 	Mie scattering:      dust and droplets. All colors, mostly forwards, as the glow around the Sun.
 	Ozone:               absorbs some orange, which keeps the sky blue after sunset.
 
-Light can scatter many times before it reaches us, but following all of that is too slow. We follow it once,
-and then pretend that the rest comes evenly from the whole sky (`skylight_at`), which is a rough guess.
+Light can scatter many times before it reaches us, but following all of that is too slow. We follow it once, and pretend that
+the rest comes evenly from the whole sky. How much that is, is in a table that atmosphere.odin makes (`sky_at`).
+
+The Moon does the same as the Sun, with a lot less light.
 
 The Earth is not a perfect sphere, which would make this harder. So we stretch space along its axis by
 0.3% until it is one. "Stretched" values have been through that, and `stretch` does it to directions.
@@ -76,11 +78,38 @@ public float3 sunlight_at(Frame_Constants *f, float height, float slope) {
 	return SUNLIGHT * lerp(low, high, y - row);
 }
 
-// Light from the whole sky on a surface facing up.
-public float3 skylight_at(float height, float slope, float moon_light) {
-	float day = smoothstep(-0.2, 0.3, slope);
-	return float3(0.35, 0.6, 1.0) * (1.6 * day * day * exp(-max(height, 0) / 9000))
-	     + float3(0.5, 0.65, 1.0) * (0.016 + 0.1 * moon_light); // stars, and the Moon
+static const int   SKYLIGHT_HEIGHTS = 8;
+static const int   SKYLIGHT_SLOPES  = 96;
+static const float SKYLIGHT_LOWEST  = -0.35;
+static const float GROUND_REFLECTS  = 0.2;
+
+// Light from the whole sky on a surface facing up, when the Sun is at this slope.
+float3 sky_at(Frame_Constants *f, float height, float slope) {
+	float x = saturate((slope - SKYLIGHT_LOWEST) / (1 - SKYLIGHT_LOWEST)) * (SKYLIGHT_SLOPES - 1);
+	float y = sqrt(saturate(height / TOP)) * (SKYLIGHT_HEIGHTS - 1);
+	int column = min(int(x), SKYLIGHT_SLOPES - 2);
+	int row    = min(int(y), SKYLIGHT_HEIGHTS - 2);
+	float3 *at = f->skylight + row * SKYLIGHT_SLOPES + column;
+	float3 low  = lerp(at[0],               at[1],                   x - column);
+	float3 high = lerp(at[SKYLIGHT_SLOPES], at[SKYLIGHT_SLOPES + 1], x - column);
+	return SUNLIGHT * lerp(low, high, y - row);
+}
+
+// From all stars together, and from the air itself, which glows a little. It's much more than in reality, or you'd see nothing.
+public static const float3 NIGHT_SKY = float3(0.0035, 0.004, 0.0045);
+
+// By day, moonlight is too weak to matter.
+bool is_dark(float sun_slope) { return sun_slope < 0.05; }
+
+// Light from the whole sky, by day and by night, on a surface facing up. `up` is where that is.
+public float3 skylight_at(Frame_Constants *f, float height, float3 up) {
+	float  slope = dot(up, f->sun_direction);
+	float3 light = sky_at(f, height, slope) + NIGHT_SKY;
+	// Real air has more dust than ours. It scatters some sunlight in all colors, so shadows are lighter and not that blue. With
+	// this, the sky gives about 11% of all light on a clear day. Measurements say 10 to 15%.
+	light += sunlight_at(f, height, slope) * (max(slope, 0) * 0.05 * exp(-height / 2000));
+	if (is_dark(slope)) { light += f->moon_light * sky_at(f, height, dot(up, f->moon_direction)); }
+	return light;
 }
 
 public struct Air {
@@ -88,8 +117,11 @@ public struct Air {
 	public float3 transmitted; // part of what is behind it that still reaches us
 };
 
-// Looking from the camera in this direction (length 1), up to this distance. More steps are more precise, but slower.
-public Air look_through(Frame_Constants *frame, float3 direction, float distance, int steps = 12) {
+/*
+Looking from the camera in this direction (length 1), up to this distance. More steps are more precise, but slower.
+With `shadows`, air behind a mountain stays dark. Together with the lit air next to it, that makes beams of light.
+*/
+public Air look_through(Frame_Constants *frame, float3 direction, float distance, int steps = 12, bool shadows = true) {
 	Air result;
 	result.light       = 0;
 	result.transmitted = 1;
@@ -105,10 +137,14 @@ public Air look_through(Frame_Constants *frame, float3 direction, float distance
 	float3 sun       = normalize(stretch(frame->sun_direction));
 	float  sun_slope = dot(sun, frame->stretched_up);
 	float  sun_angle = dot(stretched, sun);
+	float3 moon       = normalize(stretch(frame->moon_direction));
+	float  moon_slope = dot(moon, frame->stretched_up);
+	float  moon_angle = dot(stretched, moon);
 
 	// From space, continue from the point where we enter the atmosphere. Otherwise distances would be so
 	// large that heights are off by a kilometer.
 	if (height > TOP) {
+		shadows = false;
 		float3 closest = (frame->stretched_up - stretched * slope) * r; // to the center, on our line
 		float  c       = length(closest);
 		if (slope >= 0 || c >= RADIUS + TOP) { return result; }
@@ -118,6 +154,7 @@ public Air look_through(Frame_Constants *frame, float3 direction, float distance
 		r         = RADIUS + TOP;
 		slope     = -half_way / r;
 		sun_slope = dot(sun, closest - stretched * half_way) / r;
+		moon_slope = dot(moon, closest - stretched * half_way) / r;
 	}
 
 	// Until we leave it again, or hit something.
@@ -129,6 +166,10 @@ public Air look_through(Frame_Constants *frame, float3 direction, float distance
 	float rayleigh_phase = 3 / (16 * PI) * (1 + sun_angle * sun_angle);
 	float mie_phase      = 3 / (8 * PI) * (1 - G * G) * (1 + sun_angle * sun_angle)
 	                     / ((2 + G * G) * pow(1 + G * G - 2 * G * sun_angle, 1.5));
+
+	// Beams only show when the Sun is low. Otherwise looking up shadows is a waste of time.
+	shadows = shadows && frame->shadows->show_terrain != 0 && sun_slope > -0.05 && sun_slope < 0.4;
+	bool dark = is_dark(sun_slope);
 
 	// Short steps where it matters most: close to us, or at the end if we look down from high up, as most air is
 	// near the ground.
@@ -148,8 +189,18 @@ public Air look_through(Frame_Constants *frame, float3 direction, float distance
 		// The Sun's slope also changes along the way, as the Earth curves.
 		float s = (r * sun_slope + t * sun_angle) / (RADIUS + h);
 		s = clamp(s, -1, 1);
-		result.light += above * sunlight_at(frame, h, s) * (RAYLEIGH * here.x * rayleigh_phase + MIE * here.y * mie_phase);
-		result.light += above * skylight_at(h, s, frame->moon_light) * (RAYLEIGH * here.x + MIE * here.y) / (2 * PI);
+		float3 sunlight = sunlight_at(frame, h, s);
+		float3 around   = sky_at(frame, h, s);
+		around += (around + sunlight * max(s, 0)) * GROUND_REFLECTS;
+		if (shadows) { sunlight *= terrain_shadow(frame->shadows, direction * (t / scale)); }
+		result.light += above * sunlight * (RAYLEIGH * here.x * rayleigh_phase + MIE * here.y * mie_phase);
+
+		if (dark) {
+			float  m         = clamp((r * moon_slope + t * moon_angle) / (RADIUS + h), -1, 1);
+			float3 moonlight = sunlight_at(frame, h, m) * (3 / (16 * PI) * (1 + moon_angle * moon_angle)) + sky_at(frame, h, m) / (2 * PI);
+			result.light += above * moonlight * frame->moon_light * (RAYLEIGH * here.x + MIE * here.y);
+		}
+		result.light += above * (around + NIGHT_SKY) * (RAYLEIGH * here.x + MIE * here.y) / (2 * PI);
 		air += here;
 	}
 	result.transmitted = transmitted(air);
@@ -165,9 +216,15 @@ public float3 surface_light(Frame_Constants *f, float3 color, float3 relative, f
 	float  height = f->stretched_height + dot(relative, f->stretched_up);
 	float  slope  = dot(up, f->sun_direction);
 
-	// Surfaces facing up get light from the whole sky, those facing down only what the ground reflects.
-	float3 sunlight = sunlight_at(f, height, slope) * max(dot(normal, f->sun_direction), 0) / PI;
-	if (any(sunlight > 0)) { sunlight *= sun_visible(f, relative); }
-	float3 skylight = skylight_at(height, slope, f->moon_light) * (0.65 + 0.35 * dot(normal, up)) / PI * 1.5;
-	return color * (sunlight + skylight);
+	float3 sunlight = sunlight_at(f, height, slope);
+	float  facing   = max(dot(normal, f->sun_direction), 0);
+	float3 direct   = any(sunlight > 0) && facing > 0 ? sunlight * facing * sun_visible(f, relative) : 0;
+	if (is_dark(slope)) {
+		direct += f->moon_light * sunlight_at(f, height, dot(up, f->moon_direction)) * max(dot(normal, f->moon_direction), 0);
+	}
+
+	// Surfaces facing up get light from the whole sky, those facing down only what the ground reflects, and walls half of both.
+	float3 skylight  = skylight_at(f, height, up);
+	float3 reflected = (skylight + sunlight * max(slope, 0)) * GROUND_REFLECTS;
+	return color * (direct + lerp(reflected, skylight, 0.5 + 0.5 * dot(normal, up))) / PI;
 }
