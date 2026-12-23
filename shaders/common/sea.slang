@@ -4,6 +4,7 @@ import frame;
 import atmosphere;
 
 static const float3 WATER = float3(0.012, 0.035, 0.06);
+static const float3 LAKE  = float3(0.014, 0.034, 0.036); // and rivers: a bit greener
 static const float3 LINE  = float3(0.08, 0.12, 0.14);
 
 // Longitude and latitude of a point on the sea, in degrees relative to the camera.
@@ -79,6 +80,15 @@ public Sea_Point sea_point(Frame_Constants *f, float3 relative) {
 
 // Light from a point on the sea, `relative` to the camera.
 public float3 sea_light(Frame_Constants *f, float3 relative, Sea_Point point) {
+	return water_light(f, relative, lerp(WATER, LINE, sea_lines(f, point)));
+}
+
+// Lagoons next to the sea look like the sea.
+public float3 water_color(float height) {
+	return lerp(WATER, LAKE, saturate(height / 10));
+}
+
+float sea_lines(Frame_Constants *f, Sea_Point point) {
 	float2 map       = point.map;
 	float2 footprint = point.footprint;
 
@@ -89,8 +99,11 @@ public float3 sea_light(Frame_Constants *f, float3 relative, Sea_Point point) {
 	lines = max(lines, grid(map + f->map_coarse, footprint, 0.1)   * 0.7);
 	lines = max(lines, grid(map + f->map_coarse, footprint, 1));
 	lines = max(lines, grid(map + f->map_coarse, footprint, 10));
-	float3 color = lerp(WATER, LINE, lines);
+	return lines;
+}
 
+// Light from any flat water. `color` is what you see when looking straight down.
+public float3 water_light(Frame_Constants *f, float3 relative, float3 color) {
 	float3 direction = normalize(relative);
 	float3 up        = normalize(stretch(relative) + f->stretched_up * f->stretched_radius);
 	float3 sun       = f->sun_direction;

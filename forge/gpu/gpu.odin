@@ -288,11 +288,14 @@ frame_end :: proc(swapchain: ^Swapchain, frame: Frame) -> Error {
 /*
 Creates a buffer that both the CPU can write (through `buffer_bytes`) and the GPU can read.
 Prefers memory on the graphics card itself, if the CPU can reach it.
+
+The CPU often reaches only 256 MB of that. For more than a few dozen MB, use `gpu_only`: always on the graphics card,
+but without `buffer_bytes`. Fill it with `cmd_copy_buffer`, from another buffer.
 */
 @(require_results)
-buffer_create :: proc(device: ^Device, size: int) -> (buffer: Buffer, err: Error) {
+buffer_create :: proc(device: ^Device, size: int, gpu_only := false) -> (buffer: Buffer, err: Error) {
 	assert(size > 0, "buffer size must be positive")
-	return _buffer_create(device, size)
+	return _buffer_create(device, size, gpu_only)
 }
 
 // The GPU must be done with it. If in doubt, call `device_wait_idle` first.
@@ -400,6 +403,18 @@ GPUs slow down to save power when they have little to do, so the same work can t
 */
 cmd_time :: proc(cmd: ^Command_Buffer, name: string) {
 	_cmd_time(cmd, name)
+}
+
+/*
+Copies `size` bytes between buffers. Shaders in later commands see the result. Not while rendering.
+
+The GPU does this later, so don't change the source until the frame is done, and don't overwrite anything that a
+previous frame may still be reading.
+*/
+cmd_copy_buffer :: proc(cmd: ^Command_Buffer, from: Buffer, from_offset: int, to: Buffer, to_offset: int, size: int) {
+	assert(!cmd.is_rendering, "cannot copy between cmd_begin_rendering and cmd_end_rendering")
+	assert(size > 0 && from_offset >= 0 && to_offset >= 0, "nothing to copy, or from outside of the buffer")
+	_cmd_copy_buffer(cmd, from, from_offset, to, to_offset, size)
 }
 
 cmd_set_pipeline :: proc(cmd: ^Command_Buffer, pipeline: Pipeline) {

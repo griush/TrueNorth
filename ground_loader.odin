@@ -38,8 +38,6 @@ ground_open_regions :: proc(ground: ^Ground) {
 
 // Runs on the loader threads.
 ground_loader :: proc(ground: ^Ground) {
-	tile := new(Terrain_Tile)
-	defer free(tile)
 	for {
 		index: int
 		{
@@ -50,12 +48,11 @@ ground_loader :: proc(ground: ^Ground) {
 		}
 
 		slot := &ground.slots[index]
-		if err := ground_load(ground, slot, tile); err != nil {
+		if err := ground_load(ground, slot, &ground.tiles[index]); err != nil {
 			log.errorf("Cannot load terrain tile %v: %v", slot.tile, err)
 			intrinsics.atomic_store(&slot.state, .Failed)
 		} else {
-			mem.copy_non_overlapping(ground_tile(ground, index), tile, size_of(Terrain_Tile))
-			intrinsics.atomic_store(&slot.state, .Ready) // last, as from now on others read it
+			intrinsics.atomic_store(&slot.state, .Loaded) // last, as from now on others read it
 		}
 		free_all(context.temp_allocator)
 	}
@@ -66,6 +63,7 @@ ground_load :: proc(ground: ^Ground, slot: ^Slot, out: ^Terrain_Tile) -> terrain
 	// Large tiles can be in several regions, each with another part of them.
 	header: terrain.Header
 	parts := 0
+	mem.zero_item(&out.cover) // .Unknown
 	for region in ground.regions {
 		if slot.tile not_in region.tiles { continue }
 		if parts == 0 {
@@ -81,6 +79,13 @@ ground_load :: proc(ground: ^Ground, slot: ^Slot, out: ^Terrain_Tile) -> terrain
 			}
 		}
 		parts += 1
+
+		if !terrain.region_has_cover(region, slot.tile) { continue }
+		cover := new(terrain.Cover_Map, context.temp_allocator)
+		terrain.region_read_cover(region, slot.tile, cover) or_return
+		for &type, i in out.cover {
+			if type == .Unknown { type = cover[i] }
+		}
 	}
 	if slot.tile.level > terrain.WORLD_MAX_LEVEL {
 		ground_blend_with_world(ground, header, slot.tile, &out.heights) or_return
@@ -106,6 +111,12 @@ ground_load :: proc(ground: ^Ground, slot: ^Slot, out: ^Terrain_Tile) -> terrain
 			i        := y * TILE_POINTS + x
 			out.positions[i] = vec3_f32(position - slot.center)
 			out.ups[i]       = vec3_f32(up)
+			// The colors change gradually at the edge of a region too. The rest of the world has no details at all.
+			out.detail[i]    = 0
+			if slot.tile.level > terrain.WORLD_MAX_LEVEL {
+				place := terrain.tile_location(slot.tile, {f64(x), f64(y)} * QUADS_PER_CELL)
+				out.detail[i] = f32(math.smoothstep(0.0, 1.0, ground_edge_distance(ground, place) / BLEND_DISTANCE))
+			}
 			slot.radius = max(slot.radius,
 				linalg.distance(position + up * low,  slot.center),
 				linalg.distance(position + up * high, slot.center),

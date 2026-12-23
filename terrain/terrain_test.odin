@@ -94,11 +94,15 @@ write_and_read_region :: proc(t: ^testing.T) {
 	before, after := new(Heights, context.temp_allocator), new(Heights, context.temp_allocator)
 	test_heights(before)
 	compressed, _ := heights_compress(before, context.temp_allocator)
+	cover_before, cover_after := new(Cover_Map, context.temp_allocator), new(Cover_Map, context.temp_allocator)
+	for &type, i in cover_before { type = Cover((i / 700 + i % COVER_STRIDE / 9) % len(Cover)) }
+	cover_compressed, _ := cover_compress(cover_before, context.temp_allocator)
 
 	writer, open_err := writer_open(PATH, {min_level = 9, max_level = 9, height_offset = -1000, height_scale = 0.2})
 	defer writer_destroy(&writer)
 	testing.expect_value(t, open_err, nil)
-	testing.expect_value(t, writer_add(&writer, tile, compressed), nil)
+	testing.expect_value(t, writer_add(&writer, tile, .Heights, compressed), nil)
+	testing.expect_value(t, writer_add(&writer, tile, .Cover, cover_compressed), nil)
 	testing.expect_value(t, writer_finish(&writer, "from a test"), nil)
 	defer os.remove(PATH)
 
@@ -107,6 +111,9 @@ write_and_read_region :: proc(t: ^testing.T) {
 	testing.expect_value(t, region.notice, "from a test")
 	testing.expect_value(t, region_read_tile(region, tile, after), nil)
 	testing.expect(t, before^ == after^)
+	testing.expect(t, region_has_cover(region, tile) && !region_has_cover(region, {}))
+	testing.expect_value(t, region_read_cover(region, tile, cover_after), nil)
+	testing.expect(t, cover_before^ == cover_after^)
 	testing.expect_value(t, region_read_tile(region, {}, after), Region_Error.No_Such_Tile)
 	testing.expect(t, abs(sample_to_height(region.header, height_to_sample(region.header, 3143.1)) - 3143.1) < 0.101)
 	region_close(&region)
@@ -120,7 +127,10 @@ write_and_read_region :: proc(t: ^testing.T) {
 		damaged[at] = u8(rand.uint32())
 		_ = os.write_entire_file(PATH, damaged)
 		if r, damaged_err := region_open(PATH); damaged_err == nil {
-			for key in r.tiles { _ = region_read_tile(r, key, after) }
+			for key in r.tiles {
+				_ = region_read_tile(r, key, after)
+				_ = region_read_cover(r, key, cover_after)
+			}
 			region_close(&r)
 		}
 	}

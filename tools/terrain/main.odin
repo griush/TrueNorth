@@ -15,7 +15,7 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 
-USAGE :: `Makes terrain for fsim from the Copernicus height data, which it downloads.
+USAGE :: `Makes terrain for fsim from Copernicus heights and ESA WorldCover ground cover, which it downloads.
 
 	terrain <south> <west> <north> <east> <file> [level]
 		Makes a region file. The area is in degrees. Each level more is twice as detailed and up to 4 times as
@@ -26,7 +26,7 @@ USAGE :: `Makes terrain for fsim from the Copernicus height data, which it downl
 		Makes assets/world.terrain and world_colors.bin, the coarse Earth that is built into the game.
 
 	terrain info <file> [<latitude> <longitude>]
-		Shows what is in a region file, and the height of a place.
+		Shows what is in a region file, and the height and ground cover of a place.
 `
 
 CACHE         :: "data/cache/copernicus-30m"
@@ -102,8 +102,10 @@ generate :: proc(area: terrain.Area, path: string, level: u8) -> (ok: bool) {
 	tiles := tiles_in(area, level)
 	defer delete(tiles)
 
-	source := Source{new([180][360]Square)}
-	load(source, area, level) or_return
+	// These stay in memory until the program ends.
+	source := Region_Source{{new([180][360]Square)}, {new([60][120]Cover_Square)}}
+	load(source.heights, area, level) or_return
+	cover_load(source.cover, area, level) or_return
 
 	return write_region(path, {
 		min_level     = MIN_LEVEL,
@@ -114,19 +116,36 @@ generate :: proc(area: terrain.Area, path: string, level: u8) -> (ok: bool) {
 		height_scale  = 0.1875,
 		height_zero   = .EGM2008,
 		area          = area,
-	}, tiles, NOTICE, &source, tile_heights, start)
+	}, tiles, NOTICE + "\n" + COVER_NOTICE, &source, region_tile, start)
+}
+
+Region_Source :: struct {
+	heights: Source,
+	cover:   Cover_Source,
+}
+
+Tile_Layers :: struct {
+	heights:   terrain.Heights,
+	cover:     terrain.Cover_Map,
+	has_cover: bool,
+}
+
+region_tile :: proc(source: ^Region_Source, header: terrain.Header, tile: terrain.Tile, out: ^Tile_Layers) -> (has_data: bool) {
+	tile_heights(&source.heights, header, tile, &out.heights) or_return
+	out.has_cover = tile_cover(source.cover, tile, &out.cover)
+	return true
 }
 
 // Makes all tiles, on all processor cores, and writes them to a file. `make_tile` returns false if it has no data.
 write_region :: proc(
 	path: string, header: terrain.Header, tiles: []terrain.Tile, notice: string, source: ^$Source_Type,
-	make_tile: proc(source: ^Source_Type, header: terrain.Header, tile: terrain.Tile, heights: ^terrain.Heights) -> bool,
+	make_tile: proc(source: ^Source_Type, header: terrain.Header, tile: terrain.Tile, out: ^Tile_Layers) -> bool,
 	start: time.Tick,
 ) -> (ok: bool) {
 	fmt.printfln("Making %d tiles...", len(tiles))
 	Job :: struct {
 		source:    ^Source_Type,
-		make_tile: proc(source: ^Source_Type, header: terrain.Header, tile: terrain.Tile, heights: ^terrain.Heights) -> bool,
+		make_tile: proc(source: ^Source_Type, header: terrain.Header, tile: terrain.Tile, out: ^Tile_Layers) -> bool,
 		tiles:     []terrain.Tile,
 		writer:    terrain.Writer,
 		mutex:     sync.Mutex, // for everything below, and `writer`
@@ -143,16 +162,20 @@ write_region :: proc(
 	}
 
 	parallel(len(tiles), os.get_processor_core_count(), &job, proc(job: ^Job, index: int) {
-		heights := new(terrain.Heights, context.temp_allocator)
-		compressed: []u8
+		layers := new(Tile_Layers, context.temp_allocator)
+		heights, cover: []u8
 		err: terrain.Error
-		has_data := job.make_tile(job.source, job.writer.header, job.tiles[index], heights)
+		has_data := job.make_tile(job.source, job.writer.header, job.tiles[index], layers)
 		if has_data {
-			compressed, err = terrain.heights_compress(heights, context.temp_allocator)
+			heights, err = terrain.heights_compress(&layers.heights, context.temp_allocator)
+		}
+		if has_data && err == nil && layers.has_cover {
+			cover, err = terrain.cover_compress(&layers.cover, context.temp_allocator)
 		}
 
 		sync.guard(&job.mutex)
-		if err == nil && has_data { err = terrain.writer_add(&job.writer, job.tiles[index], compressed) }
+		if err == nil && has_data { err = terrain.writer_add(&job.writer, job.tiles[index], .Heights, heights) }
+		if err == nil && cover != nil { err = terrain.writer_add(&job.writer, job.tiles[index], .Cover, cover) }
 		if err != nil { job.err = err }
 		job.done += 1
 		if job.done % 500 == 0 { fmt.printfln("  %d", job.done) }
@@ -283,14 +306,16 @@ info :: proc(path: string, place: []string) -> (ok: bool) {
 	if len(place) == 0 {
 		fmt.printfln("Area: %v to %v north, %v to %v east", h.area.south, h.area.north, h.area.west, h.area.east)
 		for level in h.min_level..=h.max_level {
-			count, size: int
-			for tile, entry in region.tiles {
+			count: int
+			size:  [terrain.Layer]int
+			for tile, parts in region.tiles {
 				if u32(tile.level) == level {
 					count += 1
-					size  += int(entry.size)
+					for part, layer in parts { size[layer] += int(part.size) }
 				}
 			}
-			fmt.printfln("Level %2d: a height every %6.0f m, %5d tiles, %6.1f MB", level, terrain.level_spacing(u8(level)), count, f64(size) / 1e6)
+			fmt.printfln("Level %2d: a height every %6.0f m, %5d tiles, %6.1f MB, ground cover %6.1f MB", level,
+				terrain.level_spacing(u8(level)), count, f64(size[.Heights]) / 1e6, f64(size[.Cover]) / 1e6)
 		}
 		fmt.println(region.notice)
 		return true
@@ -300,10 +325,16 @@ info :: proc(path: string, place: []string) -> (ok: bool) {
 	longitude := strconv.parse_f64(place[1]) or_return
 	heights := new(terrain.Heights)
 	defer free(heights)
+	cover := new(terrain.Cover_Map)
+	defer free(cover)
 	for level := int(h.max_level); level >= int(h.min_level); level -= 1 {
 		tile, sample := terrain.tile_at(earth.location_degrees(latitude, longitude, 0), u8(level))
 		if terrain.region_read_tile(region, tile, heights) != nil { continue }
-		fmt.printfln("Level %2d: %.1f m", level, terrain.height_in_tile(h, heights, sample))
+		type: terrain.Cover
+		if terrain.region_read_cover(region, tile, cover) == nil {
+			type = cover[terrain.cover_index(int(math.round(sample.x * 2)), int(math.round(sample.y * 2)))]
+		}
+		fmt.printfln("Level %2d: %.1f m, %v", level, terrain.height_in_tile(h, heights, sample), type)
 	}
 	return true
 }

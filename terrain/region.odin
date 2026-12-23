@@ -12,8 +12,8 @@ import "core:strings"
 A region file holds the tiles of a part of the world, at several levels:
 
 	Header
-	the tiles, compressed
-	Index_Entry for each tile
+	the layers of each tile, compressed one by one
+	Index_Entry for each of those
 	a text about where the data comes from, which must be shown to whoever uses it
 
 All numbers are little-endian. Region files don't have to cover their tiles completely: samples without data
@@ -23,7 +23,10 @@ The sea is exactly at height 0, and land never is, as some land is lower than th
 */
 
 MAGIC   :: [4]u8{'F', 'S', 'T', 'R'}
-VERSION :: 1 // increase with every change of the format
+VERSION :: 2 // increase with every change of the format
+
+// Version 1 only had heights, but is the same otherwise.
+OLDEST_VERSION :: 1
 
 Header :: struct #packed {
 	magic:         [4]u8,
@@ -35,7 +38,7 @@ Header :: struct #packed {
 	height_offset: f32, // height in meters = height_offset + height_scale * sample
 	height_scale:  f32,
 	height_zero:   Height_Zero,
-	tile_count:    u32,
+	entry_count:   u32,
 	index_offset:  u64, // bytes from the start of the file
 	notice_size:   u32, // bytes, right after the index
 	_:             u32,
@@ -53,10 +56,17 @@ Area :: struct #packed {
 	south, west, north, east: f64,
 }
 
+// Layers are separate, so that they can be read, and later downloaded, when they are needed.
+Layer :: enum u8 {
+	Heights, // every tile has these
+	Cover,
+}
+
 Index_Entry :: struct #packed {
 	face:   Face,
 	level:  u8,
-	_:      [2]u8,
+	layer:  Layer,
+	_:      u8,
 	x, y:   u32,
 	size:   u32, // compressed, in bytes
 	offset: u64, // from the start of the file
@@ -92,7 +102,13 @@ Region :: struct {
 	data:   []u8,
 	header: Header,
 	notice: string,
-	tiles:  map[Tile]Index_Entry,
+	tiles:  map[Tile][Layer]Part,
+}
+
+// Where a layer is in the file. If the tile doesn't have it, `size` is 0.
+Part :: struct {
+	offset: u64,
+	size:   u32,
 }
 
 @(require_results)
@@ -122,25 +138,32 @@ _region_read_index :: proc(region: ^Region, file_size: u64, allocator: runtime.A
 	if file_size < size_of(Header) { return .Not_A_Region }
 	_region_read(region^, mem.ptr_to_bytes(h), 0) or_return
 	if h.magic != MAGIC { return .Not_A_Region }
-	if h.version != VERSION { return .Wrong_Version }
+	if h.version < OLDEST_VERSION || h.version > VERSION { return .Wrong_Version }
 
-	index_size := u64(h.tile_count) * size_of(Index_Entry)
+	index_size := u64(h.entry_count) * size_of(Index_Entry)
 	if h.samples != SAMPLES || h.border != BORDER || h.max_level > MAX_LEVEL || h.min_level > h.max_level ||
 	   h.index_offset > file_size || index_size + u64(h.notice_size) > file_size - h.index_offset ||
 	   !(h.height_scale > 0) {
 		return .Corrupt
 	}
 
-	index := make([]Index_Entry, h.tile_count, allocator) or_return
+	index := make([]Index_Entry, h.entry_count, allocator) or_return
 	defer delete(index, allocator)
 	_region_read(region^, slice.to_bytes(index), h.index_offset) or_return
 	reserve(&region.tiles, len(index)) or_return
 	for entry in index {
+		if entry.layer > max(Layer) { continue } // from the future
 		if entry.face > max(Face) || entry.level > MAX_LEVEL || entry.x >> entry.level != 0 || entry.y >> entry.level != 0 ||
-		   entry.offset > file_size || u64(entry.size) > file_size - entry.offset || entry.size > size_of(Heights) * 2 {
+		   entry.offset > file_size || u64(entry.size) > file_size - entry.offset || entry.size == 0 || entry.size > size_of(Cover_Map) * 2 {
 			return .Corrupt
 		}
-		region.tiles[{entry.face, entry.level, entry.x, entry.y}] = entry
+		tile := Tile{entry.face, entry.level, entry.x, entry.y}
+		parts := region.tiles[tile]
+		parts[entry.layer]  = {entry.offset, entry.size}
+		region.tiles[tile] = parts
+	}
+	for _, parts in region.tiles {
+		if parts[.Heights].size == 0 { return .Corrupt }
 	}
 
 	notice := make([]u8, h.notice_size, allocator) or_return
@@ -168,11 +191,31 @@ region_close :: proc(region: ^Region) {
 // Can be called from several threads at the same time.
 @(require_results)
 region_read_tile :: proc(region: Region, tile: Tile, heights: ^Heights) -> Error {
-	entry, found := region.tiles[tile]
-	if !found { return .No_Such_Tile }
-	compressed := make([]u8, entry.size, context.temp_allocator) or_return
-	_region_read(region, compressed, entry.offset) or_return
+	compressed := _region_read_layer(region, tile, .Heights) or_return
 	return heights_decompress(compressed, heights)
+}
+
+// Not every tile has this: see `region_has_cover`. Can be called from several threads at the same time.
+@(require_results)
+region_read_cover :: proc(region: Region, tile: Tile, cover: ^Cover_Map) -> Error {
+	compressed := _region_read_layer(region, tile, .Cover) or_return
+	return cover_decompress(compressed, cover)
+}
+
+@(require_results)
+region_has_cover :: proc(region: Region, tile: Tile) -> bool {
+	parts := region.tiles[tile] // not in one expression: that crashes for tiles that aren't there
+	return parts[.Cover].size > 0
+}
+
+@(private)
+_region_read_layer :: proc(region: Region, tile: Tile, layer: Layer) -> (compressed: []u8, err: Error) {
+	parts := region.tiles[tile]
+	part  := parts[layer]
+	if part.size == 0 { return nil, .No_Such_Tile }
+	compressed = make([]u8, part.size, context.temp_allocator) or_return
+	_region_read(region, compressed, part.offset) or_return
+	return
 }
 
 height_to_sample :: proc(header: Header, meters: f64) -> u16 {
@@ -289,10 +332,10 @@ writer_open :: proc(path: string, header: Header, allocator := context.allocator
 }
 
 @(require_results)
-writer_add :: proc(writer: ^Writer, tile: Tile, compressed: []u8) -> Error {
+writer_add :: proc(writer: ^Writer, tile: Tile, layer: Layer, compressed: []u8) -> Error {
 	_write_all(writer.file, compressed, writer.offset) or_return
 	append(&writer.index, Index_Entry{
-		face = tile.face, level = tile.level, x = tile.x, y = tile.y,
+		face = tile.face, level = tile.level, layer = layer, x = tile.x, y = tile.y,
 		size = u32(len(compressed)), offset = writer.offset,
 	}) or_return
 	writer.offset += u64(len(compressed))
@@ -306,7 +349,7 @@ writer_finish :: proc(writer: ^Writer, notice: string) -> Error {
 	h.version      = VERSION
 	h.samples      = SAMPLES
 	h.border       = BORDER
-	h.tile_count   = u32(len(writer.index))
+	h.entry_count  = u32(len(writer.index))
 	h.index_offset = writer.offset
 	h.notice_size  = u32(len(notice))
 

@@ -620,6 +620,30 @@ _cmd_draw_indexed :: proc(cmd: ^Command_Buffer, indices: Buffer, first, count: i
 }
 
 @(private)
+_cmd_copy_buffer :: proc(cmd: ^Command_Buffer, from: Buffer, from_offset: int, to: Buffer, to_offset: int, size: int) {
+	d := &cmd.device.backend
+	source, target := _get_buffer(d, from), _get_buffer(d, to)
+	assert(from_offset + size <= source.size && to_offset + size <= target.size, "copy outside of a buffer")
+	vk.CmdCopyBuffer(cmd.backend.buffer, source.buffer, target.buffer, 1, &vk.BufferCopy{
+		srcOffset = vk.DeviceSize(from_offset),
+		dstOffset = vk.DeviceSize(to_offset),
+		size      = vk.DeviceSize(size),
+	})
+	// The GPU overlaps commands where it can. This makes shaders wait until the copy is done.
+	vk.CmdPipelineBarrier2(cmd.backend.buffer, &vk.DependencyInfo{
+		sType              = .DEPENDENCY_INFO,
+		memoryBarrierCount = 1,
+		pMemoryBarriers    = &vk.MemoryBarrier2{
+			sType         = .MEMORY_BARRIER_2,
+			srcStageMask  = {.COPY},
+			srcAccessMask = {.TRANSFER_WRITE},
+			dstStageMask  = {.VERTEX_SHADER, .FRAGMENT_SHADER, .INDEX_INPUT},
+			dstAccessMask = {.SHADER_READ, .INDEX_READ},
+		},
+	})
+}
+
+@(private)
 _COLOR_RANGE :: vk.ImageSubresourceRange{aspectMask = {.COLOR}, levelCount = 1, layerCount = 1}
 
 @(private)

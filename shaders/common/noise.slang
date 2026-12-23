@@ -34,6 +34,23 @@ float blocks(float3 position, int size) {
 	return lerp(lerp(z.x, z.y, t.x), lerp(z.z, z.w, t.x), t.y);
 }
 
+// From -1 to 1: only the largest patches of `ground_noise`, for bending straight lines.
+public float ground_waves(Frame_Constants *f, float3 relative, int size) {
+	return blocks(f->noise_offset + relative, size) * 2 - 1;
+}
+
+/*
+A random number from 0 to 1 for everything inside the same cube of `size` meters. The ground cuts through those cubes
+at an angle, which makes blocks of different sizes: like fields. Fades to 0.5 when they get smaller than a pixel.
+*/
+public float ground_blocks(Frame_Constants *f, float3 relative, int size) {
+	float pixel   = length(relative) * 2 * length(f->up) / f->screen_height;
+	float visible = saturate(2 - 6 * pixel / size);
+	if (visible == 0) { return 0.5; }
+	int3 corner = int3(floor((f->noise_offset + relative) / size)) & (PERIOD / size - 1);
+	return lerp(0.5, random(corner), visible);
+}
+
 /*
 From about -1 to 1, 0 on average. The largest patches are `size` meters: 4096, 1024, 256...
 `relative` is the position relative to the camera.

@@ -174,7 +174,7 @@ draw_land :: proc(file: []u8, land: []bool) -> (ok: bool) {
 	return true
 }
 
-world_tile_heights :: proc(world: ^World, header: terrain.Header, tile: terrain.Tile, heights: ^terrain.Heights) -> (has_data: bool) {
+world_tile_heights :: proc(world: ^World, header: terrain.Header, tile: terrain.Tile, out: ^Tile_Layers) -> (has_data: bool) {
 	SOURCE_SPACING :: 1853
 	spacing := terrain.level_spacing(tile.level)
 	count   := max(int(math.round(spacing / SOURCE_SPACING)), 1)
@@ -205,7 +205,7 @@ world_tile_heights :: proc(world: ^World, header: terrain.Header, tile: terrain.
 				height = sum / f64(land)
 				if height == 0 { height = 0.1 } // exactly 0 means sea
 			}
-			heights[terrain.sample_index(x, y)] = terrain.height_to_sample(header, height)
+			out.heights[terrain.sample_index(x, y)] = terrain.height_to_sample(header, height)
 		}
 	}
 	return true

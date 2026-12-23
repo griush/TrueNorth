@@ -18,8 +18,8 @@ Real terrain: the whole Earth with little detail, which is part of the game, and
 Each frame we start with the largest tiles, and replace every tile that is close by the 4 more detailed ones
 inside it, and so on. This "level of detail" makes triangles about equally large on the screen, near and far.
 
-Tiles are read from disk by other threads, so that flying never waits for them. Until the detailed ones are
-there, we draw the coarse one. That part is in ground_loader.odin.
+Tiles are read from disk by other threads, so that flying never waits for them. Then we copy a few per frame to
+the graphics card. Until the detailed ones are there, we draw the coarse one. See also ground_loader.odin.
 */
 Ground :: struct {
 	device:   ^gpu.Device,
@@ -28,8 +28,10 @@ Ground :: struct {
 	regions:  [dynamic]terrain.Region, // the first is the whole Earth
 
 	// Memory for a fixed number of tiles. When it's full, the one that was not needed for longest makes room.
-	buffer:   gpu.Buffer, // of Terrain_Tile
 	slots:    []Slot,
+	tiles:    []Terrain_Tile, // one for each slot
+	buffer:   gpu.Buffer,     // a copy of `tiles`, on the graphics card
+	uploads:  [gpu.FRAMES_IN_FLIGHT]gpu.Buffer, // room for UPLOADS_PER_FRAME tiles on their way there
 	loaded:   map[terrain.Tile]int, // which slot. Also those that are still loading.
 	loading:  int,
 	frame:    int,
@@ -42,7 +44,9 @@ Ground :: struct {
 	quit:     bool,
 }
 
-SLOTS          :: 1024 // 145 MB of memory on the graphics card
+SLOTS             :: 1024 // 420 MB, both on the graphics card and in normal memory
+UPLOADS_PER_FRAME :: 8    // 3 MB
+
 LOADER_THREADS :: 4
 MAX_LOADING    :: 32   // at a time. When the view changes, we don't want to wait for a long queue of old tiles.
 
@@ -61,6 +65,7 @@ Slot :: struct {
 Slot_State :: enum {
 	Empty,
 	Loading,
+	Loaded, // in `tiles`, but not on the graphics card yet
 	Ready,
 	Failed, // could not be read. Stays like this, so that we don't try again every frame.
 }
@@ -78,8 +83,11 @@ Terrain_Tile :: struct {
 	height_offset: f32,
 	height_scale:  f32,
 	skirt:         f32,
+	detail:        [TILE_POINTS * TILE_POINTS]f32,
 	heights:       terrain.Heights,
 	_:             u16, // the shader reads heights in pairs, and their number is odd
+	cover:         terrain.Cover_Map,
+	_:             [3]u8, // and this in groups of 4
 }
 
 Terrain_Constants :: struct {
@@ -118,8 +126,12 @@ ground_create :: proc(ground: ^Ground, device: ^gpu.Device, color_format: gpu.Fo
 	ground.indices = gpu.buffer_create(device, len(indices) * size_of(u32)) or_return
 	copy(gpu.buffer_bytes(device, ground.indices), mem.slice_to_bytes(indices))
 
-	ground.buffer = gpu.buffer_create(device, SLOTS * size_of(Terrain_Tile)) or_return
-	ground.slots  = make([]Slot, SLOTS)
+	ground.buffer = gpu.buffer_create(device, SLOTS * size_of(Terrain_Tile), gpu_only = true) or_return
+	for &buffer in ground.uploads {
+		buffer = gpu.buffer_create(device, UPLOADS_PER_FRAME * size_of(Terrain_Tile)) or_return
+	}
+	ground.slots = make([]Slot, SLOTS)
+	ground.tiles = make([]Terrain_Tile, SLOTS)
 
 	for &t in ground.threads {
 		t = thread.create_and_start_with_poly_data(ground, ground_loader, context)
@@ -141,6 +153,7 @@ ground_destroy :: proc(ground: ^Ground) {
 	for &region in ground.regions { terrain.region_close(&region) }
 	delete(ground.regions)
 	delete(ground.slots)
+	delete(ground.tiles)
 	delete(ground.loaded)
 	delete(ground.draws)
 	delete(ground.queue)
@@ -180,9 +193,19 @@ ground_indices :: proc() -> []u32 {
 	return indices[:]
 }
 
-// The tile in a slot, in memory of the graphics card: fine to write, but slow to read more than a few numbers.
-ground_tile :: proc(ground: ^Ground, slot: int) -> ^Terrain_Tile {
-	return &([^]Terrain_Tile)(raw_data(gpu.buffer_bytes(ground.device, ground.buffer)))[slot]
+// Copies new tiles to the graphics card. Not all at once, as that would take longer than a frame.
+ground_upload :: proc(ground: ^Ground, frame: gpu.Frame) {
+	buffer := ground.uploads[frame.index]
+	room   := ([^]Terrain_Tile)(raw_data(gpu.buffer_bytes(ground.device, buffer)))[:UPLOADS_PER_FRAME]
+	count  := 0
+	for &slot, i in ground.slots {
+		if intrinsics.atomic_load(&slot.state) != .Loaded { continue }
+		if count == len(room) { break }
+		mem.copy_non_overlapping(&room[count], &ground.tiles[i], size_of(Terrain_Tile))
+		gpu.cmd_copy_buffer(frame.cmd, buffer, count * size_of(Terrain_Tile), ground.buffer, i * size_of(Terrain_Tile), size_of(Terrain_Tile))
+		slot.state = .Ready
+		count += 1
+	}
 }
 
 /*
@@ -285,9 +308,10 @@ ground_height :: proc(ground: ^Ground, position: [3]f64) -> (height: f64, ok: bo
 	for level := i32(terrain.MAX_LEVEL); level >= 0; level -= 1 {
 		tile, sample := terrain.tile_at(location, u8(level))
 		index := ground.loaded[tile] or_continue
-		if intrinsics.atomic_load(&ground.slots[index].state) != .Ready { continue }
+		state := intrinsics.atomic_load(&ground.slots[index].state)
+		if state != .Ready && state != .Loaded { continue }
 
-		data := ground_tile(ground, index)
+		data := &ground.tiles[index]
 		header := terrain.Header{height_offset = data.height_offset, height_scale = data.height_scale}
 		height = terrain.height_in_tile(header, &data.heights, sample)
 		if !math.is_nan(height) { return height, true }

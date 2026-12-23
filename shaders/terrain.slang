@@ -5,6 +5,7 @@ import frame;
 import atmosphere;
 import sea;
 import ground_color;
+import noise;
 
 // As in terrain/tile.odin.
 static const int QUADS   = 256;
@@ -14,6 +15,9 @@ static const int STRIDE  = SAMPLES + 2 * BORDER;
 static const uint NO_DATA = 0xFFFF;
 
 static const int POINTS         = 17; // per side of the grid of exact positions
+static const int COVER_BORDER   = 2; // as in terrain/cover.odin
+static const int COVER_STRIDE   = QUADS * 2 + 1 + 2 * COVER_BORDER;
+
 static const int QUADS_PER_CELL = QUADS / (POINTS - 1);
 
 static const float EARTH_RADIUS = 6371000;
@@ -27,7 +31,9 @@ struct Terrain_Tile {
 	float  height_offset;
 	float  height_scale;
 	float  skirt;         // meters
+	float  detail[POINTS * POINTS]; // from 0 at the edge of a region to 1 well inside it
 	uint   heights[(STRIDE * STRIDE + 1) / 2]; // two u16 in each
+	uint   cover[(COVER_STRIDE * COVER_STRIDE + 3) / 4]; // four u8 in each, see terrain/cover.odin
 };
 
 struct Terrain_Constants {
@@ -43,6 +49,8 @@ struct Varyings {
 	float3 normal   : NORMAL;
 	float3 up       : UP;
 	float  height   : HEIGHT;
+	float2 at       : AT;       // in the tile, from 0 to QUADS
+	float  detail   : DETAIL;
 	float  land     : LAND;     // 1 for land, 0 for sea, and in between next to a coast
 };
 
@@ -102,8 +110,52 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	output.normal   = normalize(cross(step_x, step_y));
 	output.up       = up;
 	output.height   = height;
+	output.at       = at;
+	output.detail   = lerp(lerp(tile->detail[i], tile->detail[i + 1], t.x), lerp(tile->detail[i + POINTS], tile->detail[i + POINTS + 1], t.x), t.y);
 	output.land     = height != 0 ? 1 : 0; // only the sea is at exactly 0, see terrain/region.odin
 	return output;
+}
+
+uint cover_type(int2 at) {
+	at = clamp(at + COVER_BORDER, 0, COVER_STRIDE - 1);
+	uint i = at.y * COVER_STRIDE + at.x;
+	return (constants.tile->cover[i / 4] >> (i % 4 * 8)) & 0xFF;
+}
+
+/*
+What is on the ground here: the 4 closest points, and how much each counts.
+
+Points are 10 m apart or more, and up close you would see squares. So we look up a place that is a few meters off, by
+an amount that changes smoothly: borders between types become wavy, like in nature.
+
+From far away a pixel covers many points, and picking the closest would flicker. There we take 4 spread over the pixel,
+and leave more and more to the satellite, which has the average color.
+*/
+Ground_Cover cover_at(Frame_Constants *f, Varyings input, float2 dx, float2 dy) {
+	float2 wave = float2(ground_noise(f, input.relative, 32), ground_noise(f, input.relative + float3(911, 353, 677), 32));
+	float2 p    = input.at * 2 + wave * 0.7;
+	float  size = max(length(dx), length(dy)); // how many points a pixel covers
+	int2   a    = int2(floor(p));
+	float2 t    = p - a;
+
+	Ground_Cover cover;
+	cover.detail = input.detail * (1 - 0.8 * smoothstep(3, 16, size));
+	if (size > 1) {
+		cover.types   = uint4(
+			cover_type(int2(round(p + dx * 0.375 + dy * 0.125))), cover_type(int2(round(p - dx * 0.125 + dy * 0.375))),
+			cover_type(int2(round(p - dx * 0.375 - dy * 0.125))), cover_type(int2(round(p + dx * 0.125 - dy * 0.375))));
+		cover.amounts = 0.25;
+		return cover;
+	}
+	cover.types   = uint4(cover_type(a), cover_type(a + int2(1, 0)), cover_type(a + int2(0, 1)), cover_type(a + int2(1, 1)));
+	cover.amounts = float4((1 - t.x) * (1 - t.y), t.x * (1 - t.y), (1 - t.x) * t.y, t.x * t.y);
+
+	// Make the type that has most count for more: a forest ends within a few meters, and does not fade out over 10.
+	float4 together;
+	for (int i = 0; i < 4; i++) { together[i] = dot(cover.amounts, float4(cover.types == cover.types[i])); }
+	cover.amounts *= together * together;
+	cover.amounts /= dot(cover.amounts, 1);
+	return cover;
 }
 
 [shader("fragment")]
@@ -111,6 +163,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 	Frame_Constants *f = constants.frame;
 	Sea_Point point = sea_point(f, input.relative);
 	float3    light;
+	float2    dx = ddx(input.at) * 2, dy = ddy(input.at) * 2; // here, for the same reason as `sea_point`
 
 	// The coast is halfway between a sample on land and one in the sea.
 	if (input.land > 0.5) {
@@ -121,8 +174,11 @@ float4 fragment_main(Varyings input) : SV_Target {
 		float3 pole  = float3(0, 0, input.up.z > 0 ? 1 : -1);
 		float  shade = dot(normal, normalize(pole - input.up * dot(pole, input.up)));
 
-		float3 color = ground_color(f, input.relative, satellite_color(f, point), input.height, slope, shade, normalize(input.up).z);
+		Ground_Cover cover = cover_at(f, input, dx, dy);
+		float water  = 0;
+		float3 color = ground_color(f, input.relative, satellite_color(f, point), cover, input.height, slope, shade, normalize(input.up).z, water);
 		light = surface_light(f, color, input.relative, normal);
+		if (water > 0) { light = lerp(light, water_light(f, input.relative, water_color(input.height)), water); }
 	} else {
 		light = sea_light(f, input.relative, point);
 	}

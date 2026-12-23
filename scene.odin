@@ -16,7 +16,7 @@ Box :: struct {
 	color:    [3]f32,
 }
 
-// Something to see at every place in PLACES: x = east, y = north, z = up.
+// Something to see at places without detailed terrain: x = east, y = north, z = up.
 BOXES := [?]Box{
 	{{   0,   10, 0}, {  1,   1,    1}, {0.80, 0.15, 0.10}},
 	{{   3,   14, 0}, {  2,   2,    2}, {0.90, 0.60, 0.10}},
@@ -207,6 +207,9 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Cam
 	frame_address := gpu.buffer_address(scene.device, buffer)
 
 	cmd := frame.cmd
+	gpu.cmd_time(cmd, "Uploads")
+	ground_upload(ground, frame)
+
 	gpu.cmd_time(cmd, "Boxes")
 	gpu.cmd_begin_rendering(cmd, frame.size,
 		{{texture = frame.target, load_op = .Dont_Care}}, // terrain and sky cover everything
@@ -219,6 +222,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Cam
 		vertices = gpu.buffer_address(scene.device, scene.box_vertices),
 	}
 	for place in PLACES {
+		if !place.boxes { continue }
 		base := earth.position(earth.location_degrees(place.latitude, place.longitude, 0))
 		axes := earth.axes(base)
 		base += axes.up * ground_height(ground, base)

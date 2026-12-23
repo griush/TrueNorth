@@ -63,7 +63,8 @@ world_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground) {
 
 		if .ACTIVE in mu.header(ctx, "Terrain") {
 			debug_ui.value(ui, "Tiles", "%s", ground_status(ground))
-			for region in ground.regions {
+			regions: for region, i in ground.regions {
+				for other in ground.regions[:i] { if other.notice == region.notice { continue regions } }
 				// The licence of the data requires showing this. Our font has no © or ö.
 				notice, _ := strings.replace_all(region.notice, "©", "(c)", context.temp_allocator)
 				mu.text(ctx, notice)

@@ -103,59 +103,90 @@ square_load :: proc(square: ^Square, path: string, width: int) -> (ok: bool) {
 }
 
 /*
-Reads the largest image of a TIFF file. That format can contain nearly anything, but all our sources are
-alike: square blocks of numbers in f32, compressed with zlib, and with "predictor 3". That one splits
-numbers in their 4 bytes, and stores differences between bytes.
+The largest image of a TIFF file. That format can contain nearly anything, but all our sources are alike: square
+blocks of numbers, compressed with zlib.
 */
-tiff_decode :: proc(file: []u8, width, height, block_size: int, output: []f32) -> (ok: bool) {
-	number :: proc(file: []u8, at, size: int) -> (value: int, ok: bool) {
-		if at < 0 || at + size > len(file) { return }
-		for i in 0..<size { value |= int(file[at + i]) << uint(8 * i) }
-		return value, true
-	}
+Tiff :: struct {
+	file:           []u8,
+	size, across:   [2]int, // in pixels, and in blocks
+	block_size:     int,
+	block_bytes:    int,
+	offsets, sizes: Tiff_Tag, // of the blocks
+}
 
+Tiff_Tag :: struct { count, value: int }
+
+Tiff_Kind :: enum {
+	Floats, // f32, with "predictor 3": numbers split in their 4 bytes, and only differences between bytes
+	Bytes,
+}
+
+tiff_number :: proc(file: []u8, at, size: int) -> (value: int, ok: bool) {
+	if at < 0 || at + size > len(file) { return }
+	for i in 0..<size { value |= int(file[at + i]) << uint(8 * i) }
+	return value, true
+}
+
+// Fails if the file is not as expected.
+tiff_open :: proc(file: []u8, width, height, block_size: int, kind: Tiff_Kind) -> (tiff: Tiff, ok: bool) {
 	if len(file) < 8 || string(file[:4]) != "II*\x00" { return }
-	directory := number(file, 4, 4) or_return
-	tags: map[int]struct { count, value, at: int }
+	directory := tiff_number(file, 4, 4) or_return
+	tags: map[int]Tiff_Tag
 	defer delete(tags)
-	for i in 0..<(number(file, directory, 2) or_return) {
+	for i in 0..<(tiff_number(file, directory, 2) or_return) {
 		at := directory + 2 + i * 12
-		type := number(file, at + 2, 2) or_return
-		tags[number(file, at, 2) or_return] = {
-			count = number(file, at + 4, 4) or_return,
-			value = number(file, at + 8, 2 if type == 3 else 4) or_return, // type 3 is u16
-			at    = at + 8,
+		type := tiff_number(file, at + 2, 2) or_return
+		tags[tiff_number(file, at, 2) or_return] = {
+			count = tiff_number(file, at + 4, 4) or_return,
+			value = tiff_number(file, at + 8, 2 if type == 3 else 4) or_return, // type 3 is u16
 		}
 	}
 
-	// By number: size, bits, compression, numbers per pixel, predictor, block size, and "these are floats".
+	// By number: size, bits, compression, numbers per pixel, predictor, block size, and what kind of numbers.
+	floats := kind == .Floats
 	expected := [?][2]int{
-		{256, width}, {257, height}, {258, 32}, {259, 8}, {277, 1}, {317, 3}, {322, block_size}, {323, block_size}, {339, 3},
+		{256, width}, {257, height}, {258, 32 if floats else 8}, {259, 8}, {277, 1}, {317, 3 if floats else 1},
+		{322, block_size}, {323, block_size}, {339, 3 if floats else 1},
 	}
 	for e in expected {
 		if tags[e[0]].value != e[1] { return }
 	}
 
-	across := (width + block_size - 1) / block_size
-	down   := (height + block_size - 1) / block_size
-	offsets, sizes := tags[324], tags[325]
-	if offsets.count != across * down || sizes.count != offsets.count { return }
+	tiff = {
+		file        = file,
+		size        = {width, height},
+		across      = {(width + block_size - 1) / block_size, (height + block_size - 1) / block_size},
+		block_size  = block_size,
+		block_bytes = block_size * block_size * (4 if floats else 1),
+		offsets     = tags[324],
+		sizes       = tags[325],
+	}
+	if tiff.offsets.count != tiff.across.x * tiff.across.y || tiff.sizes.count != tiff.offsets.count { return }
+	return tiff, true
+}
 
+// Decompresses one block. Those at the right and bottom edge are as large as the others, and partly empty.
+tiff_block :: proc(tiff: Tiff, block: int, bytes: ^[dynamic]u8) -> (ok: bool) {
+	// A single number is in the tag itself, more are elsewhere.
+	offset, size := tiff.offsets.value, tiff.sizes.value
+	if tiff.offsets.count > 1 {
+		offset = tiff_number(tiff.file, tiff.offsets.value + block * 4, 4) or_return
+		size   = tiff_number(tiff.file, tiff.sizes.value   + block * 4, 4) or_return
+	}
+	if offset + size > len(tiff.file) { return }
+	clear(bytes)
+	if deflate.decompress_zlib(bytes, tiff.file[offset:][:size], tiff.block_bytes) != nil { return }
+	return len(bytes) == tiff.block_bytes
+}
+
+// Reads the whole image.
+tiff_decode :: proc(file: []u8, width, height, block_size: int, output: []f32) -> (ok: bool) {
+	tiff := tiff_open(file, width, height, block_size, .Floats) or_return
 	bytes := make([dynamic]u8)
 	defer delete(bytes)
-	for block in 0..<offsets.count {
-		// A single number is in the tag itself, more are elsewhere.
-		offset, size := offsets.value, sizes.value
-		if offsets.count > 1 {
-			offset = number(file, offsets.value + block * 4, 4) or_return
-			size   = number(file, sizes.value   + block * 4, 4) or_return
-		}
-		if offset + size > len(file) { return }
-		clear(&bytes)
-		if deflate.decompress_zlib(&bytes, file[offset:][:size], block_size * block_size * 4) != nil { return }
-		if len(bytes) != block_size * block_size * 4 { return }
-
-		left, top := block % across * block_size, block / across * block_size
+	for block in 0..<tiff.offsets.count {
+		tiff_block(tiff, block, &bytes) or_return
+		left, top := block % tiff.across.x * block_size, block / tiff.across.x * block_size
 		for y in 0..<min(block_size, height - top) {
 			row := bytes[y * block_size * 4:][:block_size * 4]
 			for i in 1..<len(row) { row[i] += row[i - 1] }
