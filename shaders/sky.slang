@@ -4,6 +4,7 @@ loaded, this fills in for them with water. There is no geometry: for every pixel
 follow the line of sight, and calculate what it hits.
 */
 import frame;
+import bindless;
 import atmosphere;
 import sea;
 
@@ -33,6 +34,30 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	return output;
 }
 
+// `pixel` is how large one is, in radians.
+float3 moon_light(Frame_Constants *f, float3 direction, float pixel) {
+	float3 moon     = f->moon_direction;
+	float3 sideways = (direction - moon * dot(direction, moon)) / f->moon_size;
+	float  facing   = sqrt(max(1 - dot(sideways, sideways), 0)); // 1 in the center, 0 at the edge
+	float3 normal   = normalize(sideways - moon * facing);
+
+	const float MAP_WIDTH = 1280;
+	float3 place  = rotate(f->moon_rotation, normal);
+	float2 uv     = float2(atan2(place.y, place.x) / (2 * PI) + 0.5, 0.5 - asin(clamp(place.z, -1, 1)) / PI);
+	float  mipmap = log2(max(MAP_WIDTH / (2 * PI) * pixel / f->moon_size, 1));
+	float3 color  = sample_texture_mipmap(f->moon_map, Sampler.Linear_Repeat, uv, mipmap).rgb;
+
+	// Moon dust doesn't shine like paper or paint: a full Moon is as bright at its edge as in the middle, as if it were flat.
+	// And its grains hide their own shadows when the Sun is right behind us, so it's much darker as soon as it isn't full.
+	float sunny = max(dot(normal, f->sun_direction), 0);
+	float phase = acos(clamp(-dot(moon, f->sun_direction), -1, 1)); // 0 is full, PI is new
+	float light = 2 * sunny / (sunny + facing + 1e-4) * exp(-0.8 * phase);
+
+	// The dark part gets light from the Earth, which is full when the Moon is new.
+	light += 0.01 * (1 - cos(phase)) / 2;
+	return color * light * f->moon_brightness;
+}
+
 [shader("fragment")]
 float4 fragment_main(Varyings input) : SV_Target {
 	Frame_Constants *f = constants.frame;
@@ -56,14 +81,10 @@ float4 fragment_main(Varyings input) : SV_Target {
 			light += SUN * saturate((SUN_SIZE - sun_offset) / pixel + 0.5);
 		}
 
-		float3 moon = f->moon_direction;
-		float  edge = length(cross(direction, moon)) / f->moon_size; // 0 in the center, 1 at the edge
-		if (dot(direction, moon) > 0 && edge < 1) {
-			float3 sideways = (direction - moon * dot(direction, moon)) / f->moon_size;
-			float3 normal   = normalize(sideways - moon * sqrt(1 - edge * edge));
-			// The Sun is so far away that it shines on the Moon from the same direction as on us.
-			light += 2.4 * max(dot(normal, f->sun_direction), 0) + 0.008;
-		}
+		float3 moon     = f->moon_direction;
+		float  from     = length(cross(direction, moon));
+		float  coverage = dot(direction, moon) > 0 ? saturate((f->moon_size - from) / pixel + 0.5) : 0;
+		if (coverage > 0) light += coverage * moon_light(f, direction, pixel);
 	}
 
 	float reach = distance > 0 ? distance * length(input.direction) : 1e12;

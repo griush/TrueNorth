@@ -66,3 +66,26 @@ eclipse_of_2026 :: proc(t: ^testing.T) {
 	sun, moon := linalg.normalize(sun_position(TIME) - viewer), linalg.normalize(moon_position(TIME) - viewer)
 	near(t, math.acos(min(linalg.dot(sun, moon), 1)) / DEG, 0, 0.1, "angle between Sun and Moon")
 }
+
+@(test)
+moon_shows_the_right_side :: proc(t: ^testing.T) {
+	// From JPL Horizons, at 0:00 UTC: above which longitude and latitude of the Moon the Earth and the Sun are.
+	EXAMPLES := [?]struct{time: Time, earth, sun: [2]f64}{
+		{1768435200, {-0.351089,  6.701951}, {222.495983, -1.136010}}, // 2026 January 15
+		{1782086400, { 7.252801,  3.295065}, { 96.160648,  1.364749}}, // 2026 June 22
+		{1790985600, { 1.035871, -5.564965}, {278.469534, -1.031123}}, // 2026 October 3
+	}
+	place :: proc(time: Time, direction: [3]f64) -> [2]f64 {
+		d := linalg.quaternion256_mul_vector3(conj(moon_orientation(time)), linalg.normalize(direction))
+		return {math.atan2(d.y, d.x) / DEG, math.asin(d.z) / DEG}
+	}
+	for example in EXAMPLES {
+		moon  := moon_position(example.time)
+		earth := place(example.time, -moon)
+		sun   := place(example.time, sun_position(example.time) - moon)
+		near(t, earth.x, example.earth.x, 0.1, "longitude below the Earth")
+		near(t, earth.y, example.earth.y, 0.1, "latitude below the Earth")
+		near(t, math.mod(sun.x + 360, 360), example.sun.x, 0.1, "longitude below the Sun")
+		near(t, sun.y, example.sun.y, 0.1, "latitude below the Sun")
+	}
+}

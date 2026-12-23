@@ -53,6 +53,16 @@ rotate_z :: proc(angle: f64) -> matrix[3, 3]f64 {
 }
 
 @(private)
+rotate_x :: proc(angle: f64) -> matrix[3, 3]f64 {
+	s, c := math.sincos(angle)
+	return {
+		1, 0,  0,
+		0, c, -s,
+		0, s,  c,
+	}
+}
+
+@(private)
 rotate_y :: proc(angle: f64) -> matrix[3, 3]f64 {
 	s, c := math.sincos(angle)
 	return {
@@ -87,11 +97,14 @@ stars_orientation :: proc(time: Time) -> quaternion256 {
 	return linalg.quaternion_from_matrix3_f64(earth_from_equatorial(time) * precession(time))
 }
 
+@(private)
+ecliptic_tilt :: proc(T: f64) -> f64 { return (23.4392911 - 0.0130042 * T) * DEG }
+
 // Longitude and latitude along the path of the Sun ("ecliptic"), to equatorial axes. That path is tilted
 // by the 23.4 degrees that give us seasons.
 @(private)
 equatorial_from_ecliptic :: proc(longitude, latitude: f64, T: f64) -> [3]f64 {
-	tilt := (23.4392911 - 0.0130042 * T) * DEG
+	tilt := ecliptic_tilt(T)
 	sin_lon, cos_lon   := math.sincos(longitude)
 	sin_lat, cos_lat   := math.sincos(latitude)
 	sin_tilt, cos_tilt := math.sincos(tilt)
@@ -220,4 +233,19 @@ moon_position :: proc(time: Time) -> [3]f64 {
 	T := centuries(time)
 	longitude, latitude, distance := moon_ecliptic(T)
 	return earth_from_equatorial(time) * equatorial_from_ecliptic(longitude, latitude, T) * distance
+}
+
+/*
+Takes the Moon's own axes to Earth-fixed ones: x out of the middle of the side that we see, and z through its north pole.
+
+The Moon turns once per orbit, so it always shows us the same side. Almost: it turns evenly, but moves faster when it's
+closer to us, and its axis is tilted. So it seems to nod and shake its head a little ("libration"), and we get to see 59% of it.
+*/
+moon_orientation :: proc(time: Time) -> quaternion256 {
+	TILT :: 1.54242 * DEG // of the Moon's equator, to the ecliptic
+	T    := centuries(time)
+	node := (125.0445479 - 1934.1362891  * T + 0.0020754 * T * T) * DEG // where its orbit crosses the ecliptic
+	F    := (93.2720950  + 483202.0175233 * T - 0.0036539 * T * T) * DEG // since it last did that, on average
+	return linalg.quaternion_from_matrix3_f64(
+		earth_from_equatorial(time) * rotate_x(ecliptic_tilt(T)) * rotate_z(node) * rotate_x(-TILT) * rotate_z(F + math.PI))
 }

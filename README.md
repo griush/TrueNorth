@@ -24,4 +24,6 @@ Heights come from [Copernicus](https://registry.opendata.aws/copernicus-dem/), a
 
 The whole Earth is built into the game, with little detail (`build/terrain world` makes it again, and needs `unzip`). Its colors come from [NASA's Blue Marble](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/). For real detail, it loads every `.terrain` file in `data/`. Run it from this directory.
 
+The map of the Moon is from [NASA's CGI Moon Kit](https://svs.gsfc.nasa.gov/4720), by NASA's Scientific Visualization Studio.
+
 The list of all airports is also built in. It comes from [OurAirports](https://ourairports.com/data/), and `build/terrain airports` makes it again. Runways are only visible where there is detailed terrain.

@@ -1,6 +1,8 @@
 package fsim
 
 import "astronomy"
+import "base:runtime"
+import "core:image/jpeg"
 import "core:math"
 import "core:math/linalg"
 import "core:mem"
@@ -92,6 +94,9 @@ Frame_Constants :: struct {
 	moon_light:       f32,
 	moon_direction:   [3]f32,
 	moon_size:        f32,
+	moon_rotation:    [4]f32,
+	moon_map:         u32,
+	moon_brightness:  f32,
 
 	season:           f32,
 	noise_offset:     [3]f32,
@@ -112,6 +117,9 @@ STARS := #load("assets/stars.bin", []Star)
 // The land from space, in a single image. Made by `build/terrain world`.
 WORLD_COLORS := #load("assets/world_colors.bin")
 
+// The colors of the Moon, from photos by the Lunar Reconnaissance Orbiter. By NASA's Scientific Visualization Studio.
+MOON := #load("assets/moon.jpg")
+
 Scene :: struct {
 	device:         ^gpu.Device,
 	box_pipeline:   gpu.Pipeline,
@@ -123,6 +131,7 @@ Scene :: struct {
 	stars:          gpu.Buffer,
 	sunlight:       gpu.Buffer, // Sunlight_Table
 	colors:         gpu.Texture, // WORLD_COLORS
+	moon:           gpu.Texture, // MOON
 	// One for each frame that can be in flight, as the GPU may still be reading the previous one.
 	frame_constants: [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
 	plane_vertices:  [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
@@ -186,6 +195,8 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format) -> (scene: 
 		mipmaps = terrain.WORLD_COLORS_MIPS,
 	}) or_return
 
+	scene.moon = moon_create(device) or_return
+
 	shadows_create(&scene.shadows, device) or_return
 	picture_create(&scene.picture, device, screen_format) or_return
 	for &buffer in scene.frame_constants {
@@ -213,6 +224,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Cam
 	constants := frame_constants(camera, now, frame.size)
 	constants.sunlight = gpu.buffer_address(scene.device, scene.sunlight)
 	constants.sea_grid = b32(graphics.sea_grid)
+	constants.moon_map = gpu.texture_index(scene.device, scene.moon)
 	constants.colors   = gpu.texture_index(scene.device, scene.colors)
 	buffer    := scene.frame_constants[frame.index]
 	frame_address := gpu.buffer_address(scene.device, buffer)
@@ -341,6 +353,11 @@ frame_constants :: proc(camera: Camera, now: astronomy.Time, screen: [2]int) -> 
 	c.sun_direction  = vec3_f32(sun)
 	c.moon_direction = vec3_f32(moon)
 	c.moon_size      = f32(min(astronomy.MOON_RADIUS / moon_distance, 1))
+	to_moon := conj(astronomy.moon_orientation(now))
+	c.moon_rotation = {f32(to_moon.x), f32(to_moon.y), f32(to_moon.z), f32(to_moon.w)}
+	// Really it's always equally bright. But at night, eyes adapt to the Moon and to the landscape at the same time, each in its own
+	// part of the image. Ours adapt to everything at once, so the Moon would become a white spot.
+	c.moon_brightness = f32(math.lerp(0.25, 1.2, math.smoothstep(-0.2, 0.05, linalg.dot(sun, here.up))))
 	// The half that faces the Sun is lit, and we see more of it the further the two are apart in the sky.
 	full        := (1 - linalg.dot(sun, moon)) / 2
 	c.moon_light = f32(full * full * max(linalg.dot(moon, here.up), 0))
@@ -353,6 +370,39 @@ frame_constants :: proc(camera: Camera, now: astronomy.Time, screen: [2]int) -> 
 	stars := astronomy.stars_orientation(now)
 	c.stars_rotation = {f32(stars.x), f32(stars.y), f32(stars.z), f32(stars.w)}
 	return
+}
+
+moon_create :: proc(device: ^gpu.Device) -> (texture: gpu.Texture, err: gpu.Error) {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	image, image_err := jpeg.load_from_bytes(MOON, {.alpha_add_if_missing}, context.temp_allocator)
+	assert(image_err == nil && image.channels == 4, "assets/moon.jpg is broken")
+
+	// The Moon is so small in the sky that it needs mipmaps: each pixel is the average of 4 in the one before.
+	pixels := make([dynamic][4]u8, context.temp_allocator)
+	append(&pixels, ..slice.reinterpret([][4]u8, image.pixels[:]))
+	size, start, mipmaps := [2]int{image.width, image.height}, 0, 1
+	for size.x % 2 == 0 && size.y % 2 == 0 {
+		half := size / 2
+		for y in 0..<half.y {
+			for x in 0..<half.x {
+				sum: [4]int
+				for i in 0..<4 {
+					p := pixels[start + (y * 2 + i / 2) * size.x + x * 2 + i % 2]
+					sum += {int(p.r), int(p.g), int(p.b), int(p.a)}
+				}
+				append(&pixels, [4]u8{u8(sum.r / 4), u8(sum.g / 4), u8(sum.b / 4), u8(sum.a / 4)})
+			}
+		}
+		start   += size.x * size.y
+		size     = half
+		mipmaps += 1
+	}
+	return gpu.texture_create(device, {
+		size    = {image.width, image.height},
+		format  = .RGBA8_Srgb,
+		pixels  = slice.to_bytes(pixels[:]),
+		mipmaps = mipmaps,
+	})
 }
 
 // From 1, when there is most snow in the north, to -1, when there is most in the south. That is about 8 weeks

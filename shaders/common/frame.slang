@@ -65,6 +65,9 @@ public struct Frame_Constants {
 	public float    moon_light;     // on the ground, 1 is a full Moon overhead
 	public float3   moon_direction;
 	public float    moon_size;      // sine of its radius as an angle
+	public float4   moon_rotation;  // to the Moon's own axes
+	public uint     moon_map;       // texture: longitude goes right, latitude up
+	public float    moon_brightness;
 
 	public float    season;         // 1 when the north has most snow (February), -1 when the south has (August)
 	public float3   noise_offset;   // the camera's position, within one period of noise.slang

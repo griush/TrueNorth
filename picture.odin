@@ -46,7 +46,7 @@ CURVE_NAMES := [Curve]string{.AgX = "AgX", .ACES = "ACES", .Neutral = "PBR Neutr
 @(rodata)
 LOOKS := [View]Look{
 	// A night still looks like a night. Real eyes need half an hour to adapt to it, but nobody wants to wait for that.
-	.Eye    = {adaptation = 0.75, brighter = 0.4, darker = 2.5, contrast = 1.08, saturation = 1.2, night = 0.8, bloom = 0.08, blades = 7},
+	.Eye    = {adaptation = 0.75, brighter = 0.4, darker = 2.5, contrast = 1.08, saturation = 1.2, night = 0.8, bloom = 0.065, blades = 7},
 	.Camera = {adaptation = 0.92, brighter = 0.8, darker = 0.8, contrast = 1.25, saturation = 1.2, vignette = 0.35, bloom = 0.05, blades = 7, roundness = 0.1},
 }
 
@@ -64,7 +64,7 @@ graphics_panel :: proc(ui: ^debug_ui.State, g: ^Graphics) {
 			debug_ui.slider(ui, "Color",         &g.saturation, 0,   2, "%.2f")
 			debug_ui.slider(ui, "Warmth",        &g.warmth,     -1,  1, "%+.2f")
 			debug_ui.slider(ui, "Dark corners",  &g.vignette,   0,   1, "%.2f")
-			debug_ui.slider(ui, "Field of view", &g.field_of_view, 10, 110, "%.0f deg")
+			debug_ui.slider(ui, "Field of view", &g.field_of_view, 2, 110, "%.0f deg")
 			mu.layout_row(ctx, {-1})
 		}
 		if .ACTIVE in mu.header(ctx, "Exposure", {.EXPANDED}) {
