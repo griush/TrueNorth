@@ -71,7 +71,7 @@ camera_matrix :: proc(camera: Camera, aspect: f64) -> matrix[4, 4]f32 {
 CAMERA_SPEED :: 5.0 // m/s
 CAMERA_SPRINT_BOOST :: 15.0 // m/s
 CAMERA_WALK_HEIGHT :: 20.0 // m, below this the speed is as above, and at twice the height it doubles
-CAMERA_SENSITIVITY :: 0.0025 // radians per unit of mouse movement
+CAMERA_SENSITIVITY :: 0.0025 // radians per unit of mouse movement, with a field of view of 60 degrees
 
 /*
 Free camera for looking around the scene. Call once per frame; `dt` is the time since the last one.
@@ -87,8 +87,10 @@ camera_fly :: proc(camera: ^Camera, window: ^platform.Window, above_ground, dt: 
 	platform.mouse_set_captured(window, rmb)
 
 	if rmb {
-		camera.heading += window.mouse_delta.x * CAMERA_SENSITIVITY
-		camera.pitch -= window.mouse_delta.y * CAMERA_SENSITIVITY
+		// Slower when zoomed in, so that the image always moves equally far across the screen.
+		turn := CAMERA_SENSITIVITY * math.tan(camera.fov_y / 2) / math.tan(f64(math.PI) / 6)
+		camera.heading += window.mouse_delta.x * turn
+		camera.pitch   -= window.mouse_delta.y * turn
 		camera.pitch = math.clamp(camera.pitch, -math.PI / 2.0, math.PI / 2.0)
 	}
 
