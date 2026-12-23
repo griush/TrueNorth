@@ -3,6 +3,7 @@ package fsim
 import "astronomy"
 import "core:fmt"
 import "core:math"
+import "core:math/linalg"
 import "core:strings"
 import "core:time/datetime"
 import "earth"
@@ -56,7 +57,16 @@ world_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground) {
 			debug_ui.slider(ui, "Longitude", &target.longitude, -180, 180,    "%.4f")
 			debug_ui.slider(ui, "Height",    &target.height,    100,  20_000, "%.0f m")
 			debug_ui.slider(ui, "Heading",   &target.heading,   0,    360,    "%.0f deg")
+			if .SUBMIT in mu.button(ctx, "On the ground below") {
+				sim.start.name, sim.start.on_ground = "", true
+				sim.start.latitude, sim.start.longitude = math.to_degrees(here.latitude), math.to_degrees(here.longitude)
+				nose := linalg.quaternion256_mul_vector3(sim.current.orientation, [3]f64{0, 1, 0})
+				axes := earth.axes(sim.current.position)
+				sim.start.heading = math.to_degrees(math.atan2(linalg.dot(nose, axes.east), linalg.dot(nose, axes.north)))
+				simulation_teleport(sim, sim.start)
+			}
 			if .SUBMIT in mu.button(ctx, "Go") {
+				target.on_ground = false
 				simulation_teleport(sim, target)
 			}
 		}

@@ -86,7 +86,7 @@ How fast the plane makes the air move at some point, in m/s. Both are in the pla
 mass. Only for looking at it: this treats all strips as if they were of other wings.
 */
 air_moved_by_plane :: proc(state: State, model: ^Model, environment: Environment, point: [3]f64) -> (velocity: [3]f64) {
-	if model.method != .Vortices { return 0 }
+	if model.method < .Vortices { return 0 }
 	behind := wake_direction(state, environment)
 	mirror := mirror_make(state, model, environment)
 	for &strip, i in model.strips[:model.strip_count] {
@@ -201,7 +201,16 @@ circulation_advance :: proc(state: ^State, model: ^Model, f: ^Forces, influence:
 
 // As if the plane had been flying like this for a while. Call it after putting a plane in the middle of the air.
 settle :: proc(state: ^State, model: ^Model, controls: Controls, environment: Environment) {
-	if model.method != .Vortices { return }
+	if model.method == .Propeller {
+		velocity, air := velocity_through_air(state^, model.engine.position, environment)
+		state.propeller_speed = propeller_speed_for(model.engine, velocity, controls.throttle, air.density)
+	}
+	settle_circulation(state, model, controls, environment)
+}
+
+@(private)
+settle_circulation :: proc(state: ^State, model: ^Model, controls: Controls, environment: Environment) {
+	if model.method < .Vortices { return }
 	influence: Influence = ---
 	for _ in 0..<8 {
 		f := forces(state^, model, controls, environment, &influence)

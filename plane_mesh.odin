@@ -40,14 +40,14 @@ Material :: struct {
 @(private="file") RUBBER :: Material{{0.03, 0.03, 0.03}, 0.01}
 @(private="file") METAL  :: Material{{0.45, 0.45, 0.47}, 0.15}
 
-plane_mesh :: proc(mesh: ^Plane_Mesh, design: ^flight.Design, controls: flight.Controls, propeller_angle, propeller_speed: f64) {
+plane_mesh :: proc(mesh: ^Plane_Mesh, design: ^flight.Design, model: ^flight.Model, controls: flight.Controls, contacts: [flight.MAX_WHEELS]flight.Contact, propeller_angle, propeller_speed: f64) {
 	mesh.count = 0
 	add_body(mesh, design.body)
 	for wing, i in design.wings[:design.wing_count] {
 		add_wing(mesh, wing, controls, 1, i == 0)
 		if wing.mirrored { add_wing(mesh, wing, controls, -1, i == 0) }
 	}
-	add_wheels(mesh)
+	for w, i in model.wheels[:model.wheel_count] { add_wheel(mesh, design.body, w, model.center, contacts[i]) }
 	if main := design.wings[0]; main.mirrored { add_struts(mesh, main) }
 
 	// The spinner, in front of the propeller.
@@ -224,21 +224,34 @@ add_wing_piece :: proc(mesh: ^Plane_Mesh, wing: flight.Wing, outline: Outline, f
 
 // ---- Other parts
 
-// Not in the design yet: they come with the landing gear. The lowest point is GROUND_CONTACT below the origin.
+// With its leg, which moves up when there is weight on it.
 @(private="file")
-add_wheels :: proc(mesh: ^Plane_Mesh) {
-	RADIUS :: 0.2
-	wheel :: proc(mesh: ^Plane_Mesh, center: [3]f64) {
-		add_tube(mesh, center - {0.08, 0, 0}, center + {0.08, 0, 0}, RADIUS, RADIUS, RUBBER)
-		add_tube(mesh, center - {0.09, 0, 0}, center + {0.09, 0, 0}, 0.09, 0.09, METAL)
+add_wheel :: proc(mesh: ^Plane_Mesh, body: flight.Body, wheel: flight.Model_Wheel, center: [3]f64, contact: flight.Contact) {
+	axle     := wheel.position + center + {0, 0, contact.compression}
+	sin, cos := math.sincos(contact.steering)
+	across   := [3]f64{cos, -sin, 0}
+	width    := wheel.radius * 0.4
+	add_tube(mesh, axle - across * width,          axle + across * width,          wheel.radius,       wheel.radius,       RUBBER)
+	add_tube(mesh, axle - across * (width + 0.01), axle + across * (width + 0.01), wheel.radius * 0.4, wheel.radius * 0.4, METAL)
+
+	// A wheel in the middle has its leg next to it.
+	bottom := body_bottom(body, axle.y) + 0.06
+	if abs(axle.x) < 0.1 {
+		side := across * (width + 0.03)
+		add_tube(mesh, axle + side, {axle.x + side.x, axle.y + side.y, bottom}, 0.03, 0.03, METAL)
+	} else {
+		inner := axle - across * math.sign(axle.x) * width
+		add_tube(mesh, {axle.x * 0.32, axle.y, bottom}, inner, 0.05, 0.03, WHITE)
 	}
-	HEIGHT :: RADIUS - GROUND_CONTACT
-	for side in ([2]f64{-1, 1}) {
-		wheel(mesh, {1.25 * side, -0.45, HEIGHT})
-		add_tube(mesh, {0.40 * side, -0.45, -0.70}, {1.16 * side, -0.45, HEIGHT}, 0.05, 0.03, WHITE)
+}
+
+@(private="file")
+body_bottom :: proc(body: flight.Body, y: f64) -> f64 {
+	for i in 1..<body.section_count {
+		front, back := body.sections[i - 1], body.sections[i]
+		if y <= front.y && y >= back.y { return math.lerp(front.bottom, back.bottom, (front.y - y) / max(front.y - back.y, 0.001)) }
 	}
-	wheel(mesh, {0, 1.55, HEIGHT})
-	add_tube(mesh, {0.12, 1.55, HEIGHT}, {0.12, 1.55, -0.60}, 0.03, 0.03, METAL)
+	return 0
 }
 
 // From the bottom of the body to halfway along the main wing.
@@ -273,7 +286,7 @@ add_propeller :: proc(mesh: ^Plane_Mesh, engine: flight.Engine, angle, speed: f6
 		return 1 - (1 - covered) * (1 - covered) // twice as visible as it should be, or you'd hardly see it
 	}
 
-	outer := engine.propeller_radius
+	outer := engine.propeller.radius
 	swept := max(speed * EXPOSURE, 0.05)
 	vertices: [RINGS + 1][STEPS + 1]Plane_Vertex
 	for &ring, r in vertices {

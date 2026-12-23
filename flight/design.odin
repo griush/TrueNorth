@@ -17,17 +17,23 @@ Design :: struct {
 	engine:     Engine,
 	masses:     [MAX_MASSES]Mass,
 	mass_count: int,
+	wheels:      [MAX_WHEELS]Wheel,
+	wheel_count: int,
+	cruise_speed: f64, // m/s, where it should fly straight with nobody touching the ailerons and rudder. 0 to leave it as it is.
 	simple:     Simple, // only for Method.Simple
 }
 
 // Ways to calculate how a plane flies, from old to new, to compare them.
-Method :: enum { Simple, Blade_Elements, Vortices }
+Method :: enum { Simple, Blade_Elements, Vortices, Propeller }
 
 MAX_WINGS    :: 8
 MAX_MASSES   :: 16
 MAX_SURFACES :: 2 // per wing
 MAX_STRIPS   :: 96
 MAX_BODY_SECTIONS :: 16
+MAX_WHEELS   :: 8
+@(private)
+MAX_CORNERS  :: MAX_BODY_SECTIONS + 4 * MAX_WINGS
 
 /*
 Positions along the front of a wing are where its lift acts: a quarter of the way from the front edge to the back,
@@ -94,10 +100,32 @@ Windows :: enum { None, Sides, All }
 
 Engine :: struct {
 	position:             [3]f64, // of the propeller, which pulls forward
-	max_power:            f64, // W, at sea level
+	max_power:            f64, // W, at sea level and at `max_speed`
+	max_speed:            f64, // rad/s
+	propeller:            Propeller,
+
+	// Only for older methods, that don't calculate them from the propeller.
 	max_static_thrust:    f64, // N, standing still
 	propeller_efficiency: f64, // 0 to 1, how much of the power ends up pushing the plane
-	propeller_radius:     f64, // m. Only to look at for now.
+}
+
+// Turns to the right, as the pilot sees it.
+Propeller :: struct {
+	blades:      int,
+	radius:      f64, // m
+	pitch:       f64, // m, how far it would move forward in one turn, if air was solid like wood
+	blade_chord: f64, // m, at the widest
+	inertia:     f64, // kg m², together with what turns in the engine
+}
+
+Wheel :: struct {
+	name:     string,
+	position: [3]f64, // of the axle, with no weight on it
+	mirrored: bool,   // there is another one on the left
+	radius:   f64,    // m
+	travel:   f64,    // m, how far it can move up
+	steering: f64,    // radians, how far it turns with full rudder
+	brake:    bool,
 }
 
 // Something heavy, spread evenly over a box.
@@ -127,6 +155,12 @@ Model :: struct {
 	body:            Body,
 	body_volume:     f64, // m³
 	engine:          Engine,
+	wheels:          [MAX_WHEELS]Model_Wheel,
+	wheel_count:     int,
+	corners:         [MAX_CORNERS][3]f64, // of the body and the wings, to see if they hit something
+	corner_count:    int,
+	roll_tab:        f64, // what is always added to the controls, see `level_flight`
+	yaw_tab:         f64,
 }
 
 // A slice of a wing, small enough to have the same air everywhere.
@@ -189,6 +223,29 @@ model_make :: proc(design: Design, method := max(Method)) -> (model: Model) {
 			for strip in model.strips[:model.strip_count] { model.wing_area += strip.area }
 		}
 	}
+
+	add_wheels(&model, &design)
+	add_corner :: proc(model: ^Model, position: [3]f64) {
+		model.corners[model.corner_count] = position - model.center
+		model.corner_count += 1
+	}
+	for s in design.body.sections[:design.body.section_count] { add_corner(&model, {0, s.y, s.bottom}) }
+	for wing in design.wings[:design.wing_count] {
+		for t in ([2]f64{0, 1}) {
+			add_corner(&model, wing_point(wing, t, 1))
+			if wing.mirrored { add_corner(&model, wing_point(wing, t, -1)) }
+		}
+	}
+
+	/*
+	The propeller always turns the plane a bit to the left. Mechanics bend small tabs on the ailerons and the rudder until a
+	plane flies straight at the speed where it's used the most. At other speeds the pilot has to help.
+	*/
+	if method == .Propeller && design.cruise_speed > 0 {
+		if level, ok := level_flight(&model, design.cruise_speed, standard_air(1000)); ok {
+			model.roll_tab, model.yaw_tab = level.roll, level.yaw
+		}
+	}
 	return
 }
 
@@ -213,7 +270,7 @@ add_strips :: proc(model: ^Model, wing: Wing, index: int, side: f64) {
 	aspect := span * span / (halves * wing.length * (wing.root_chord + wing.tip_chord) / 2)
 	// Vortices know where a wing ends, and need the profile as if it went on forever.
 	section: Section
-	if model.method == .Vortices {
+	if model.method >= .Vortices {
 		section = section_make(wing.profile, math.INF_F64, 1)
 		section.lift_drag = wing.profile.lift_drag
 	} else {
@@ -237,7 +294,7 @@ add_strips :: proc(model: ^Model, wing: Wing, index: int, side: f64) {
 		}
 		strip.area     = strip.chord * strip.width
 		strip.to_front = strip.forward * strip.chord / 4
-		if model.method == .Vortices {
+		if model.method >= .Vortices {
 			/*
 			Only air that goes straight across a wing makes lift. A swept wing meets it at an angle, and so has less of it, and
 			a shorter way from front to back. In a sideslip, the wing that points into the wind then has more lift.

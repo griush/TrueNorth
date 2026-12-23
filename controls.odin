@@ -14,6 +14,7 @@ Action :: enum {
 	Yaw,      // positive is right
 	Throttle,
 	Trim,     // more than half raises the nose
+	Brake,    // 1 is all the way
 	Look_X,   // positive is right
 	Look_Y,   // positive is up
 	Switch_Camera,
@@ -27,13 +28,14 @@ ACTION_KINDS := [Action]input.Kind{
 	.Yaw           = .Axis,
 	.Throttle      = .Lever,
 	.Trim          = .Lever,
+	.Brake         = .Axis,
 	.Look_X        = .Axis,
 	.Look_Y        = .Axis,
 	.Switch_Camera = .Button,
 	.Restart       = .Button,
 }
 
-FLIGHT_ACTIONS :: bit_set[Action]{.Pitch, .Roll, .Yaw, .Throttle, .Trim}
+FLIGHT_ACTIONS :: bit_set[Action]{.Pitch, .Roll, .Yaw, .Throttle, .Trim, .Brake}
 
 // The devices we know. They are part of the executable, and the player's own changes are in `devices_folder`.
 @(private="file")
@@ -102,5 +104,6 @@ flight_controls :: proc(controls: ^input.State) -> flight.Controls {
 		yaw      = input.value(controls, Action.Yaw),
 		throttle = input.value(controls, Action.Throttle),
 		trim     = input.value(controls, Action.Trim) * 2 - 1,
+		brake    = max(input.value(controls, Action.Brake), 0),
 	}
 }

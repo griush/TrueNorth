@@ -319,6 +319,15 @@ ground_height :: proc(ground: ^Ground, position: [3]f64) -> (height: f64, ok: bo
 	return 0, false
 }
 
+// Which way the ground faces, on average, below a plane.
+ground_normal :: proc(ground: ^Ground, position: [3]f64) -> [3]f64 {
+	DISTANCE :: 3 // m
+	axes  := earth.axes(position)
+	east  := ground_height(ground, position + axes.east  * DISTANCE) - ground_height(ground, position - axes.east  * DISTANCE)
+	north := ground_height(ground, position + axes.north * DISTANCE) - ground_height(ground, position - axes.north * DISTANCE)
+	return linalg.normalize(axes.up - axes.east * east / (2 * DISTANCE) - axes.north * north / (2 * DISTANCE))
+}
+
 ground_draw :: proc(ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Address, camera: Camera, aspect: f64) {
 	gpu.cmd_set_pipeline(cmd, ground.pipeline)
 	tiles := gpu.buffer_address(ground.device, ground.buffer)

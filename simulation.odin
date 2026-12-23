@@ -18,6 +18,7 @@ World positions are Earth-fixed, as described in package earth.
 Simulation :: struct {
 	design:            flight.Design,
 	model:             flight.Model, // made from the design: call `simulation_redesign` after changing that
+	made_from:         flight.Design, // what `model` was made from
 	method:            flight.Method,
 	controls:          flight.Controls,
 	previous, current: flight.State,
@@ -26,13 +27,14 @@ Simulation :: struct {
 	stopped:           bool, // the plane hangs still in the air, while time goes on
 	start:             Place,
 	starts:            int, // how many times we jumped to `start`, for those who need to notice
+	placing:           f64, // s, how long the plane still sticks to the ground after starting there
 }
 
 STEP :: 1.0 / 120 // s
 
 START_AIRSPEED :: 60
 MIN_START_HEIGHT :: 100 // m, above the ground
-GROUND_CONTACT :: 1.3 // m, height of the plane's center when its wheels touch the ground
+PLACING_TIME :: 2.0 // s, for the detailed terrain to load, which may be higher or lower than what was there before
 
 simulation_create :: proc(design: flight.Design, place: Place) -> (sim: Simulation) {
 	sim.design = design
@@ -45,6 +47,8 @@ simulation_create :: proc(design: flight.Design, place: Place) -> (sim: Simulati
 
 // The plane keeps flying, with its new shape.
 simulation_redesign :: proc(sim: ^Simulation) {
+	if sim.made_from == sim.design && sim.model.method == sim.method { return }
+	sim.made_from = sim.design
 	sim.model = flight.model_make(sim.design, sim.method)
 }
 
@@ -54,7 +58,7 @@ simulation_set_method :: proc(sim: ^Simulation, method: flight.Method) {
 	simulation_redesign(sim)
 	environment := environment_at(sim.current, nil)
 	airspeed    := flight.readings(sim.current, environment.air).airspeed
-	level, ok   := flight.level_flight(&sim.model, airspeed, environment.air)
+	level, ok   := flight.level_flight(&sim.model, airspeed, environment.air) // not if it stands on the ground
 	if ok { sim.controls.trim = level.trim }
 	flight.settle(&sim.current, &sim.model, sim.controls, environment)
 }
@@ -63,14 +67,23 @@ simulation_set_method :: proc(sim: ^Simulation, method: flight.Method) {
 simulation_teleport :: proc(sim: ^Simulation, place: Place) {
 	sim.start    = place
 	sim.starts  += 1
+	sim.unspent  = 0
+	if place.on_ground {
+		sim.current  = flight.state_make(place_position(place), place_orientation(place), 0)
+		sim.controls = {}
+		sim.placing  = PLACING_TIME
+		flight.settle(&sim.current, &sim.model, sim.controls, environment_at(sim.current, nil))
+		sim.previous = sim.current
+		return
+	}
+	sim.placing  = 0
 	sim.current  = flight.state_make(place_position(place), place_orientation(place), START_AIRSPEED)
 	level, ok   := flight.level_flight(&sim.model, START_AIRSPEED, flight.standard_air(place.height))
 	if !ok { level = {throttle = 0.75} }
-	sim.current.orientation *= linalg.quaternion_angle_axis_f64(level.angle, {1, 0, 0})
+	sim.current.orientation *= linalg.quaternion_angle_axis_f64(level.angle, {1, 0, 0}) * linalg.quaternion_angle_axis_f64(level.bank, {0, 1, 0})
 	sim.controls = {throttle = min(level.throttle, 1), trim = level.trim}
 	flight.settle(&sim.current, &sim.model, sim.controls, environment_at(sim.current, nil))
 	sim.previous = sim.current
-	sim.unspent  = 0
 }
 
 // Back to where we last started.
@@ -90,18 +103,36 @@ simulation_advance :: proc(sim: ^Simulation, ground: ^Ground, dt: f64) {
 		sim.unspent -= STEP
 		sim.time    += STEP
 		sim.previous = sim.current
-		flight.step(&sim.current, &sim.model, sim.controls, environment_at(sim.current, ground), STEP)
+		if sim.placing > 0 {
+			sim.placing -= STEP
+			simulation_put_on_ground(sim, ground)
+			continue
+		}
+		environment := environment_at(sim.current, ground)
+		flight.step(&sim.current, &sim.model, sim.controls, environment, STEP)
 
-		// No landing gear yet: touching the ground starts over.
-		terrain_height := ground_height(ground, sim.current.position)
-		if earth.height(sim.current.position) - terrain_height < GROUND_CONTACT {
+		// Anything but the wheels: that's a crash, which starts over.
+		if flight.touches_ground(sim.current, &sim.model, environment.ground) {
 			// The place we started from may itself be inside a mountain.
 			start_ground := ground_height(ground, place_position(sim.start))
-			sim.start.height = max(sim.start.height, start_ground + MIN_START_HEIGHT)
+			if !sim.start.on_ground { sim.start.height = max(sim.start.height, start_ground + MIN_START_HEIGHT) }
 			simulation_restart(sim)
 			return
 		}
 	}
+}
+
+@(private="file")
+simulation_put_on_ground :: proc(sim: ^Simulation, ground: ^Ground) {
+	position := place_position(sim.start)
+	up       := earth.axes(position).up
+	position += up * (ground_height(ground, position) - earth.height(position))
+	slope    := ground_normal(ground, position)
+	level    := place_orientation(sim.start)
+	sim.current.orientation = linalg.normalize(linalg.quaternion_between_two_vector3_f64(up, slope) * level)
+	sim.current.position    = position + slope * flight.standing_height(&sim.model)
+	sim.current.velocity    = 0
+	sim.previous = sim.current
 }
 
 // What the world does to a plane. The weather belongs here, once we have it.
@@ -112,7 +143,10 @@ environment_at :: proc(state: flight.State, ground: ^Ground) -> (environment: fl
 	environment.coriolis = earth.coriolis(state.velocity)
 	environment.air      = flight.standard_air(height)
 	if ground != nil {
-		environment.ground = {up = earth.axes(state.position).up, height = height - ground_height(ground, state.position)}
+		above := height - ground_height(ground, state.position)
+		up    := earth.axes(state.position).up
+		slope := ground_normal(ground, state.position) if above < 50 else up
+		environment.ground = {up = slope, height = above * linalg.dot(up, slope)}
 	}
 	return
 }
@@ -127,6 +161,7 @@ simulation_blend :: proc(sim: Simulation) -> flight.State {
 		orientation      = linalg.quaternion_nlerp(a.orientation, b.orientation, t),
 		angular_velocity = linalg.lerp(a.angular_velocity, b.angular_velocity, t),
 		circulation      = b.circulation, // changes too slowly to notice
+		propeller_speed  = b.propeller_speed,
 	}
 }
 

@@ -25,7 +25,7 @@ Simple :: struct {
 }
 
 @(private)
-simple_forces :: proc(state: State, model: ^Model, controls: Controls, environment: Environment) -> (f: Forces) {
+simple_forces :: proc(f: ^Forces, state: State, model: ^Model, controls: Controls, environment: Environment) {
 	s := model.simple
 	r := readings(state, environment.air)
 	f.weight = environment.gravity * model.mass
@@ -51,6 +51,5 @@ simple_forces :: proc(state: State, model: ^Model, controls: Controls, environme
 
 	// The torque that brings it there, so that `step` doesn't need to know about any of this.
 	spin := state.angular_velocity
-	f.torque = model.inertia * ((desired - spin) / s.rotation_response) + linalg.cross(spin, model.inertia * spin)
-	return
+	f.torque += model.inertia * ((desired - spin) / s.rotation_response) + linalg.cross(spin, model.inertia * spin)
 }

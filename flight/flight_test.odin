@@ -161,7 +161,7 @@ weight_is_where_it_should_be :: proc(t: ^testing.T) {
 
 @(test)
 both_sides_are_the_same :: proc(t: ^testing.T) {
-	model := model_make(CESSNA_172)
+	model := model_make(CESSNA_172, .Vortices) // a propeller only turns one way
 	state := state_make(0, 1, 60)
 	f := forces(state, &model, {throttle = 1, trim = 0.1}, {air = standard_air(0)})
 	near(t, f.torque.y, 0, 1e-6, "rolling torque")
@@ -172,12 +172,24 @@ both_sides_are_the_same :: proc(t: ^testing.T) {
 // ---- All together: does it fly like a Cessna? Only the shape is given, so these say how good the model is.
 
 @(private="file")
+level_state :: proc(model: ^Model, l: Level_Flight, airspeed: f64) -> (state: State, controls: Controls) {
+	state = state_make({0, 0, 1000}, 1, airspeed)
+	state.orientation = linalg.quaternion_angle_axis_f64(l.angle, {1, 0, 0}) * linalg.quaternion_angle_axis_f64(l.bank, {0, 1, 0})
+	controls = {throttle = l.throttle, trim = l.trim, roll = l.roll, yaw = l.yaw}
+	settle(&state, model, controls, {gravity = {0, 0, -GRAVITY}, air = standard_air(1000)})
+	return
+}
+
+@(private="file")
 level :: proc(t: ^testing.T, model: ^Model, airspeed: f64, loc := #caller_location) -> (State, Controls) {
 	l, ok := level_flight(model, airspeed, standard_air(1000))
 	testing.expect(t, ok, "it should be able to fly level", loc = loc)
-	state := state_make({0, 0, 1000}, 1, airspeed)
-	state.orientation = linalg.quaternion_angle_axis_f64(l.angle, {1, 0, 0})
-	return state, {throttle = l.throttle, trim = l.trim}
+	return level_state(model, l, airspeed)
+}
+
+@(private="file")
+pull :: proc(engine: Engine, airspeed, speed: f64) -> f64 {
+	return propeller_make(engine.propeller, {0, airspeed, 0}, speed, 1.225).force.y
 }
 
 @(test)
@@ -186,18 +198,25 @@ performance_matches_the_handbook :: proc(t: ^testing.T) {
 	air    := standard_air(0)
 	weight := model.mass * GRAVITY
 
-	slowest, fastest: f64 = 0, 0
-	for airspeed := 20.0; airspeed < 90; airspeed += 0.25 {
+	// The handbook's stall speed is without power. With power, the propeller blows over the wing, which helps.
+	slowest, fastest: f64
+	quiet := model_make(CESSNA_172, .Vortices)
+	for airspeed := 23.0; airspeed < 32; airspeed += 0.5 {
+		if _, ok := level_flight(&quiet, airspeed, air); ok {
+			slowest = airspeed
+			break
+		}
+	}
+	for airspeed := 58.0; airspeed < 75; airspeed += 1 {
 		l, ok := level_flight(&model, airspeed, air)
-		if !ok || l.throttle > 1 { continue }
-		if slowest == 0 { slowest = airspeed }
+		if !ok || l.throttle > 1 { break }
 		fastest = airspeed
 	}
 	near(t, slowest, 26.7, 1.5, "stall speed")       // 53 kt at 1157 kg
 	near(t, fastest, 64.8, 3,   "highest speed")     // 126 kt
 
 	climb, _ := level_flight(&model, 38, air) // 74 kt
-	near(t, (1 - climb.throttle) * thrust(model.engine, 1, 38, air.density) * 38 / weight, 3.9, 0.8, "climb rate") // 730 ft/min
+	near(t, (pull(model.engine, 38, propeller_speed_for(model.engine, {0, 38, 0}, 1, air.density)) - pull(model.engine, 38, climb.propeller_speed)) * 38 / weight, 3.9, 0.8, "climb rate") // 730 ft/min
 }
 
 @(test)
@@ -293,10 +312,9 @@ every_method_can_fly_level :: proc(t: ^testing.T) {
 		level, ok := level_flight(&model, 60, air)
 		testing.expectf(t, ok && level.throttle < 1, "%v can't fly level at 60 m/s: %v", method, level)
 
-		state := state_make({0, 0, 1000}, 1, 60)
-		state.orientation = linalg.quaternion_angle_axis_f64(level.angle, {1, 0, 0})
+		state, controls := level_state(&model, level, 60)
 		for _ in 0..<int(10 / DT) {
-			step(&state, &model, {trim = level.trim, throttle = level.throttle}, {gravity = {0, 0, -GRAVITY}, air = air}, DT)
+			step(&state, &model, controls, {gravity = {0, 0, -GRAVITY}, air = air}, DT)
 		}
 		testing.expectf(t, abs(state.position.z - 1000) < 2, "%v ended at %.1f m instead of 1000 m", method, state.position.z)
 	}
@@ -420,4 +438,134 @@ rudder_in_a_stall_drops_a_wing :: proc(t: ^testing.T) {
 	fly(&state, controls, 2)
 	rate := state.angular_velocity.y / DEG
 	testing.expectf(t, rate > 30, "it rolls right at only %.0f degrees per second", rate)
+}
+
+// ---- propeller.odin
+
+RPM :: 60 / math.TAU
+
+@(test)
+propeller_turns_as_fast_as_it_should :: proc(t: ^testing.T) {
+	engine := CESSNA_172.engine
+	near(t, propeller_speed_for(engine, 0, 1, 1.225) * RPM, 2350, 80, "speed at full power, standing still") // 2300 to 2400
+	near(t, propeller_speed_for(engine, 0, 0, 1.225) * RPM, 700, 100, "speed when idle")
+	cruise := propeller_speed_for(engine, {0, 62, 0}, 1, 1.225)
+	near(t, cruise * RPM, 2700, 100, "speed at full power in fast flight")
+	efficiency := pull(engine, 62, cruise) * 62 / (propeller_make(engine.propeller, {0, 62, 0}, cruise, 1.225).load * cruise)
+	testing.expectf(t, efficiency > 0.75 && efficiency < 0.9, "%.0f%% of the power pulls the plane", efficiency * 100)
+}
+
+@(test)
+propeller_turns_the_plane_left :: proc(t: ^testing.T) {
+	model := model_make(CESSNA_172)
+	environment := Environment{air = standard_air(0)}
+	state := State{velocity = {0, 30, 0}, orientation = linalg.quaternion_angle_axis_f64(10 * DEG, {1, 0, 0})}
+	idle, full := state, state
+	settle(&idle, &model, {}, environment)
+	settle(&full, &model, {throttle = 1}, environment)
+	change := forces(full, &model, {throttle = 1}, environment).torque - forces(idle, &model, {}, environment).torque
+	testing.expectf(t, change.z > 100, "more power yaws it left with %.0f Nm", change.z)
+	testing.expectf(t, change.y < -100, "more power rolls it right with %.0f Nm", change.y)
+}
+
+@(test)
+propeller_blows_over_the_tail :: proc(t: ^testing.T) {
+	model := model_make(CESSNA_172)
+	environment := Environment{air = standard_air(0)}
+	elevator :: proc(model: ^Model, throttle: f64, environment: Environment) -> f64 {
+		state := State{velocity = {0, 5, 0}, orientation = 1}
+		settle(&state, model, {throttle = throttle}, environment)
+		return forces(state, model, {throttle = throttle, pitch = 1}, environment).torque.x - forces(state, model, {throttle = throttle}, environment).torque.x
+	}
+	testing.expect(t, elevator(&model, 1, environment) > 5 * elevator(&model, 0, environment), "the elevator should work a lot better at full power")
+}
+
+// ---- landing_gear.odin
+
+@(private="file")
+runway :: proc(state: State) -> Environment {
+	return {gravity = {0, 0, -GRAVITY}, air = standard_air(0), ground = {up = {0, 0, 1}, height = state.position.z}}
+}
+
+@(private="file")
+drive :: proc(state: ^State, model: ^Model, controls: Controls, seconds: f64) {
+	for _ in 0..<int(seconds / DT) { step(state, model, controls, runway(state^), DT) }
+}
+
+@(private="file")
+parked :: proc(model: ^Model) -> (state: State) {
+	state = {position = {0, 0, standing_height(model)}, orientation = 1}
+	settle(&state, model, {}, runway(state))
+	drive(&state, model, {brake = 1}, 2)
+	return
+}
+
+@(private="file")
+heading :: proc(state: State) -> f64 {
+	nose := linalg.quaternion256_mul_vector3(state.orientation, [3]f64{0, 1, 0})
+	return math.atan2(nose.x, nose.y)
+}
+
+@(test)
+stands_on_its_wheels :: proc(t: ^testing.T) {
+	model := model_make(CESSNA_172)
+	state := parked(&model)
+	before := state.position
+	drive(&state, &model, {brake = 1}, 10)
+	testing.expectf(t, linalg.distance(state.position, before) < 0.15, "it moved %.2f m with its brakes on", linalg.distance(state.position, before))
+	near(t, forces(state, &model, {brake = 1}, runway(state)).ground.z / (model.mass * GRAVITY), 1, 0.02, "weight on the wheels")
+	testing.expect(t, !touches_ground(state, &model, runway(state).ground), "only the wheels should touch the ground")
+}
+
+@(test)
+takes_off_from_a_runway :: proc(t: ^testing.T) {
+	model := model_make(CESSNA_172)
+	state := parked(&model)
+	start := state.position.y
+	for _ in 0..<int(60 / DT) {
+		// The simplest pilot: keeps the nose straight ahead, and raises it a bit when it's fast enough.
+		nose  := linalg.quaternion256_mul_vector3(state.orientation, [3]f64{0, 1, 0})
+		right := linalg.quaternion256_mul_vector3(state.orientation, [3]f64{1, 0, 0})
+		controls := Controls{throttle = 1, yaw = clamp(-6 * heading(state), -1, 1), roll = clamp(3 * right.z, -1, 1)}
+		if linalg.length(state.velocity) > 28 { controls.pitch = clamp(6 * (0.16 - nose.z), -0.5, 0.7) }
+		step(&state, &model, controls, runway(state), DT)
+		if state.position.z > standing_height(&model) + 1 { break }
+	}
+	testing.expectf(t, state.position.z > 2, "it should have taken off")
+	// 293 m of rolling, by the handbook, with some flaps that we don't have yet. This also includes the first meter up.
+	near(t, state.position.y - start, 380, 100, "distance until it flies")
+	testing.expect(t, abs(state.position.x) < 30, "it should stay near the runway")
+}
+
+@(test)
+brakes_and_steers :: proc(t: ^testing.T) {
+	model := model_make(CESSNA_172)
+	state := parked(&model)
+	state.velocity.y = 25
+	start := state.position.y
+	for _ in 0..<int(30 / DT) {
+		if state.velocity.y < 0.5 { break }
+		step(&state, &model, {brake = 1, yaw = clamp(-6 * heading(state), -1, 1)}, runway(state), DT)
+	}
+	near(t, state.position.y - start, 140, 40, "braking distance") // 175 m by the handbook, for the whole landing
+
+	state = parked(&model)
+	state.velocity.y = 4
+	drive(&state, &model, {yaw = 1}, 3)
+	testing.expectf(t, heading(state) > 20 * DEG, "it should have turned right, but turned by %.0f degrees", heading(state) / DEG)
+}
+
+@(test)
+survives_a_hard_landing :: proc(t: ^testing.T) {
+	model := model_make(CESSNA_172)
+	state := parked(&model)
+	state.position.z += 0.2
+	state.velocity    = {0, 28, -2}
+	hardest: f64
+	for _ in 0..<int(4 / DT) {
+		step(&state, &model, {}, runway(state), DT)
+		hardest = max(hardest, forces(state, &model, {}, runway(state)).ground.z / (model.mass * GRAVITY))
+		if !testing.expect(t, !touches_ground(state, &model, runway(state).ground), "only the wheels should touch the ground") { return }
+	}
+	testing.expectf(t, hardest > 1.5 && hardest < 4, "the ground pushed with %.1f times its weight", hardest)
 }

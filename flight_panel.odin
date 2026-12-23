@@ -18,6 +18,7 @@ METHOD_NAMES := [flight.Method]string{
 	.Simple         = "Simple (before)",
 	.Blade_Elements = "Blade elements (step 1)",
 	.Vortices       = "Vortices (step 2)",
+	.Propeller      = "Propeller (step 4)",
 }
 
 @(rodata)
@@ -26,9 +27,10 @@ FORCE_COLORS := [Force][3]f32{
 	.Drag   = {1.00, 0.10, 0.05},
 	.Thrust = {1.00, 0.55, 0.02},
 	.Weight = {0.15, 0.45, 1.00},
+	.Ground = {0.70, 0.30, 1.00},
 }
 
-Force :: enum { Lift, Drag, Thrust, Weight }
+Force :: enum { Lift, Drag, Thrust, Weight, Ground }
 
 Force_View :: struct {
 	visible: bool,
@@ -38,10 +40,11 @@ Force_View :: struct {
 	size:    f64, // m, how long the arrow of the plane's weight on the ground is. The others are to scale.
 }
 
-STALL_WARNING :: 0.2 // how much of the wing has to be stalled to mention it
+// Enough to mention it. A parked plane also has air coming from anywhere, but nobody cares.
+is_stalled :: proc(f: flight.Forces, r: flight.Readings) -> bool { return f.stall > 0.2 && r.airspeed > 10 }
 
 plane_forces :: proc(f: flight.Forces) -> [Force][3]f64 {
-	return {.Lift = f.lift, .Drag = f.drag, .Thrust = f.thrust, .Weight = f.weight}
+	return {.Lift = f.lift, .Drag = f.drag, .Thrust = f.thrust, .Weight = f.weight, .Ground = f.ground}
 }
 
 draw_forces :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation, ground: ^Ground, plane: flight.State) {
@@ -83,7 +86,7 @@ The air: how fast the plane makes it move, on a sheet through its tail. Between 
 of them up again.
 */
 draw_air :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation, ground: ^Ground, wake: ^flight.Wake, plane: flight.State, dt: f64) {
-	if sim.method != .Vortices || !(view.wake || view.air) {
+	if sim.method < .Vortices || !(view.wake || view.air) {
 		wake^ = {}
 		return
 	}
@@ -144,7 +147,7 @@ flight_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, vie
 	weight := sim.model.mass * flight.GRAVITY
 
 	// The window ends together with this block, so everything in it must be inside.
-	if mu.window(ctx, "Flight", {20, 20, 340, 670}, {.NO_CLOSE}) {
+	if mu.window(ctx, "Flight", {20, 20, 340, 680}, {.NO_CLOSE}) {
 		mu.layout_row(ctx, {-1})
 		mu.checkbox(ctx, "Stop the plane", &sim.stopped) // to look around with the free camera (C)
 		method := sim.method
@@ -153,7 +156,7 @@ flight_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, vie
 		if .ACTIVE in mu.header(ctx, "State", {.EXPANDED}) {
 			state := sim.current
 			r := flight.readings(state, environment_at(state, ground).air)
-			felt := linalg.dot(f.lift + f.drag + f.thrust, linalg.quaternion256_mul_vector3(state.orientation, [3]f64{0, 0, 1}))
+			felt := linalg.dot(f.lift + f.drag + f.thrust + f.ground, linalg.quaternion256_mul_vector3(state.orientation, [3]f64{0, 0, 1}))
 			altitude     := earth.height(state.position)
 			above_ground := altitude - ground_height(ground, state.position)
 			climb        := linalg.dot(state.velocity, earth.axes(state.position).up)
@@ -162,17 +165,18 @@ flight_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, vie
 			debug_ui.value(ui, "Altitude",        "%.0f m (%.0f ft)", altitude, altitude * FEET)
 			debug_ui.value(ui, "Above ground",    "%.0f m (%.0f ft)", above_ground, above_ground * FEET)
 			debug_ui.value(ui, "Climb",           "%+.1f m/s (%+.0f ft/min)", climb, climb * FEET * 60)
-			debug_ui.value(ui, "Angle of attack", "%.1f deg%s", math.to_degrees(r.angle_of_attack), "  STALL" if f.stall > STALL_WARNING else "")
+			debug_ui.value(ui, "Angle of attack", "%.1f deg%s", math.to_degrees(r.angle_of_attack), "  STALL" if is_stalled(f, r) else "")
 			debug_ui.value(ui, "Sideslip",        "%.1f deg", math.to_degrees(r.sideslip))
 			debug_ui.value(ui, "G force",         "%.1f", felt / weight)
 			debug_ui.value(ui, "Throttle",        "%.0f %%", sim.controls.throttle * 100)
+			debug_ui.value(ui, "Propeller",       "%.0f rpm", state.propeller_speed * 60 / math.TAU)
 			debug_ui.value(ui, "Trim",            "%+.0f %%", sim.controls.trim * 100)
 		}
 
 		if .ACTIVE in mu.header(ctx, "Forces", {.EXPANDED}) {
 			mu.checkbox(ctx, "Show arrows", &view.visible)
 			mu.checkbox(ctx, "Show strips of the wings", &view.strips)
-			if sim.method == .Vortices {
+			if sim.method >= .Vortices {
 				mu.checkbox(ctx, "Show the wake", &view.wake)
 				mu.checkbox(ctx, "Show the air at the tail", &view.air)
 			}
@@ -217,9 +221,22 @@ design_section :: proc(ui: ^debug_ui.State, sim: ^Simulation) {
 	}
 	if .ACTIVE in mu.treenode(ctx, "Engine and body") {
 		debug_ui.slider(ui, "Max power",  &d.engine.max_power,         0, 500_000, "%.0f W")
-		debug_ui.slider(ui, "Max thrust", &d.engine.max_static_thrust, 0, 15_000,  "%.0f N")
+		debug_ui.slider(ui, "Max speed",  &d.engine.max_speed,         500, 8000,  "%.0f rpm", 60 / math.TAU)
+		debug_ui.slider(ui, "Propeller radius", &d.engine.propeller.radius, 0.2, 3, "%.2f m")
+		debug_ui.slider(ui, "Propeller pitch",  &d.engine.propeller.pitch,  0.1, 5, "%.2f m")
+		debug_ui.slider(ui, "Blade width",      &d.engine.propeller.blade_chord, 0.03, 0.5, "%.2f m")
 		debug_ui.slider(ui, "Front drag", &d.body.drag_area.y,         0, 3,       "%.2f m2")
 		debug_ui.slider(ui, "Side drag",  &d.body.drag_area.x,         0, 10,      "%.2f m2")
+	}
+	if .ACTIVE in mu.treenode(ctx, "Wheels") {
+		for &wheel in d.wheels[:d.wheel_count] {
+			mu.label(ctx, wheel.name)
+			debug_ui.slider(ui, "    Forward", &wheel.position.y, -6,   4,    "%.2f m")
+			debug_ui.slider(ui, "    Up",      &wheel.position.z, -3,   1,    "%.2f m")
+			debug_ui.slider(ui, "    Side",    &wheel.position.x, 0,    5,    "%.2f m")
+			debug_ui.slider(ui, "    Radius",  &wheel.radius,     0.05, 1,    "%.2f m")
+			debug_ui.slider(ui, "    Travel",  &wheel.travel,     0.03, 1,    "%.2f m")
+		}
 	}
 	if .ACTIVE in mu.treenode(ctx, "Masses") {
 		for &m in d.masses[:d.mass_count] {
@@ -231,7 +248,7 @@ design_section :: proc(ui: ^debug_ui.State, sim: ^Simulation) {
 	mu.layout_row(ctx, {-1})
 	if .SUBMIT in mu.button(ctx, "Reset") { d^ = flight.CESSNA_172 }
 
-	simulation_redesign(sim) // cheap enough to do it always
+	simulation_redesign(sim)
 }
 
 // microui's colors are as they look on a screen, and ours are amounts of light.

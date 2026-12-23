@@ -74,7 +74,21 @@ CESSNA_172 := Design{
 		9  = {-1.95, -0.55,  0.12,  0.32,  0.80, 3.0, .None},
 		10 = {-5.25, -0.06,  0.10,  0.24,  0.12, 2.2, .None},
 	}},
-	engine = {position = {0, 2.4, -0.1}, max_power = 134_000, max_static_thrust = 2200, propeller_efficiency = 0.8, propeller_radius = 0.97}, // 180 hp
+	engine = {
+		position             = {0, 2.4, -0.1},
+		max_power            = 134_000, // 180 hp
+		max_speed            = 2700 * math.TAU / 60,
+		propeller            = {blades = 2, radius = 0.965, pitch = 1.52, blade_chord = 0.15, inertia = 1.6}, // 76 by 60 inches
+		max_static_thrust    = 2200,
+		propeller_efficiency = 0.8,
+	},
+
+	wheel_count = 2,
+	wheels = {
+		0 = {name = "Main wheels", position = {1.25, -0.45, -1.18}, mirrored = true, radius = 0.22, travel = 0.30, brake = true},
+		1 = {name = "Nose wheel",  position = {0,     1.20, -1.20},                  radius = 0.18, travel = 0.25, steering = 10 * DEG},
+	},
+	cruise_speed = 60,
 
 	mass_count = 9,
 	masses = {
