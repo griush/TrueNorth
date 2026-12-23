@@ -28,7 +28,10 @@ CESSNA_172 := Design{
 			tip_angle       = -1.5 * DEG, // the tips stall last, so the ailerons keep working
 			span_efficiency = 0.8,
 			profile         = NACA_2412,
-			surfaces        = {0 = {control = .Aileron, from = 0.55, to = 0.97, chord = 0.22, up = 20 * DEG, down = 15 * DEG}},
+			surfaces        = {
+				0 = {control = .Aileron, from = 0.55, to = 0.97, chord = 0.22, up = 20 * DEG, down = 15 * DEG},
+				1 = {control = .Flaps,   from = 0.09, to = 0.53, chord = 0.28, down = 30 * DEG, slotted = true},
+			},
 			strips          = 12,
 		},
 		1 = {
@@ -60,7 +63,7 @@ CESSNA_172 := Design{
 		},
 	},
 
-	body   = {position = {0, 0.1, -0.2}, drag_area = {2.5, 0.36, 4}, section_count = 11, sections = {
+	body   = {position = {0, 0.1, -0.2}, drag_area = {2.5, 0.40, 4}, section_count = 11, sections = {
 		//     y      bottom   belt   top   width  roundness
 		0  = { 2.32, -0.32, -0.10,  0.10,  0.55, 2.2, .None},
 		1  = { 2.15, -0.52, -0.10,  0.17,  0.85, 2.6, .None},
@@ -88,7 +91,9 @@ CESSNA_172 := Design{
 		0 = {name = "Main wheels", position = {1.25, -0.45, -1.18}, mirrored = true, radius = 0.22, travel = 0.30, brake = true},
 		1 = {name = "Nose wheel",  position = {0,     1.20, -1.20},                  radius = 0.18, travel = 0.25, steering = 10 * DEG},
 	},
-	cruise_speed = 60,
+	cruise_speed       = 60,
+	full_control_speed = 50,
+	flaps_time         = 7,
 
 	mass_count = 9,
 	masses = {

@@ -569,3 +569,88 @@ survives_a_hard_landing :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, hardest > 1.5 && hardest < 4, "the ground pushed with %.1f times its weight", hardest)
 }
+
+// ---- flaps, and what the pilot can move
+
+@(test)
+flaps_help_to_fly_slowly :: proc(t: ^testing.T) {
+	model := model_make(CESSNA_172, .Vortices) // without power, as in the handbook
+	slowest :: proc(model: ^Model, flaps: f64) -> f64 {
+		for airspeed := 20.0; airspeed < 32; airspeed += 0.25 {
+			if _, ok := level_flight(model, airspeed, standard_air(0), flaps); ok { return airspeed }
+		}
+		return 0
+	}
+	clean, full := slowest(&model, 0), slowest(&model, 1)
+	// 48 and 53 kt in the handbook. Ours don't help that much yet: about 1 m/s is missing.
+	near(t, full / clean, 48.0 / 53.0, 0.055, "stall speed with flaps, compared to without")
+
+	tuned := model_make(CESSNA_172)
+	a, _ := level_flight(&tuned, 33, standard_air(0))
+	b, _ := level_flight(&tuned, 33, standard_air(0), 1)
+	testing.expect(t, b.angle < a.angle - 3 * DEG, "flaps should lower the nose")
+	testing.expect(t, b.throttle > a.throttle + 0.05, "flaps should make drag")
+}
+
+@(test)
+surfaces_take_time_to_move :: proc(t: ^testing.T) {
+	model := model_make(CESSNA_172)
+	state, controls := level(t, &model, 60)
+	controls.flaps, controls.roll = 1, 1
+	fly(&state, controls, 0.1)
+	testing.expect(t, state.surfaces.roll < 0.4, "nobody moves a yoke that quickly")
+	fly(&state, controls, 1.9)
+	near(t, state.surfaces.flaps, 2.0 / 7, 0.02, "flaps after 2 of their 7 seconds")
+	testing.expectf(t, state.surfaces.roll < 0.9, "at 60 m/s the air should push back, but the ailerons are at %.2f", state.surfaces.roll)
+}
+
+@(test)
+rolls_away_from_side_wind :: proc(t: ^testing.T) {
+	roll :: proc(design: Design) -> f64 {
+		model := model_make(design)
+		environment := Environment{air = standard_air(0)}
+		straight, sideways := State{velocity = {0, 55, 0}, orientation = 1}, State{velocity = {2, 55, 0}, orientation = 1}
+		settle(&straight, &model, {}, environment)
+		settle(&sideways, &model, {}, environment)
+		return forces(sideways, &model, {}, environment).torque.y - forces(straight, &model, {}, environment).torque.y
+	}
+	high := CESSNA_172
+	low  := high
+	low.wings[0].position.z = -0.6
+	testing.expect(t, roll(high) < 0, "moving to the right should roll it left")
+	testing.expect(t, roll(low) > roll(high) + 200, "a high wing should do that more than a low one")
+}
+
+@(test)
+lands_with_flaps :: proc(t: ^testing.T) {
+	model := model_make(CESSNA_172)
+	l, ok := level_flight(&model, 32, standard_air(0), 1)
+	testing.expect(t, ok, "it should fly level with full flaps")
+	state, controls := level_state(&model, l, 32)
+	state.position.z = 60
+	controls.flaps, controls.throttle = 1, 0.25
+	settle(&state, &model, controls, runway(state))
+	sink, stopped: f64
+	touched, start: f64
+	for i in 0..<int(120 / DT) {
+		nose  := linalg.quaternion256_mul_vector3(state.orientation, [3]f64{0, 1, 0})
+		right := linalg.quaternion256_mul_vector3(state.orientation, [3]f64{1, 0, 0})
+		above := state.position.z - standing_height(&model)
+		// Follows a slope of 1 in 12 with the throttle and holds the nose, then closes the throttle and stops sinking.
+		wanted := -32.0 / 12 if above > 6 else -0.3 - 0.35 * max(above, 0)
+		pitch  := clamp((0.0 if above > 6 else 0.08) + 0.06 * (wanted - state.velocity.z), -0.08, 0.2)
+		controls.pitch    = clamp(5 * (pitch - nose.z) - 1.5 * state.angular_velocity.x, -1, 1)
+		controls.throttle = clamp(0.3 + 0.15 * (32 - state.velocity.y), 0, 1) if above > 4 && touched == 0 else 0
+		controls.roll     = clamp(2 * right.z, -1, 1)
+		controls.yaw      = clamp(-4 * heading(state), -1, 1)
+		if touched > 0 { controls.pitch, controls.brake = 0.1, 1 }
+		step(&state, &model, controls, runway(state), DT)
+		if !testing.expect(t, !touches_ground(state, &model, runway(state).ground), "only the wheels should touch the ground") { return }
+		if touched == 0 && forces(state, &model, controls, runway(state)).ground.z > 0 {
+			touched, start, sink = f64(i) * DT, state.position.y, -state.velocity.z
+		}
+		if touched > 0 && state.velocity.y < 0.5 { stopped = state.position.y - start; break }
+	}
+	testing.expectf(t, touched > 0 && sink < 1.5, "it touched the ground at %.1f m/s", sink)
+	near(t, stopped, 175, 60, "distance to stop") // 175 m by the handbook
+}

@@ -20,28 +20,28 @@ as if everything was a straight line. It isn't, so repeat it a few times: this i
 
 `ok` is false if the plane can't, because it's too slow and stalls, or its elevator is too weak.
 */
-level_flight :: proc(model: ^Model, airspeed: f64, air: Air) -> (level: Level_Flight, ok: bool) {
+level_flight :: proc(model: ^Model, airspeed: f64, air: Air, flaps := 0.0) -> (level: Level_Flight, ok: bool) {
 	Vector :: [6]f64
 
 	read :: proc(model: ^Model, x: Vector) -> (level: Level_Flight) {
 		level = {angle = x[0], trim = x[1], throttle = x[2], roll = x[3], yaw = x[4], bank = x[5]}
 		// Instead of the throttle we look for the speed of the propeller, as the throttle follows from that.
-		if model.method == .Propeller { level.propeller_speed = x[2] * model.engine.max_speed }
+		if model.method >= .Propeller { level.propeller_speed = x[2] * model.engine.max_speed }
 		return
 	}
 
 	// Forces and torques, all about 1 if they are as large as the weight.
-	try :: proc(model: ^Model, state: ^State, level: ^Level_Flight, airspeed: f64, air: Air) -> Vector {
+	try :: proc(model: ^Model, state: ^State, level: ^Level_Flight, airspeed: f64, air: Air, flaps: f64) -> Vector {
 		state.velocity        = air.velocity + {0, airspeed, 0}
 		state.orientation     = linalg.quaternion_angle_axis_f64(level.angle, {1, 0, 0}) * linalg.quaternion_angle_axis_f64(level.bank, {0, 1, 0})
 		state.propeller_speed = level.propeller_speed
 		environment := Environment{gravity = {0, 0, -GRAVITY}, air = air}
-		if model.method == .Propeller {
+		if model.method >= .Propeller {
 			velocity, _ := velocity_through_air(state^, model.engine.position, environment)
 			load := propeller_make(model.engine.propeller, velocity, level.propeller_speed, air.density).load
 			level.throttle = throttle_for(model.engine, load, air.density)
 		}
-		controls := Controls{trim = level.trim, throttle = level.throttle, roll = level.roll, yaw = level.yaw}
+		controls := Controls{trim = level.trim, throttle = level.throttle, roll = level.roll, yaw = level.yaw, flaps = flaps}
 		settle_circulation(state, model, controls, environment)
 		f := forces(state^, model, controls, environment)
 		total := (f.lift + f.drag + f.thrust + f.weight) / (model.mass * GRAVITY)
@@ -53,7 +53,7 @@ level_flight :: proc(model: ^Model, airspeed: f64, air: Air) -> (level: Level_Fl
 	x := Vector{2 * math.RAD_PER_DEG, 0, 0.8, 0, 0, 0}
 	for _ in 0..<20 {
 		level = read(model, x)
-		wrong := try(model, &state, &level, airspeed, air)
+		wrong := try(model, &state, &level, airspeed, air, flaps)
 		largest: f64
 		for w in wrong { largest = max(largest, abs(w)) }
 		if largest < 1e-5 { return level, true }
@@ -64,7 +64,7 @@ level_flight :: proc(model: ^Model, airspeed: f64, air: Air) -> (level: Level_Fl
 			moved := x
 			moved[i] += STEP if x[i] < 0.5 else -STEP // the controls do nothing beyond their limits
 			there := read(model, moved)
-			slope = (try(model, &state, &there, airspeed, air) - wrong) / (moved[i] - x[i])
+			slope = (try(model, &state, &there, airspeed, air, flaps) - wrong) / (moved[i] - x[i])
 		}
 		change := solve(slopes, -wrong) or_break
 		// Not too far at once, or it ends up beyond the stall, where everything is the other way around.

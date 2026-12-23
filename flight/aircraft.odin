@@ -23,6 +23,7 @@ State :: struct {
 	angular_velocity: [3]f64, // rad/s, around the body axes
 	circulation:      [MAX_STRIPS]f64, // m²/s, of every strip. See vortices.odin.
 	propeller_speed:  f64, // rad/s
+	surfaces:         Controls, // where the control surfaces are, which follow the pilot with some delay
 }
 
 // What the pilot does. A keyboard, joystick, autopilot or network player: the plane can't tell.
@@ -33,6 +34,7 @@ Controls :: struct {
 	throttle: f64, //  0 to 1
 	trim:     f64, // -1 to 1, added to pitch: where the stick stays when nobody holds it
 	brake:    f64, //  0 to 1
+	flaps:    f64, //  0 to 1
 }
 
 // Numbers that are useful to the pilot, and to the simulation itself.
@@ -78,7 +80,7 @@ Forces :: struct {
 	propeller:                  Propeller_State, // only for Method.Propeller
 }
 
-// `influence` is only for `step`.
+// `controls` is where the surfaces are, so usually `state.surfaces`. `influence` is only for `step`.
 forces :: proc(state: State, model: ^Model, controls: Controls, environment: Environment, influence: ^Influence = nil) -> (f: Forces) {
 	f.wheels = wheel_contacts(state, model, controls, environment)
 	ground: [3]f64
@@ -99,7 +101,7 @@ forces :: proc(state: State, model: ^Model, controls: Controls, environment: Env
 	// The propeller comes first, as the rest of the plane flies in its air.
 	pull: [3]f64
 	velocity, air := velocity_through_air(state, model.engine.position, environment)
-	if model.method == .Propeller {
+	if model.method >= .Propeller {
 		f.propeller = propeller_make(model.engine.propeller, velocity, state.propeller_speed, air.density)
 		pull        = f.propeller.force
 		f.torque   += f.propeller.torque
@@ -118,7 +120,8 @@ forces :: proc(state: State, model: ^Model, controls: Controls, environment: Env
 	for strip, i in model.strips[:model.strip_count] {
 		velocity, air = velocity_through_air(state, strip.position, environment)
 		velocity -= induced[i]
-		if model.method == .Propeller { velocity -= slipstream(model.engine, &f.propeller, strip.position) }
+		if model.method >= .Propeller { velocity -= slipstream(model.engine, &f.propeller, strip.position) }
+		if model.method >= .Tuned { velocity -= air_around_body(strip, velocity) }
 		if model.method == .Blade_Elements && i == model.main_strips {
 			// A wing makes lift by pushing air down, and the tail flies in that air. This is how much, far behind an
 			// ideal wing. An estimate, which Method.Vortices doesn't need.
@@ -171,15 +174,57 @@ surface_angle :: proc(surface: Control_Surface, side: f64, controls: Controls) -
 	case .Elevator: amount = -(controls.pitch + controls.trim)
 	case .Aileron:  amount = -controls.roll * side
 	case .Rudder:   amount = controls.yaw // "down" is right for a vertical wing
+	case .Flaps:    amount = controls.flaps
 	}
 	amount = clamp(amount, -1, 1)
 	return amount * (surface.down if amount > 0 else surface.up)
 }
 
+/*
+A thumb can move a small stick all the way at once. A pilot moves a yoke, which takes a moment, and is connected to the
+surfaces with cables. The faster it flies, the harder the air pushes them back, by the square of the speed. That is
+good: it's what stops people from breaking their planes.
+*/
+@(private)
+move_surfaces :: proc(state: ^State, model: ^Model, controls: Controls, environment: Environment, dt: f64) {
+	ARM_TIME :: 0.3 // s, to move them from the middle all the way
+
+	now := state.surfaces
+	state.surfaces = controls // what isn't mentioned below, follows at once
+	step := dt / max(model.flaps_time, dt)
+	state.surfaces.flaps = now.flaps + clamp(controls.flaps - now.flaps, -step, step)
+	if model.method < .Tuned { return }
+
+	reach := 1.0
+	if speed := linalg.length(state.velocity - environment.air.velocity); model.full_control_speed > 0 && speed > model.full_control_speed {
+		reach = model.full_control_speed * model.full_control_speed / (speed * speed)
+	}
+	step = dt / ARM_TIME
+	state.surfaces.pitch = now.pitch + clamp(controls.pitch * reach - now.pitch, -step, step)
+	state.surfaces.roll  = now.roll  + clamp(controls.roll  * reach - now.roll,  -step, step)
+	state.surfaces.yaw   = now.yaw   + clamp(controls.yaw   * reach - now.yaw,   -step, step)
+}
+
+/*
+Air from the side has to go around the body. If the wing is on top, it goes up on that side and down on the other, so
+the plane rolls away from the wind, as if its wings pointed up more. With a low wing it's the opposite, which is why
+those do point up more. This is the flow around a cylinder.
+*/
+@(private)
+air_around_body :: proc(strip: Strip, velocity: [3]f64) -> [3]f64 {
+	if strip.body_radius == 0 { return 0 }
+	r        := strip.from_body
+	square   := strip.body_radius * strip.body_radius
+	distance := max(linalg.dot(r, r), square)
+	wind     := [3]f64{-velocity.x, 0, 0} // only the part from the side: the wing goes through the body, and lifts there too
+	return square * (wind / distance - 2 * linalg.dot(wind, r) * r / (distance * distance))
+}
+
 // Advances the simulation by `dt`. Always use the same small `dt`, or planes fly differently on every computer.
 step :: proc(state: ^State, model: ^Model, controls: Controls, environment: Environment, dt: f64) {
+	move_surfaces(state, model, controls, environment, dt)
 	influence: Influence = ---
-	f := forces(state^, model, controls, environment, &influence)
+	f := forces(state^, model, state.surfaces, environment, &influence)
 	if model.method >= .Vortices {
 		WAKE_LENGTH :: 2 // chords to fly until most of the change is there
 		chord    := model.wing_area / model.wing_span
@@ -188,7 +233,7 @@ step :: proc(state: ^State, model: ^Model, controls: Controls, environment: Envi
 	}
 	acceleration := (f.lift + f.drag + f.thrust + f.weight + f.ground) / model.mass + environment.coriolis
 
-	if model.method == .Propeller {
+	if model.method >= .Propeller {
 		engine := model.engine
 		density := environment.air.density
 		state.propeller_speed += (engine_torque(engine, controls.throttle, density) - f.propeller.load) / engine.propeller.inertia * dt

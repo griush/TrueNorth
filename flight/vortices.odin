@@ -201,7 +201,8 @@ circulation_advance :: proc(state: ^State, model: ^Model, f: ^Forces, influence:
 
 // As if the plane had been flying like this for a while. Call it after putting a plane in the middle of the air.
 settle :: proc(state: ^State, model: ^Model, controls: Controls, environment: Environment) {
-	if model.method == .Propeller {
+	state.surfaces = controls
+	if model.method >= .Propeller {
 		velocity, air := velocity_through_air(state^, model.engine.position, environment)
 		state.propeller_speed = propeller_speed_for(model.engine, velocity, controls.throttle, air.density)
 	}

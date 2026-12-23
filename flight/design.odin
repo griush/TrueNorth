@@ -19,12 +19,15 @@ Design :: struct {
 	mass_count: int,
 	wheels:      [MAX_WHEELS]Wheel,
 	wheel_count: int,
+	// m/s, up to where the pilot can move the controls all the way. Beyond it, the air pushes back too hard. 0 for no limit.
+	full_control_speed: f64,
+	flaps_time:   f64, // s, to go all the way out
 	cruise_speed: f64, // m/s, where it should fly straight with nobody touching the ailerons and rudder. 0 to leave it as it is.
 	simple:     Simple, // only for Method.Simple
 }
 
 // Ways to calculate how a plane flies, from old to new, to compare them.
-Method :: enum { Simple, Blade_Elements, Vortices, Propeller }
+Method :: enum { Simple, Blade_Elements, Vortices, Propeller, Tuned }
 
 MAX_WINGS    :: 8
 MAX_MASSES   :: 16
@@ -72,9 +75,10 @@ Control_Surface :: struct {
 	from, to: f64, // which part of the length has it: 0 is the root, and 1 the tip
 	chord:    f64, // how much of the chord moves, 0 to 1
 	up, down: f64, // how far its back edge moves at most
+	slotted:  bool, // air from below comes through a slot in front of it, which keeps the air above attached
 }
 
-Control :: enum { None, Elevator, Aileron, Rudder }
+Control :: enum { None, Elevator, Aileron, Rudder, Flaps }
 
 // The fuselage and everything else that only disturbs the air.
 Body :: struct {
@@ -159,6 +163,8 @@ Model :: struct {
 	wheel_count:     int,
 	corners:         [MAX_CORNERS][3]f64, // of the body and the wings, to see if they hit something
 	corner_count:    int,
+	full_control_speed: f64,
+	flaps_time:      f64,
 	roll_tab:        f64, // what is always added to the controls, see `level_flight`
 	yaw_tab:         f64,
 }
@@ -171,6 +177,8 @@ Strip :: struct {
 	wing:                    int,    // the one it belongs to. Both sides are the same wing.
 	to_front:                [3]f64, // from `position` to its front edge. Only to draw it.
 	chord, width, area:      f64,
+	from_body:               [3]f64, // from the middle of the body next to it
+	body_radius:             f64, // m, of the body there, as if it was round
 	section:                 Section,
 
 	surface:                 Control_Surface,
@@ -213,6 +221,8 @@ model_make :: proc(design: Design, method := max(Method)) -> (model: Model) {
 	model.body_volume     = body_volume(design.body)
 	model.engine          = design.engine
 	model.engine.position -= model.center
+	model.full_control_speed = design.full_control_speed
+	model.flaps_time         = design.flaps_time
 
 	for wing, i in design.wings[:design.wing_count] {
 		add_strips(&model, wing, i, 1)
@@ -224,6 +234,7 @@ model_make :: proc(design: Design, method := max(Method)) -> (model: Model) {
 		}
 	}
 
+	add_body(&model, design.body)
 	add_wheels(&model, &design)
 	add_corner :: proc(model: ^Model, position: [3]f64) {
 		model.corners[model.corner_count] = position - model.center
@@ -241,7 +252,7 @@ model_make :: proc(design: Design, method := max(Method)) -> (model: Model) {
 	The propeller always turns the plane a bit to the left. Mechanics bend small tabs on the ailerons and the rudder until a
 	plane flies straight at the speed where it's used the most. At other speeds the pilot has to help.
 	*/
-	if method == .Propeller && design.cruise_speed > 0 {
+	if method >= .Propeller && design.cruise_speed > 0 {
 		if level, ok := level_flight(&model, design.cruise_speed, standard_air(1000)); ok {
 			model.roll_tab, model.yaw_tab = level.roll, level.yaw
 		}
@@ -250,14 +261,16 @@ model_make :: proc(design: Design, method := max(Method)) -> (model: Model) {
 }
 
 @(private="file")
+section_area :: proc(s: Body_Section) -> f64 {
+	// How much of the box around it is filled: 79% for an ellipse, and more if it's more like a box.
+	return s.width * (s.top - s.bottom) * (1 - 0.86 / (s.roundness * s.roundness))
+}
+
+@(private="file")
 body_volume :: proc(body: Body) -> (volume: f64) {
-	area :: proc(s: Body_Section) -> f64 {
-		// How much of the box around it is filled: 79% for an ellipse, and more if it's more like a box.
-		return s.width * (s.top - s.bottom) * (1 - 0.86 / (s.roundness * s.roundness))
-	}
 	for i in 1..<body.section_count {
 		front, back := body.sections[i - 1], body.sections[i]
-		volume += (area(front) + area(back)) / 2 * (front.y - back.y)
+		volume += (section_area(front) + section_area(back)) / 2 * (front.y - back.y)
 	}
 	return
 }
@@ -308,6 +321,24 @@ add_strips :: proc(model: ^Model, wing: Wing, index: int, side: f64) {
 		if strip.surface.control != .None { surface_effect(&strip, strip.surface.chord) }
 		model.strips[model.strip_count] = strip
 		model.strip_count += 1
+	}
+}
+
+// What of the body is next to every strip.
+@(private="file")
+add_body :: proc(model: ^Model, body: Body) {
+	body := body
+	for &strip in model.strips[:model.strip_count] {
+		position := strip.position + model.center
+		for i in 1..<body.section_count {
+			front, back := body.sections[i - 1], body.sections[i]
+			if position.y > front.y || position.y < back.y { continue }
+			t      := (front.y - position.y) / max(front.y - back.y, 0.001)
+			middle := math.lerp(front.bottom + front.top, back.bottom + back.top, t) / 2
+			strip.from_body   = {position.x, 0, position.z - middle}
+			strip.body_radius = math.sqrt(math.lerp(section_area(front), section_area(back), t) / math.PI)
+			break
+		}
 	}
 }
 

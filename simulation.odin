@@ -162,6 +162,7 @@ simulation_blend :: proc(sim: Simulation) -> flight.State {
 		angular_velocity = linalg.lerp(a.angular_velocity, b.angular_velocity, t),
 		circulation      = b.circulation, // changes too slowly to notice
 		propeller_speed  = b.propeller_speed,
+		surfaces         = b.surfaces,
 	}
 }
 

@@ -172,7 +172,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			platform.mouse_set_captured(window, false)
 		}
 
-		if last_start == sim.starts { sim.controls = flight_controls(controls) }
+		if last_start == sim.starts { sim.controls = flight_controls(controls, sim.controls) }
 		simulation_advance(&sim, &ground, dt)
 		plane := simulation_blend(sim)
 
@@ -216,8 +216,8 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		ground_update(&ground, camera, plane.position)
 
 		if !sim.stopped { propeller_angle = math.mod(propeller_angle + plane.propeller_speed * dt, math.TAU) }
-		wheels := flight.wheel_contacts(plane, &sim.model, sim.controls, environment_at(plane, &ground))
-		plane_mesh(plane_look, &sim.design, &sim.model, sim.controls, wheels, propeller_angle, plane.propeller_speed)
+		wheels := flight.wheel_contacts(plane, &sim.model, plane.surfaces, environment_at(plane, &ground))
+		plane_mesh(plane_look, &sim.design, &sim.model, plane.surfaces, wheels, propeller_angle, plane.propeller_speed)
 		scene_draw(&scene, &ground, frame, camera, plane_look, plane_origin(sim.model, plane), plane.orientation, sim.time) or_return
 		gpu.cmd_time(frame.cmd, "Lines")
 		draw_forces(lines, force_view, &sim, &ground, plane)
@@ -237,7 +237,7 @@ instruments :: proc(sim: ^Simulation, ground: ^Ground) -> string {
 	state := sim.current
 	environment := environment_at(state, ground)
 	r := flight.readings(state, environment.air)
-	stalled := is_stalled(flight.forces(state, &sim.model, sim.controls, environment), r)
+	stalled := is_stalled(flight.forces(state, &sim.model, state.surfaces, environment), r)
 	return fmt.tprintf(
 		"%s | speed %.0f m/s | altitude %.0f m | climb %+.1f m/s | throttle %.0f%% | angle of attack %.1f deg%s",
 		sim.design.name, r.airspeed, earth.height(state.position), linalg.dot(state.velocity, earth.axes(state.position).up),

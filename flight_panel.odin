@@ -19,6 +19,7 @@ METHOD_NAMES := [flight.Method]string{
 	.Blade_Elements = "Blade elements (step 1)",
 	.Vortices       = "Vortices (step 2)",
 	.Propeller      = "Propeller (step 4)",
+	.Tuned          = "Tuned (step 6)",
 }
 
 @(rodata)
@@ -49,7 +50,7 @@ plane_forces :: proc(f: flight.Forces) -> [Force][3]f64 {
 
 draw_forces :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation, ground: ^Ground, plane: flight.State) {
 	if !view.visible && !view.strips { return }
-	f := flight.forces(plane, &sim.model, sim.controls, environment_at(plane, ground))
+	f := flight.forces(plane, &sim.model, plane.surfaces, environment_at(plane, ground))
 	weight := sim.model.mass * flight.GRAVITY
 
 	// All together, as if they acted on the center of mass.
@@ -143,11 +144,11 @@ plane_origin :: proc(model: flight.Model, plane: flight.State) -> [3]f64 {
 // Shows what the plane is doing, and changes how it flies while flying. Drag a slider, or shift + click to type.
 flight_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view: ^Force_View) {
 	ctx := &ui.ctx
-	f := flight.forces(sim.current, &sim.model, sim.controls, environment_at(sim.current, ground))
+	f := flight.forces(sim.current, &sim.model, sim.current.surfaces, environment_at(sim.current, ground))
 	weight := sim.model.mass * flight.GRAVITY
 
 	// The window ends together with this block, so everything in it must be inside.
-	if mu.window(ctx, "Flight", {20, 20, 340, 680}, {.NO_CLOSE}) {
+	if mu.window(ctx, "Flight", {20, 20, 340, 705}, {.NO_CLOSE}) {
 		mu.layout_row(ctx, {-1})
 		mu.checkbox(ctx, "Stop the plane", &sim.stopped) // to look around with the free camera (C)
 		method := sim.method
@@ -171,6 +172,7 @@ flight_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, vie
 			debug_ui.value(ui, "Throttle",        "%.0f %%", sim.controls.throttle * 100)
 			debug_ui.value(ui, "Propeller",       "%.0f rpm", state.propeller_speed * 60 / math.TAU)
 			debug_ui.value(ui, "Trim",            "%+.0f %%", sim.controls.trim * 100)
+			debug_ui.value(ui, "Flaps",           "%.0f %%", state.surfaces.flaps * 100)
 		}
 
 		if .ACTIVE in mu.header(ctx, "Forces", {.EXPANDED}) {
@@ -227,6 +229,10 @@ design_section :: proc(ui: ^debug_ui.State, sim: ^Simulation) {
 		debug_ui.slider(ui, "Blade width",      &d.engine.propeller.blade_chord, 0.03, 0.5, "%.2f m")
 		debug_ui.slider(ui, "Front drag", &d.body.drag_area.y,         0, 3,       "%.2f m2")
 		debug_ui.slider(ui, "Side drag",  &d.body.drag_area.x,         0, 10,      "%.2f m2")
+	}
+	if .ACTIVE in mu.treenode(ctx, "Controls") {
+		debug_ui.slider(ui, "Full up to", &d.full_control_speed, 0, 300, "%.0f m/s")
+		debug_ui.slider(ui, "Flaps take", &d.flaps_time,         0, 30,  "%.0f s")
 	}
 	if .ACTIVE in mu.treenode(ctx, "Wheels") {
 		for &wheel in d.wheels[:d.wheel_count] {

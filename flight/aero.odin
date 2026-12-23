@@ -104,9 +104,12 @@ strip_force :: proc(strip: Strip, velocity: [3]f64, surface, density: f64) -> (f
 	angle   := math.atan2(-normal, forward)
 	section := strip.section
 	// Bending the back down is like turning the strip up. That also makes it stall a bit earlier.
-	turned := surface * strip.surface_lift
+	// The more it bends, the less the air follows: this flattens out towards FOLLOWS. A slot keeps the air from stalling.
+	FOLLOWS :: 40.0 * math.RAD_PER_DEG
+	bent   := math.copy_sign(FOLLOWS * (1 - math.exp(-abs(surface) / FOLLOWS)), surface)
+	turned := bent * strip.surface_lift
 	section.zero_lift_angle -= turned
-	section.stall_angle     -= 0.4 * math.copy_sign(turned, turned * angle)
+	section.stall_angle     -= (0.0 if strip.surface.slotted else 0.4) * math.copy_sign(turned, turned * angle)
 	section.zero_lift_drag  += strip.surface_drag * math.sin(surface) * math.sin(surface)
 
 	lift := lift_coefficient(section, angle)
@@ -121,7 +124,7 @@ strip_force :: proc(strip: Strip, velocity: [3]f64, surface, density: f64) -> (f
 	f.stall = stall_amount(section, angle)
 
 	// The force of a stalled strip acts in its middle instead of at a quarter, which turns the front down.
-	attached := section.pitching_moment + strip.surface_moment * surface
+	attached := section.pitching_moment + strip.surface_moment * bent
 	stalled  := -0.25 * (lift * math.cos(angle) + drag * math.sin(angle))
 	f.torque = linalg.cross(strip.forward, strip.normal) * math.lerp(attached, stalled, f.stall) * base * strip.chord
 	return

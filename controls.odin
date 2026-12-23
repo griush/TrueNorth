@@ -2,6 +2,7 @@ package fsim
 
 import "core:fmt"
 import "core:log"
+import "core:math"
 import "core:os"
 import "core:strings"
 import "flight"
@@ -15,6 +16,8 @@ Action :: enum {
 	Throttle,
 	Trim,     // more than half raises the nose
 	Brake,    // 1 is all the way
+	Flaps_Down, // one step
+	Flaps_Up,
 	Look_X,   // positive is right
 	Look_Y,   // positive is up
 	Switch_Camera,
@@ -29,13 +32,15 @@ ACTION_KINDS := [Action]input.Kind{
 	.Throttle      = .Lever,
 	.Trim          = .Lever,
 	.Brake         = .Axis,
+	.Flaps_Down    = .Button,
+	.Flaps_Up      = .Button,
 	.Look_X        = .Axis,
 	.Look_Y        = .Axis,
 	.Switch_Camera = .Button,
 	.Restart       = .Button,
 }
 
-FLIGHT_ACTIONS :: bit_set[Action]{.Pitch, .Roll, .Yaw, .Throttle, .Trim, .Brake}
+FLIGHT_ACTIONS :: bit_set[Action]{.Pitch, .Roll, .Yaw, .Throttle, .Trim, .Brake, .Flaps_Down, .Flaps_Up}
 
 // The devices we know. They are part of the executable, and the player's own changes are in `devices_folder`.
 @(private="file")
@@ -97,7 +102,11 @@ devices_folder :: proc() -> (folder: string, ok: bool) {
 	return fmt.tprintf("%s/fsim/devices", config), err == nil
 }
 
-flight_controls :: proc(controls: ^input.State) -> flight.Controls {
+flight_controls :: proc(controls: ^input.State, last: flight.Controls) -> flight.Controls {
+	FLAPS_STEPS :: 3
+	flaps := math.round(last.flaps * FLAPS_STEPS)
+	if input.pressed(controls, Action.Flaps_Down) { flaps += 1 }
+	if input.pressed(controls, Action.Flaps_Up)   { flaps -= 1 }
 	return {
 		pitch    = input.value(controls, Action.Pitch),
 		roll     = input.value(controls, Action.Roll),
@@ -105,5 +114,6 @@ flight_controls :: proc(controls: ^input.State) -> flight.Controls {
 		throttle = input.value(controls, Action.Throttle),
 		trim     = input.value(controls, Action.Trim) * 2 - 1,
 		brake    = max(input.value(controls, Action.Brake), 0),
+		flaps    = clamp(flaps / FLAPS_STEPS, 0, 1),
 	}
 }
