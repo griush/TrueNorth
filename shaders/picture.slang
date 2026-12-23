@@ -94,7 +94,7 @@ float adapt_fragment(Varyings input) : SV_Target {
 
 static const float DAY = -0.9; // log2 of how bright a landscape is on a normal day
 
-static const uint CURVE_AGX = 0, CURVE_SIMPLE = 1;
+static const uint CURVE_AGX = 0, CURVE_ACES = 1, CURVE_NEUTRAL = 2; // and the simple one
 
 /*
 AgX, by Troy Sobotka, in the short version of Benjamin Wrensch. Works like film: what gets brighter also loses color on its
@@ -116,6 +116,54 @@ float3 agx(float3 color) {
 	float3 x2 = x * x, x4 = x2 * x2;
 	x = 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
 	return pow(saturate(mul(OUTSET, x)), 2.2); // the screen's own curve comes after this
+}
+
+/*
+ACES, the standard of the film industry, in the short version of Stephen Hill. Has strong contrast, but very bright
+colors change: blue goes to purple.
+*/
+float3 aces(float3 color) {
+	const float3x3 INPUT = float3x3(
+		0.59719, 0.35458, 0.04823,
+		0.07600, 0.90834, 0.01566,
+		0.02840, 0.13383, 0.83777);
+	const float3x3 OUTPUT = float3x3(
+		 1.60475, -0.53108, -0.07367,
+		-0.10208,  1.10813, -0.00605,
+		-0.00327, -0.07276,  1.07602);
+
+	float3 x = mul(INPUT, color / 0.6); // it's made for more light than the others
+	x = (x * (x + 0.0245786) - 0.000090537) / (x * (0.983729 * x + 0.4329510) + 0.238081);
+	return saturate(mul(OUTPUT, x));
+}
+
+/*
+PBR Neutral, by Khronos. Made for photos of products, so it leaves all colors as they are, and only squeezes the
+brightest ones together.
+*/
+float3 neutral(float3 color) {
+	const float START = 0.8 - 0.04; // of the squeezing
+	const float FADE  = 0.15;       // how fast colors go to white
+
+	float darkest = min(color.r, min(color.g, color.b));
+	color -= darkest < 0.08 ? darkest - 6.25 * darkest * darkest : 0.04;
+
+	float peak = max(color.r, max(color.g, color.b));
+	if (peak < START) return color;
+
+	float room     = 1 - START;
+	float new_peak = 1 - room * room / (peak + room - START);
+	color *= new_peak / peak;
+	return lerp(color, new_peak, 1 - 1 / (FADE * (peak - new_peak) + 1));
+}
+
+float3 to_screen(float3 color) {
+	switch (constants.curve) {
+	case CURVE_AGX:     return agx(color);
+	case CURVE_ACES:    return aces(color);
+	case CURVE_NEUTRAL: return neutral(color);
+	default:            return 1 - exp(-color);
+	}
 }
 
 [shader("fragment")]
@@ -146,7 +194,7 @@ float4 show_fragment(Varyings input) : SV_Target {
 	color = max(lerp(luminance(color), color, constants.saturation), 0);
 	color = GRAY * pow(color / GRAY, constants.contrast);
 
-	color = constants.curve == CURVE_AGX ? agx(color) : 1 - exp(-color);
+	color = to_screen(color);
 
 	// Screens have only 256 steps of brightness, which is visible as bands in a smooth sky. A bit of noise,
 	// smaller than one step, hides them.

@@ -33,12 +33,12 @@ Look :: struct {
 }
 
 // How light becomes a color on the screen. Must match picture.slang.
-Curve :: enum u32 { Film, Simple }
+Curve :: enum u32 { AgX, ACES, Neutral, Simple }
 
 @(rodata)
 VIEW_NAMES := [View]string{.Eye = "Eye", .Camera = "Camera"}
 @(rodata)
-CURVE_NAMES := [Curve]string{.Film = "Film (AgX)", .Simple = "Simple (before)"}
+CURVE_NAMES := [Curve]string{.AgX = "AgX", .ACES = "ACES", .Neutral = "PBR Neutral", .Simple = "Simple (before)"}
 
 @(rodata)
 LOOKS := [View]Look{
