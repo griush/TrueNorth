@@ -1,5 +1,5 @@
 /*
-Abstracts the OS: windows, keyboard and mouse.
+Abstracts the OS: windows, keyboard, mouse, and devices such as joysticks and gamepads.
 
 This file is the whole public API, plus all logic that does not depend on a backend.
 A backend is one or more files implementing these private procs and types:
@@ -8,6 +8,7 @@ A backend is one or more files implementing these private procs and types:
 	_init, _shutdown                             process-wide setup
 	_window_create, _window_destroy, _window_set_title
 	_poll_events                                 calls _push_event for everything that happened
+	_poll_devices                                calls _device_connect, and fills in the state
 	_mouse_set_captured
 	_clipboard, _clipboard_set
 	_native_window                               raw OS handles, for whoever draws in the window
@@ -114,6 +115,33 @@ Key :: enum {
 }
 
 /*
+A joystick, gamepad, throttle, pedals... exactly as the OS reports it: numbered axes, buttons and hats, without saying
+what they are. That depends on the device, and package input knows how to deal with it.
+
+Axes are from -1 to 1. Some devices only send their position when it changes, so until something moves, axes may be
+wrong.
+*/
+Device :: struct {
+	connected:    bool,
+	connection:   int, // another number each time something is plugged in
+	name:         string,
+	maker:        u16, // USB numbers, which are the same for every device of this type
+	product:      u16,
+	axes:         [MAX_AXES]f32,
+	axis_count:   int,
+	buttons:      bit_set[0..<MAX_BUTTONS; u128], // that are down
+	button_count: int,
+	hats:         [MAX_HATS][2]i8, // x is 1 for right, y is 1 for up
+	hat_count:    int,
+	name_buffer:  [128]u8,
+}
+
+MAX_DEVICES :: 16
+MAX_AXES    :: 16
+MAX_BUTTONS :: 128
+MAX_HATS    :: 4
+
+/*
 Raw OS handles of a window. This is how a renderer finds where to draw,
 without platform knowing which renderer (or graphics API) is used.
 */
@@ -193,6 +221,13 @@ poll_events :: proc(window: ^Window) -> []Event {
 	return window.events[:]
 }
 
+// Call once per frame, after `poll_events`. A device keeps its place in the result until it's unplugged.
+@(require_results)
+poll_devices :: proc() -> []Device {
+	_poll_devices(_devices[:])
+	return _devices[:]
+}
+
 // Is it held right now?
 @(require_results)
 key_down :: proc(window: ^Window, key: Key) -> bool { return key in window.keys.down }
@@ -234,6 +269,18 @@ clipboard :: proc(window: ^Window) -> string {
 
 clipboard_set :: proc(window: ^Window, text: string) {
 	_clipboard_set(window, text)
+}
+
+@(private)
+_devices: [MAX_DEVICES]Device
+
+@(private)
+_device_connect :: proc(device: ^Device, name: string, maker, product: u16) {
+	@(static) connections: int
+	connections += 1
+	device^ = {connected = true, connection = connections, maker = maker, product = product}
+	size := copy(device.name_buffer[:], name)
+	device.name = string(device.name_buffer[:size])
 }
 
 // The single entry point for backends to report events: keeps state and events consistent.

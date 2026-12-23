@@ -10,17 +10,19 @@ import "earth"
 import "flight"
 import "forge:debug_ui"
 import "forge:gpu"
+import "forge:input"
 import "forge:platform"
 
 FSIM_VERSION :: "0.1.0"
 
-Panel :: enum { Flight, World, Performance }
+Panel :: enum { Flight, World, Performance, Controls }
 
 @(rodata)
 PANEL_KEYS := [Panel]platform.Key{
 	.Flight      = .F1,
 	.World       = .F2,
 	.Performance = .F3,
+	.Controls    = .F4,
 }
 
 main :: proc() {
@@ -95,6 +97,9 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 	performance: Performance
 	waited: f64 // how long the CPU did nothing in the last frame, because of the screen or the GPU
 
+	controls := controls_create()
+	defer input.destroy(controls)
+
 	sim := simulation_create(flight.CESSNA_172, BARCELONA)
 
 	camera := Camera{
@@ -118,39 +123,46 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 				gpu.swapchain_resize(swapchain, e.size)
 			}
 		}
-		if platform.key_pressed(window, .Escape) { break }
+		binding := controls.listening.stage != .No // the next key is for that
+		if platform.key_pressed(window, .Escape) {
+			if !binding { break }
+			input.listen_cancel(controls)
+		}
 
 		for key, panel in PANEL_KEYS {
-			if platform.key_pressed(window, key) { panels ~= {panel} }
+			if !binding && platform.key_pressed(window, key) { panels ~= {panel} }
 		}
 
 		_ = debug_ui.begin(ui, window)
 		if .Flight      in panels { flight_panel(ui, &sim, &ground) }
 		if .World       in panels { world_panel(ui, &sim, &ground) }
 		if .Performance in panels { performance_panel(ui, performance) }
+		if .Controls    in panels { controls_panel(ui, controls) }
 		debug_ui.end(ui)
 		typing := debug_ui.wants_keyboard(ui)
 
-		if !typing && platform.key_pressed(window, .R) { simulation_restart(&sim) }
-		if !typing && platform.key_pressed(window, .C) {
+		// The keyboard flies either the camera or the plane, but a joystick always flies the plane.
+		no_keys: bit_set[Action]
+		if free_camera { no_keys = FLIGHT_ACTIONS }
+		if typing      { no_keys = ~{} }
+		input.update(controls, window, platform.poll_devices(), dt, no_keys)
+
+		if input.pressed(controls, Action.Restart) { simulation_restart(&sim) }
+		if input.pressed(controls, Action.Switch_Camera) {
 			free_camera = !free_camera
 			platform.mouse_set_captured(window, false)
 		}
 
-		// Only one gets the keyboard.
-		if free_camera || typing || sim.stopped {
-			controls_release(&sim.controls)
-		} else {
-			controls_from_keyboard(&sim.controls, window, dt)
-		}
+		if last_start == sim.starts { sim.controls = flight_controls(controls) }
 		simulation_advance(&sim, &ground, dt)
 		plane := simulation_blend(sim)
 
 		if last_start != sim.starts {
 			// We jumped somewhere else, so go there too, and don't swing around from the old direction.
 			last_start      = sim.starts
+			input.set_lever(controls, Action.Throttle, START_THROTTLE)
 			chase_direction = linalg.quaternion256_mul_vector3(plane.orientation, [3]f64{0, 1, 0})
-			camera_chase(&camera, &chase_direction, plane, 0)
+			camera_chase(&camera, &chase_direction, plane, 0, 0)
 			free_camera     = free_camera && sim.stopped // nobody has to fly it, so keep looking around
 		}
 
@@ -161,7 +173,8 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 				camera_fly(&camera, window, earth.height(camera.position) - ground_height(&ground, camera.position), dt)
 			}
 		} else {
-			camera_chase(&camera, &chase_direction, plane, dt)
+			look := [2]f64{input.value(controls, Action.Look_X), input.value(controls, Action.Look_Y)}
+			camera_chase(&camera, &chase_direction, plane, look, dt)
 		}
 		camera_stay_above(&camera, &ground)
 

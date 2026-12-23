@@ -148,6 +148,21 @@ value :: proc(ui: ^State, name, format: string, args: ..any) {
 	mu.layout_row(&ui.ctx, {-1})
 }
 
+// A number as a bar that starts at 0. Unlike the other helpers, this takes one place in the current row.
+bar :: proc(ui: ^State, value, low, high: f64) {
+	rect := mu.layout_next(&ui.ctx)
+	mu.draw_rect(&ui.ctx, rect, ui.ctx.style.colors[.BASE])
+
+	zero := clamp(0, low, high)
+	from := (min(value, zero) - low) / (high - low)
+	to   := (max(value, zero) - low) / (high - low)
+	from, to = clamp(from, 0, 1), clamp(to, 0, 1)
+	mu.draw_rect(&ui.ctx, {
+		rect.x + i32(from * f64(rect.w)), rect.y + 2, max(i32((to - from) * f64(rect.w)), 2), rect.h - 4,
+	}, {90, 160, 220, 255})
+	mu.draw_control_text(&ui.ctx, fmt.tprintf("%.2f", value), rect, .TEXT, {.ALIGN_CENTER})
+}
+
 /*
 A row with a name and a slider: debug_ui.slider(ui, "Mass", &params.mass, 500, 2000)
 Shift + click to type a number. Unlike mu.slider, it works with f64.

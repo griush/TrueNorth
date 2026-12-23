@@ -1,38 +1,103 @@
 package fsim
 
+import "core:fmt"
+import "core:log"
+import "core:os"
+import "core:strings"
 import "flight"
-import "forge:platform"
+import "forge:input"
 
-/*
-Keyboard to flight controls. Keys follow the stick: W pushes it forward, which lowers the nose.
-
-A key is either up or down, so instead of jumping, the stick moves towards where the keys want it.
-*/
-controls_from_keyboard :: proc(controls: ^flight.Controls, window: ^platform.Window, dt: f64) {
-	STICK_SPEED    :: 3.0 // per second: a third of a second from the center to the end
-	THROTTLE_SPEED :: 0.4 // per second
-
-	controls.pitch = approach(controls.pitch, key_axis(window, .W, .S), STICK_SPEED * dt)
-	controls.roll  = approach(controls.roll,  key_axis(window, .A, .D), STICK_SPEED * dt)
-	controls.yaw   = approach(controls.yaw,   key_axis(window, .Q, .E), STICK_SPEED * dt)
-
-	throttle := key_axis(window, .Left_Control, .Left_Shift)
-	controls.throttle = clamp(controls.throttle + throttle * THROTTLE_SPEED * dt, 0, 1)
+// Everything the player can do with a key, a button or a stick. The files in assets/devices say with which.
+Action :: enum {
+	Pitch,    // positive raises the nose
+	Roll,     // positive is right
+	Yaw,      // positive is right
+	Throttle,
+	Look_X,   // positive is right
+	Look_Y,   // positive is up
+	Switch_Camera,
+	Restart,
 }
 
-// Lets go of the stick, but leaves the throttle where it is.
-controls_release :: proc(controls: ^flight.Controls) {
-	controls.pitch, controls.roll, controls.yaw = 0, 0, 0
+@(rodata)
+ACTION_KINDS := [Action]input.Kind{
+	.Pitch         = .Axis,
+	.Roll          = .Axis,
+	.Yaw           = .Axis,
+	.Throttle      = .Lever,
+	.Look_X        = .Axis,
+	.Look_Y        = .Axis,
+	.Switch_Camera = .Button,
+	.Restart       = .Button,
+}
+
+FLIGHT_ACTIONS :: bit_set[Action]{.Pitch, .Roll, .Yaw, .Throttle}
+
+// The devices we know. They are part of the executable, and the player's own changes are in `devices_folder`.
+@(private="file")
+DEVICE_FILES := #load_directory("assets/devices")
+
+controls_create :: proc() -> ^input.State {
+	controls := input.create(ACTION_KINDS)
+	for file in DEVICE_FILES { controls_load(controls, file.name, string(file.data)) }
+
+	folder := devices_folder() or_else ""
+	files, err := os.read_all_directory_by_path(folder, context.temp_allocator)
+	if err != nil { return controls } // the player didn't change anything yet
+	for file in files {
+		if !strings.has_suffix(file.name, ".ini") { continue }
+		data, read_err := os.read_entire_file(file.fullpath, context.temp_allocator)
+		if read_err != nil {
+			log.errorf("Cannot read %s: %v", file.fullpath, read_err)
+			continue
+		}
+		controls_load(controls, file.fullpath, string(data))
+	}
+	return controls
 }
 
 @(private="file")
-key_axis :: proc(window: ^platform.Window, negative, positive: platform.Key) -> (value: f64) {
-	if platform.key_down(window, negative) { value -= 1 }
-	if platform.key_down(window, positive) { value += 1 }
-	return
+controls_load :: proc(controls: ^input.State, name, text: string) {
+	if error := input.profile_add(controls, text); error != "" { log.errorf("%s: %s", name, error) }
 }
 
+// Back to how it came with the game, until it's saved. Does nothing for a device that didn't come with it.
+controls_reset :: proc(controls: ^input.State, profile: input.Profile) {
+	id := profile.ids[0]
+	for file in DEVICE_FILES {
+		if input.profile_id(string(file.data)) == id { controls_load(controls, file.name, string(file.data)) }
+	}
+}
+
+controls_save :: proc(controls: ^input.State, profile: input.Profile) -> (ok: bool) {
+	folder := devices_folder() or_return
+	if err := os.make_directory_all(folder); err != nil && err != .Exist {
+		log.errorf("Cannot create %s: %v", folder, err)
+		return false
+	}
+	id   := profile.ids[0]
+	name := "keyboard" if id == {} else fmt.tprintf("%04x-%04x", id.maker, id.product)
+	path := fmt.tprintf("%s/%s.ini", folder, name)
+	if err := os.write_entire_file(path, input.profile_text(controls, profile, context.temp_allocator)); err != nil {
+		log.errorf("Cannot write %s: %v", path, err)
+		return false
+	}
+	log.info("Saved", path)
+	return true
+}
+
+// ~/.config/fsim/devices on Linux.
 @(private="file")
-approach :: proc(value, target, step: f64) -> f64 {
-	return value + clamp(target - value, -step, step)
+devices_folder :: proc() -> (folder: string, ok: bool) {
+	config, err := os.user_config_dir(context.temp_allocator)
+	return fmt.tprintf("%s/fsim/devices", config), err == nil
+}
+
+flight_controls :: proc(controls: ^input.State) -> flight.Controls {
+	return {
+		pitch    = input.value(controls, Action.Pitch),
+		roll     = input.value(controls, Action.Roll),
+		yaw      = input.value(controls, Action.Yaw),
+		throttle = input.value(controls, Action.Throttle),
+	}
 }

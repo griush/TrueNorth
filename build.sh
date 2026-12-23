@@ -7,8 +7,8 @@ cd "$(dirname "$0")"
 
 if [ "${1:-}" = test ]; then
 	mkdir -p build
-	for package in flight earth astronomy terrain; do
-		odin test $package -out:build/${package}_test -vet -strict-style
+	for package in flight earth astronomy terrain forge/input; do
+		odin test $package -collection:forge=forge -out:"build/$(basename $package)_test" -vet -strict-style
 	done
 	exit
 fi

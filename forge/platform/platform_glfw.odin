@@ -4,6 +4,7 @@ package platform
 import "base:runtime"
 import "core:c"
 import "core:log"
+import "core:strconv"
 import "core:strings"
 import "vendor:glfw"
 
@@ -16,6 +17,7 @@ _Window :: struct {
 
 @(private)
 _init :: proc() -> Error {
+	glfw.InitHint(glfw.JOYSTICK_HAT_BUTTONS, 0) // or hats would also be reported as 4 buttons each
 	if !glfw.Init() {
 		_log_glfw_error("GLFW failed to initialize")
 		return .Init_Failed
@@ -75,6 +77,54 @@ _poll_events :: proc(window: ^Window) {
 	// The callbacks below run inside this call.
 	window.ctx = context
 	glfw.PollEvents()
+}
+
+@(private)
+_poll_devices :: proc(devices: []Device) {
+	for &device, i in devices {
+		id := c.int(i)
+		axes := glfw.GetJoystickAxes(id)
+		if !glfw.JoystickPresent(id) { // checked after reading, as that is when GLFW notices that it's gone
+			device = {}
+			continue
+		}
+
+		if !device.connected {
+			maker, product := _device_numbers(string(glfw.GetJoystickGUID(id)))
+			_device_connect(&device, string(glfw.GetJoystickName(id)), maker, product)
+		}
+
+		device.axis_count = copy(device.axes[:], axes)
+
+		buttons := glfw.GetJoystickButtons(id)
+		device.button_count = min(len(buttons), MAX_BUTTONS)
+		device.buttons      = {}
+		for button in 0..<device.button_count {
+			if buttons[button] == glfw.PRESS { device.buttons += {button} }
+		}
+
+		hats := glfw.GetJoystickHats(id)
+		device.hat_count = min(len(hats), MAX_HATS)
+		for hat in 0..<device.hat_count {
+			h := hats[hat]
+			device.hats[hat] = {
+				i8(h & glfw.HAT_RIGHT != 0) - i8(h & glfw.HAT_LEFT != 0),
+				i8(h & glfw.HAT_UP    != 0) - i8(h & glfw.HAT_DOWN != 0),
+			}
+		}
+	}
+}
+
+// GLFW describes the type of a device in hexadecimal: 2 bytes each for the bus, 0, the maker, 0, the product...
+@(private="file")
+_device_numbers :: proc(guid: string) -> (maker, product: u16) {
+	number :: proc(guid: string, at: int) -> u16 {
+		if len(guid) < at + 4 { return 0 }
+		low  := strconv.parse_uint(guid[at:][:2],     16) or_else 0
+		high := strconv.parse_uint(guid[at + 2:][:2], 16) or_else 0
+		return u16(high << 8 | low)
+	}
+	return number(guid, 8), number(guid, 16)
 }
 
 @(private)

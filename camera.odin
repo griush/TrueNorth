@@ -133,8 +133,10 @@ Follows a plane from behind. `direction` is where the camera flies towards, and 
 
 It turns towards the nose with a delay, so that you see the plane rotate instead of the world. The horizon
 always stays level. The plane's position is followed exactly: any delay there would look like shaking.
+
+`look` turns the view around the plane, for looking to the sides or behind: -1 to 1, right and up.
 */
-camera_chase :: proc(camera: ^Camera, direction: ^[3]f64, plane: flight.State, dt: f64) {
+camera_chase :: proc(camera: ^Camera, direction: ^[3]f64, plane: flight.State, look: [2]f64, dt: f64) {
 	nose := linalg.quaternion256_mul_vector3(plane.orientation, [3]f64{0, 1, 0})
 
 	// Covers the same fraction of what is left in the same time, for any frame rate. A plain
@@ -143,13 +145,30 @@ camera_chase :: proc(camera: ^Camera, direction: ^[3]f64, plane: flight.State, d
 	direction^  = linalg.normalize(direction^)
 
 	up := earth.axes(plane.position).up
-	camera.position = plane.position - direction^ * CHASE_DISTANCE + up * CHASE_HEIGHT
+	view_direction := look_around(direction^, up, look)
+	camera.position = plane.position - view_direction * CHASE_DISTANCE + up * CHASE_HEIGHT
 
 	// Look at a point a bit above the plane, which leaves it just below the center of the screen.
 	view := linalg.normalize(plane.position + up * CHASE_HEIGHT / 2 - camera.position)
 	here := earth.axes(camera.position)
 	camera.heading = math.atan2(linalg.dot(view, here.east), linalg.dot(view, here.north))
 	camera.pitch   = math.asin(clamp(linalg.dot(view, here.up), -1, 1))
+}
+
+// Only the elevation is limited, so that it never goes over the top.
+@(private="file")
+look_around :: proc(direction, up: [3]f64, look: [2]f64) -> [3]f64 {
+	LOOK_X :: math.PI       // radians: straight behind
+	LOOK_Y :: math.PI * 0.4
+
+	if look == 0 { return direction }
+	sin_elevation := clamp(linalg.dot(direction, up), -1, 1)
+	flat          := linalg.normalize0(direction - up * sin_elevation)
+	right         := linalg.cross(flat, up)
+	turn          := look.x * LOOK_X
+	flat           = flat * math.cos(turn) + right * math.sin(turn)
+	elevation     := clamp(math.asin(sin_elevation) + look.y * LOOK_Y, -1.5, 1.5)
+	return flat * math.cos(elevation) + up * math.sin(elevation)
 }
 
 // Moves the camera up if it's in the ground.
