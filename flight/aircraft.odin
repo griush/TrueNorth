@@ -120,7 +120,13 @@ forces :: proc(state: State, model: ^Model, controls: Controls, environment: Env
 	for strip, i in model.strips[:model.strip_count] {
 		velocity, air = velocity_through_air(state, strip.position, environment)
 		velocity -= induced[i]
-		if model.method >= .Propeller { velocity -= slipstream(model.engine, &f.propeller, strip.position) }
+		kept := 1.0
+		if model.method >= .Propeller {
+			wash := slipstream(model.engine, &f.propeller, strip.position)
+			if strip.position.y < model.body.position.y - 1 { wash *= behind_body(model) }
+			kept = lift_in_stream(velocity, wash)
+			velocity -= wash
+		}
 		if model.method >= .Tuned { velocity -= air_around_body(strip, velocity) }
 		if model.method == .Blade_Elements && i == model.main_strips {
 			// A wing makes lift by pushing air down, and the tail flies in that air. This is how much, far behind an
@@ -130,6 +136,8 @@ forces :: proc(state: State, model: ^Model, controls: Controls, environment: Env
 		}
 		if strip.position.y < model.strips[0].position.y { velocity += downwash }
 		s := strip_force(strip, velocity, surface_angle(strip.surface, strip.side, controls), air.density)
+		s.lift        *= kept
+		s.circulation *= kept
 		f.strips[i] = s
 		lift += s.lift
 		drag += s.drag

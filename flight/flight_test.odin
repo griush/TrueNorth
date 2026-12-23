@@ -538,6 +538,19 @@ takes_off_from_a_runway :: proc(t: ^testing.T) {
 }
 
 @(test)
+nose_stays_down_until_it_rolls :: proc(t: ^testing.T) {
+	model := model_make(CESSNA_172)
+	state := parked(&model)
+	for _ in 0..<int(20 / DT) {
+		controls := Controls{throttle = 1, pitch = 1, yaw = clamp(-6 * heading(state), -1, 1)}
+		step(&state, &model, controls, runway(state), DT)
+		if forces(state, &model, controls, runway(state)).wheels[2].compression == 0 { break }
+	}
+	// Pulling all the way raises it long before it can fly, but the air of the propeller alone must not.
+	near(t, linalg.length(state.velocity), 12, 4, "speed when the nose wheel leaves the ground")
+}
+
+@(test)
 brakes_and_steers :: proc(t: ^testing.T) {
 	model := model_make(CESSNA_172)
 	state := parked(&model)

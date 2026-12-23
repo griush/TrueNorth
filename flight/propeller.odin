@@ -119,7 +119,16 @@ slipstream :: proc(engine: Engine, s: ^Propeller_State, position: [3]f64) -> (ai
 	offset.y = 0
 	r       := linalg.length(offset)
 	from    := r * math.sqrt(here / at_hub) // where this air went through the propeller
-	inside  := clamp((1.15 - from / p.radius) / 0.3, 0, 1) // the edge is not sharp
+	/*
+	The edge is not sharp. The stream mixes with the air around it, in a zone that gets wider on the way back: by 18% of the
+	distance if that air stands still, and less the more it moves along (Brown and Roshko measured this in 1974). So most of
+	the tail gets a much weaker wind on the ground than in flight.
+	*/
+	MIXING  :: 0.18
+	outside := max(s.velocity.y, 0)
+	edge    := MIXING * behind * abs(here - outside) / (here + outside) // m
+	edge     = max(edge * math.sqrt(here / at_hub) / p.radius, 0.3)
+	inside  := clamp((1 - from / p.radius) / edge + 0.5, 0, 1)
 	if inside == 0 { return 0 }
 
 	x    := clamp((from / p.radius - HUB) / (1 - HUB) * RINGS - 0.5, 0, RINGS - 1)
@@ -128,6 +137,34 @@ slipstream :: proc(engine: Engine, s: ^Propeller_State, position: [3]f64) -> (ai
 	turn := math.lerp(s.swirl[i], s.swirl[i + 1], x - f64(i)) * SWIRL_LEFT
 	around := [3]f64{offset.z, 0, -offset.x} / max(r, 0.3)
 	return (around * turn - {0, push * growth, 0}) * inside
+}
+
+/*
+How much of the slipstream's speed is left behind the body. The cabin is about as large as the whole stream, and its drag is
+momentum that the air loses. That's the same share at any speed, as both grow with its square.
+*/
+@(private)
+behind_body :: proc(model: ^Model) -> f64 {
+	radius := model.engine.propeller.radius
+	if radius == 0 { return 1 }
+	stream := math.PI * radius * radius / 2 // far behind the propeller the air is twice as fast, so it needs half the area
+	return math.sqrt(max(1 - 0.5 * model.body.drag_area.y / stream, 0))
+}
+
+/*
+How much lift is left for a wing in a narrow stream. In open air, a wing pushes on a lot of air above and below it. Here
+that air stands still, or moves slower, and gives way at the edge of the stream. A stream in still air costs the most, and
+one that is as fast as the air around it, nothing. That difference is what Koning found for propellers in 1935.
+*/
+@(private)
+lift_in_stream :: proc(velocity, wash: [3]f64) -> f64 {
+	// For a wing as wide as the stream, this doubles the air that it pushes down itself. With an aspect ratio of 1.3, like
+	// the part of a tail in the stream, the slope of its lift goes from 2.4 to 1.5.
+	LOST :: 0.37
+	outside := linalg.dot(velocity, velocity)
+	inside  := linalg.dot(velocity - wash, velocity - wash)
+	if inside <= outside { return 1 }
+	return 1 - LOST * (inside - outside) / (inside + outside)
 }
 
 @(private) FRICTION :: 0.15 // of the full torque, that the engine needs for itself
