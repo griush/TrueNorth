@@ -187,3 +187,20 @@ float4 fragment_main(Varyings input) : SV_Target {
 	Air   air      = look_through(f, input.relative / distance, distance, 6);
 	return float4(tonemap(light * air.transmitted + air.light), 1);
 }
+
+// For shadows: how high it is, seen from above. See shadows.odin.
+struct Height_Varyings {
+	float4 position : SV_Position;
+	float  height   : HEIGHT;
+};
+
+[shader("vertex")]
+Height_Varyings height_vertex(uint index : SV_VulkanVertexID) {
+	Varyings v = vertex_main(index);
+	return { v.position, dot(v.relative, constants.frame->local_up) };
+}
+
+[shader("fragment")]
+float height_fragment(Height_Varyings input) : SV_Target {
+	return input.height;
+}

@@ -100,6 +100,7 @@ Frame_Constants :: struct {
 	colors:           u32,
 
 	sunlight:         gpu.Address,
+	shadows:          gpu.Address,
 }
 
 NOISE_PERIOD :: 65536.0 // m, see noise.slang
@@ -124,6 +125,7 @@ Scene :: struct {
 	// One for each frame that can be in flight, as the GPU may still be reading the previous one.
 	frame_constants: [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
 	plane_vertices:  [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
+	shadows:        Shadow_Maps,
 	depth:          gpu.Texture,
 	depth_size:     [2]int,
 }
@@ -182,6 +184,7 @@ scene_create :: proc(device: ^gpu.Device, color_format: gpu.Format) -> (scene: S
 		mipmaps = terrain.WORLD_COLORS_MIPS,
 	}) or_return
 
+	shadows_create(&scene.shadows, device) or_return
 	for &buffer in scene.frame_constants {
 		buffer = gpu.buffer_create(device, size_of(Frame_Constants)) or_return
 	}
@@ -207,7 +210,6 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Cam
 	constants.sunlight = gpu.buffer_address(scene.device, scene.sunlight)
 	constants.colors   = gpu.texture_index(scene.device, scene.colors)
 	buffer    := scene.frame_constants[frame.index]
-	copy(gpu.buffer_bytes(scene.device, buffer), mem.ptr_to_bytes(&constants))
 	frame_address := gpu.buffer_address(scene.device, buffer)
 
 	cmd := frame.cmd
@@ -215,6 +217,19 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Cam
 	plane_buffer := scene.plane_vertices[frame.index]
 	copy(gpu.buffer_bytes(scene.device, plane_buffer), slice.to_bytes(plane.vertices[:plane.count]))
 	ground_upload(ground, frame)
+
+	q := plane_orientation
+	plane_constants := Plane_Constants{
+		frame    = frame_address,
+		vertices = gpu.buffer_address(scene.device, plane_buffer),
+		rotation = {f32(q.x), f32(q.y), f32(q.z), f32(q.w)},
+		position = vec3_f32(plane_position - camera.position),
+	}
+
+	gpu.cmd_time(cmd, "Shadows")
+	sun := linalg.normalize(astronomy.sun_position(now) - camera.position)
+	constants.shadows = shadows_draw(&scene.shadows, ground, frame, camera, sun, plane_constants, plane)
+	copy(gpu.buffer_bytes(scene.device, buffer), mem.ptr_to_bytes(&constants))
 
 	gpu.cmd_time(cmd, "Boxes")
 	gpu.cmd_begin_rendering(cmd, frame.size,
@@ -236,13 +251,6 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Cam
 	}
 
 	gpu.cmd_time(cmd, "Plane")
-	q := plane_orientation
-	plane_constants := Plane_Constants{
-		frame    = frame_address,
-		vertices = gpu.buffer_address(scene.device, plane_buffer),
-		rotation = {f32(q.x), f32(q.y), f32(q.z), f32(q.w)},
-		position = vec3_f32(plane_position - camera.position),
-	}
 	gpu.cmd_set_pipeline(cmd, scene.plane_pipeline)
 	gpu.cmd_push_constants(cmd, &plane_constants)
 	gpu.cmd_draw(cmd, plane.solid)

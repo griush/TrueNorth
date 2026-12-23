@@ -17,6 +17,7 @@ public enum Sampler : uint {
 
 [[vk::binding(0, 0)]] Texture2D<float4> textures[];
 [[vk::binding(1, 0)]] SamplerState      samplers[3];
+[[vk::binding(2, 0)]] SamplerComparisonState shadow_sampler;
 
 // GPUs run many pixels at once and assume they all read the same texture. NonUniformResourceIndex
 // says that they may not.
@@ -27,4 +28,13 @@ public float4 sample_texture(uint texture, Sampler sampler, float2 uv) {
 // For when the GPU can't work out which mipmap to use. 0 is the full size, 1 half of it, and 1.5 a mix of 1 and 2.
 public float4 sample_texture_mipmap(uint texture, Sampler sampler, float2 uv, float mipmap) {
 	return textures[NonUniformResourceIndex(texture)].SampleLevel(samplers[uint(sampler)], uv, mipmap);
+}
+
+/*
+For depth textures: 1 if `depth` is at least as near as what is in the texture, and 0 if something covers it. As everywhere
+in this package, 1 is near and 0 is far. The card compares the 4 closest pixels, and mixes the results: that is smoother
+than mixing 4 depths, and then comparing.
+*/
+public float sample_shadow(uint texture, float2 uv, float depth) {
+	return textures[NonUniformResourceIndex(texture)].SampleCmpLevelZero(shadow_sampler, uv, depth);
 }

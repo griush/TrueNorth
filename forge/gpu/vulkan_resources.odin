@@ -30,7 +30,9 @@ _Pipeline :: struct {
 @(private)
 _Texture :: struct {
 	handle:   Texture,
-	readable: bool, // by shaders, so it's in the bindless array
+	readable: bool, // by shaders, so it's in the bindless array. Only the images of a swapchain aren't.
+	depth:    bool,
+	layout:   vk.ImageLayout, // of targets that shaders can read, after the commands so far. See _target_barrier.
 	image:    vk.Image,
 	memory:   vk.DeviceMemory, // zero for the images of a swapchain, which owns them
 	view:     vk.ImageView, // how to interpret the image; most of Vulkan wants this rather than the image
@@ -148,7 +150,8 @@ _texture_create :: proc(device: ^Device, desc: Texture_Desc) -> (handle: Texture
 
 	is_depth := desc.format == .D32_Float
 	t: _Texture
-	t.readable = !is_depth
+	t.readable = true
+	t.depth    = is_depth
 	defer if err != nil { _texture_free(d, &t) }
 
 	_check(vk.CreateImage(d.logical, &vk.ImageCreateInfo{
@@ -160,7 +163,7 @@ _texture_create :: proc(device: ^Device, desc: Texture_Desc) -> (handle: Texture
 		arrayLayers = 1,
 		samples     = {._1},
 		tiling      = .OPTIMAL, // the driver arranges the pixels as it likes, usually in small tiles
-		usage       = {.DEPTH_STENCIL_ATTACHMENT} if is_depth else {.SAMPLED, .TRANSFER_DST},
+		usage       = {.SAMPLED, .TRANSFER_DST} if desc.pixels != nil else {.SAMPLED, .DEPTH_STENCIL_ATTACHMENT} if is_depth else {.SAMPLED, .COLOR_ATTACHMENT},
 	}, nil, &t.image)) or_return
 
 	requirements: vk.MemoryRequirements
@@ -184,7 +187,7 @@ _texture_create :: proc(device: ^Device, desc: Texture_Desc) -> (handle: Texture
 		subresourceRange = {aspectMask = {.DEPTH} if is_depth else {.COLOR}, levelCount = vk.REMAINING_MIP_LEVELS, layerCount = 1},
 	}, nil, &t.view)) or_return
 
-	if t.readable {
+	if desc.pixels != nil {
 		_upload_pixels(device, t.image, desc) or_return
 	}
 
@@ -192,9 +195,7 @@ _texture_create :: proc(device: ^Device, desc: Texture_Desc) -> (handle: Texture
 	if handle, ok = hm.add(&d.textures, t); !ok {
 		return {}, .Out_Of_Handles
 	}
-	if t.readable {
-		_bindless_write(d, u32(handle.idx), t.view)
-	}
+	_bindless_write(d, u32(handle.idx), t.view)
 	return handle, nil
 }
 

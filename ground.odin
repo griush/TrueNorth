@@ -384,6 +384,42 @@ ground_draw :: proc(ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Addres
 	}
 }
 
+/*
+The terrain in a square, seen from straight above. `frame` has a camera like that, at `center`. Uses the pipeline that is set.
+What we can't see on the screen counts too, as it can throw its shadow on what we do see.
+
+Tiles with a lot more detail than one height every `pixel` meters are replaced by the larger ones that they are a part of.
+*/
+ground_draw_from_above :: proc(ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Address, center: [3]f64, axes: earth.Axes, half_size, pixel: f64) {
+	tiles := gpu.buffer_address(ground.device, ground.buffer)
+	drawn := make(map[Draw]bool, context.temp_allocator)
+	for draw in ground.draws {
+		draw := draw
+		draw.distance = 0
+		tile := ground.slots[draw.slot].tile
+		for tile.level > 0 && terrain.level_spacing(tile.level) < pixel / 2 {
+			quadrant := int(tile.x % 2 + tile.y % 2 * 2)
+			tile = {tile.face, tile.level - 1, tile.x / 2, tile.y / 2}
+			draw.slot, draw.quadrant = ground.loaded[tile] or_break, quadrant // always there, as we came from it
+		}
+		if draw in drawn { continue }
+		drawn[draw] = true
+		slot := ground.slots[draw.slot]
+		from := slot.center - center
+		if abs(linalg.dot(from, axes.east))  > half_size + slot.radius { continue }
+		if abs(linalg.dot(from, axes.north)) > half_size + slot.radius { continue }
+		// Not the other side of the Earth.
+		if linalg.dot(from, axes.up) < -earth.POLE_RADIUS / 2 - slot.radius { continue }
+		constants := Terrain_Constants{
+			frame  = frame,
+			tile   = tiles + gpu.Address(draw.slot * size_of(Terrain_Tile)),
+			center = vec3_f32(from),
+		}
+		gpu.cmd_push_constants(cmd, &constants)
+		gpu.cmd_draw_indexed(cmd, ground.indices, draw.quadrant * QUADRANT_INDICES, QUADRANT_INDICES)
+	}
+}
+
 // Valid until the end of the frame.
 ground_status :: proc(ground: ^Ground) -> string {
 	return fmt.tprintf("%d in use, %d loading", len(ground.loaded), ground.loading)

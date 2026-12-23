@@ -1,6 +1,7 @@
 module atmosphere;
 
 import frame;
+import shadow;
 
 /*
 Why the sky is blue: air scatters blue light more than red. We follow every line of sight, and add up the
@@ -166,6 +167,7 @@ public float3 surface_light(Frame_Constants *f, float3 color, float3 relative, f
 
 	// Surfaces facing up get light from the whole sky, those facing down only what the ground reflects.
 	float3 sunlight = sunlight_at(f, height, slope) * max(dot(normal, f->sun_direction), 0) / PI;
+	if (any(sunlight > 0)) { sunlight *= sun_visible(f, relative); }
 	float3 skylight = skylight_at(height, slope, f->moon_light) * (0.65 + 0.35 * dot(normal, up)) / PI * 1.5;
 	return color * (sunlight + skylight);
 }

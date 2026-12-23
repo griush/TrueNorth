@@ -1,5 +1,6 @@
 import frame;
 import atmosphere;
+import shadow;
 
 struct Plane_Vertex {
 	float3 position; // in the plane's axes
@@ -37,6 +38,15 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	return output;
 }
 
+// For shadows, only the depth counts.
+[shader("vertex")]
+float4 depth_vertex(uint index : SV_VulkanVertexID) : SV_Position {
+	return vertex_main(index).position;
+}
+
+[shader("fragment")]
+void depth_fragment() {}
+
 static const float SHININESS = 300; // the higher, the smaller the reflection of the Sun
 
 [shader("fragment")]
@@ -55,7 +65,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 	// The sky, or the ground, which is a lot darker.
 	float3 seen = skylight_at(f->height, sun, f->moon_light) * lerp(0.2, 1, smoothstep(-0.1, 0.1, upward));
 	seen *= 1.5 / PI;
-	seen += sunlight_at(f, f->height, sun) * pow(saturate(dot(mirrored, f->sun_direction)), SHININESS) * 10;
+	seen += sunlight_at(f, f->height, sun) * pow(saturate(dot(mirrored, f->sun_direction)), SHININESS) * 10 * sun_visible(f, input.relative);
 	light = lerp(light, seen, saturate(mirror));
 
 	Air air = look_through(f, direction, distance);

@@ -1,5 +1,33 @@
 module frame;
 
+public static const int SHADOW_LEVELS = 4;
+public static const int SHADOW_PIXELS = 1024; // width and height of the textures below
+
+// A square of land. Its textures are explained in shaders/shadow.slang.
+public struct Shadow_Level {
+	public float3 center; // relative to the camera
+	public float  size;   // meters
+	public uint   heights;
+	public uint   shadow;
+};
+
+// Must match shadows.odin.
+public struct Shadows {
+	// The squares are all on the same flat plane, and heights are measured from it.
+	public float3 east;
+	public float3 north;
+	public float3 up;
+	public float2 sun_across;   // direction to the Sun on that plane, east and north
+	public float2 sun_slopes;   // meters that light goes down for each meter across, from the top and the bottom of the Sun
+	public Shadow_Level levels[SHADOW_LEVELS];
+
+	public float3 plane_center; // relative to the camera
+	public float3 plane_right;  // these two are at right angles to the direction of the Sun
+	public float3 plane_up;
+	public float  plane_radius; // meters, of a ball around the plane
+	public uint   plane_map;
+};
+
 // What all shaders need to know about this frame. Must match Frame_Constants in scene.odin.
 // All positions are relative to the camera, and all directions are in Earth-fixed axes.
 public struct Frame_Constants {
@@ -42,6 +70,7 @@ public struct Frame_Constants {
 	public uint     colors;         // texture, see terrain/colors.odin
 
 	public float3  *sunlight;       // table, see sunlight_at in atmosphere.slang
+	public Shadows *shadows;        // see `sun_visible` in shadow.slang
 };
 
 // Rotates `v` by quaternion `q`: the usual q * v * conjugate(q), simplified.

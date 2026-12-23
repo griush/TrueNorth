@@ -63,6 +63,7 @@ _Command_Buffer :: struct {
 	buffer:       vk.CommandBuffer,
 	timestamps:   vk.QueryPool, // one for each of `timing_names`, and one for the end of the frame
 	timing_names: [dynamic; MAX_TIMINGS]string,
+	targets:      [dynamic; MAX_COLOR_TARGETS + 1]Texture, // that we are drawing to
 }
 
 @(private)
@@ -511,18 +512,10 @@ _cmd_begin_rendering :: proc(cmd: ^Command_Buffer, size: [2]int, colors: []Color
 	d := &cmd.device.backend
 
 	attachments: [MAX_COLOR_TARGETS]vk.RenderingAttachmentInfo
+	clear(&cmd.backend.targets)
 	for color, i in colors {
-		// If something was already drawn to it this frame, wait for that to finish.
-		_image_barrier(cmd.backend.buffer, vk.ImageMemoryBarrier2{
-			srcStageMask     = {.COLOR_ATTACHMENT_OUTPUT},
-			srcAccessMask    = {.COLOR_ATTACHMENT_WRITE},
-			dstStageMask     = {.COLOR_ATTACHMENT_OUTPUT},
-			dstAccessMask    = {.COLOR_ATTACHMENT_READ, .COLOR_ATTACHMENT_WRITE},
-			oldLayout        = .COLOR_ATTACHMENT_OPTIMAL,
-			newLayout        = .COLOR_ATTACHMENT_OPTIMAL,
-			image            = _get_texture(d, color.texture).image,
-			subresourceRange = _COLOR_RANGE,
-		})
+		_target_barrier(cmd, color.texture, .COLOR_ATTACHMENT_OPTIMAL, color.load_op)
+		append(&cmd.backend.targets, color.texture)
 		attachments[i] = {
 			sType       = .RENDERING_ATTACHMENT_INFO,
 			imageView   = _get_texture(d, color.texture).view,
@@ -544,18 +537,8 @@ _cmd_begin_rendering :: proc(cmd: ^Command_Buffer, size: [2]int, colors: []Color
 			storeOp     = .STORE,
 			clearValue  = {depthStencil = {depth = target.clear_depth}},
 		}
-		// All frames share the texture, so wait until the previous one is done with it. The GPU tests
-		// depth before the fragment shader if it can ("early"), and otherwise after it ("late").
-		_image_barrier(cmd.backend.buffer, vk.ImageMemoryBarrier2{
-			srcStageMask     = {.EARLY_FRAGMENT_TESTS, .LATE_FRAGMENT_TESTS},
-			srcAccessMask    = {.DEPTH_STENCIL_ATTACHMENT_WRITE},
-			dstStageMask     = {.EARLY_FRAGMENT_TESTS, .LATE_FRAGMENT_TESTS},
-			dstAccessMask    = {.DEPTH_STENCIL_ATTACHMENT_READ, .DEPTH_STENCIL_ATTACHMENT_WRITE},
-			oldLayout        = .DEPTH_ATTACHMENT_OPTIMAL if target.load_op == .Load else .UNDEFINED,
-			newLayout        = .DEPTH_ATTACHMENT_OPTIMAL,
-			image            = texture.image,
-			subresourceRange = {aspectMask = {.DEPTH}, levelCount = 1, layerCount = 1},
-		})
+		_target_barrier(cmd, target.texture, .DEPTH_ATTACHMENT_OPTIMAL, target.load_op)
+		append(&cmd.backend.targets, target.texture)
 	}
 
 	area := vk.Rect2D{extent = {u32(size.x), u32(size.y)}}
@@ -588,6 +571,38 @@ _LOAD_OPS := [Load_Op]vk.AttachmentLoadOp{
 @(private)
 _cmd_end_rendering :: proc(cmd: ^Command_Buffer) {
 	vk.CmdEndRendering(cmd.backend.buffer)
+	for target in cmd.backend.targets {
+		if _get_texture(&cmd.device.backend, target).readable { _target_barrier(cmd, target, .SHADER_READ_ONLY_OPTIMAL, .Load) }
+	}
+}
+
+/*
+Between drawing to a texture and reading it, the GPU has to finish the first, and may arrange the pixels differently.
+Frames share their textures, so this also makes it wait until the previous frame is done with it.
+
+The GPU tests depth before the fragment shader if it can ("early"), and otherwise after it ("late").
+*/
+@(private="file")
+_target_barrier :: proc(cmd: ^Command_Buffer, target: Texture, layout: vk.ImageLayout, load_op: Load_Op) {
+	DRAWING :: vk.PipelineStageFlags2{.COLOR_ATTACHMENT_OUTPUT, .EARLY_FRAGMENT_TESTS, .LATE_FRAGMENT_TESTS}
+	READING :: vk.PipelineStageFlags2{.VERTEX_SHADER, .FRAGMENT_SHADER}
+	WRITES  :: vk.AccessFlags2{.COLOR_ATTACHMENT_WRITE, .DEPTH_STENCIL_ATTACHMENT_WRITE}
+	READS   :: vk.AccessFlags2{.COLOR_ATTACHMENT_READ, .DEPTH_STENCIL_ATTACHMENT_READ}
+
+	t      := _get_texture(&cmd.device.backend, target)
+	before := t.layout if t.readable else .COLOR_ATTACHMENT_OPTIMAL
+	to_read := layout == .SHADER_READ_ONLY_OPTIMAL
+	_image_barrier(cmd.backend.buffer, vk.ImageMemoryBarrier2{
+		srcStageMask     = DRAWING if to_read else DRAWING + READING,
+		srcAccessMask    = WRITES,
+		dstStageMask     = READING if to_read else DRAWING,
+		dstAccessMask    = {.SHADER_SAMPLED_READ} if to_read else READS + WRITES,
+		oldLayout        = before if load_op == .Load || !t.readable else .UNDEFINED, // that loses the contents, which is faster
+		newLayout        = layout,
+		image            = t.image,
+		subresourceRange = {aspectMask = {.DEPTH} if t.depth else {.COLOR}, levelCount = 1, layerCount = 1},
+	})
+	t.layout = layout
 }
 
 @(private)

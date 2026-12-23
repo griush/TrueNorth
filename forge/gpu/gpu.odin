@@ -128,6 +128,8 @@ Format :: enum {
 	RGBA8_Srgb,
 	R8_Unorm,  // one channel, such as the shapes of letters
 	BC1_Srgb,  // compressed, 8 bytes for each block of 4 x 4 pixels. Shaders read it like any other.
+	R32_Float, // plain numbers instead of colors, for calculating with
+	RG32_Float,
 	D32_Float, // for depth only
 }
 
@@ -185,7 +187,8 @@ Depth_Target :: struct {
 
 /*
 With `pixels`, a texture for shaders to read: rows from top to bottom, without gaps between them.
-Without, a depth target. Other combinations are not supported yet.
+Without, a target to draw to. Shaders can read it after the `cmd_end_rendering` that drew it. Until then it has no
+defined contents.
 
 "Mipmaps" are smaller versions of the same image, each half the size of the one before, rounded down. Without them
 a texture that is far away flickers, as each pixel on the screen then picks one of many in the texture. They come
@@ -204,6 +207,7 @@ Sampler :: enum u32 {
 	Linear_Clamp,  // a mix of the 4 closest pixels
 	Linear_Repeat, // the texture repeats itself forever
 }
+// There is one more, only for `sample_shadow` in bindless.slang.
 
 @(require_results)
 device_create :: proc(desc: Device_Desc, allocator := context.allocator) -> (device: ^Device, err: Error) {
@@ -318,10 +322,12 @@ buffer_address :: proc(device: ^Device, buffer: Buffer) -> Address {
 @(require_results)
 texture_create :: proc(device: ^Device, desc: Texture_Desc) -> (texture: Texture, err: Error) {
 	assert(desc.size.x > 0 && desc.size.y > 0, "texture size must be positive")
-	if desc.format == .D32_Float {
-		assert(desc.pixels == nil, "depth textures cannot be created with contents")
+	assert(desc.format != .Unknown, "texture needs a format")
+	if desc.pixels == nil {
+		assert(desc.format != .BC1_Srgb, "cannot draw to a compressed texture")
+		assert(desc.mipmaps <= 1, "targets with mipmaps are not supported yet")
 	} else {
-		assert(desc.format != .Unknown, "texture needs a format")
+		assert(desc.format != .D32_Float, "depth textures cannot be created with contents")
 		assert(desc.mipmaps <= 1 || max(desc.size.x, desc.size.y) >> uint(desc.mipmaps - 1) > 0, "too many mipmaps for this size")
 		expected, size := 0, desc.size
 		for _ in 0..<max(desc.mipmaps, 1) {
@@ -345,7 +351,8 @@ image_bytes :: proc(format: Format, size: [2]int) -> int {
 	case .Unknown:                                             return 0
 	case .R8_Unorm:                                            return size.x * size.y
 	case .BGRA8_Unorm, .BGRA8_Srgb, .RGBA8_Unorm, .RGBA8_Srgb: return size.x * size.y * 4
-	case .D32_Float:                                           return size.x * size.y * 4
+	case .R32_Float, .D32_Float:                               return size.x * size.y * 4
+	case .RG32_Float:                                          return size.x * size.y * 8
 	case .BC1_Srgb:                                            return (size.x + 3) / 4 * ((size.y + 3) / 4) * 8
 	}
 	return 0

@@ -2,6 +2,7 @@ module sea;
 
 import frame;
 import atmosphere;
+import shadow;
 
 static const float3 WATER = float3(0.012, 0.035, 0.06);
 static const float3 LAKE  = float3(0.014, 0.034, 0.036); // and rivers: a bit greener
@@ -108,7 +109,7 @@ public float3 water_light(Frame_Constants *f, float3 relative, float3 color) {
 	float3 up        = normalize(stretch(relative) + f->stretched_up * f->stretched_radius);
 	float3 sun       = f->sun_direction;
 	float  slope     = dot(up, sun);
-	float3 sunlight  = sunlight_at(f, 0, slope);
+	float3 sunlight  = sunlight_at(f, 0, slope) * sun_visible(f, relative);
 	float3 light     = color * (sunlight * max(slope, 0) / 3.14159 * 2 + skylight_at(0, slope, f->moon_light));
 
 	// Water mirrors the sky, more so at a shallow angle, and waves blur the Sun into a bright patch.

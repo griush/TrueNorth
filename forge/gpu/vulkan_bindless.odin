@@ -21,6 +21,7 @@ _Bindless :: struct {
 	pool:     vk.DescriptorPool,      // the memory it comes from
 	set:      vk.DescriptorSet,
 	samplers: [Sampler]vk.Sampler,
+	shadow:   vk.Sampler,
 }
 
 @(private)
@@ -42,6 +43,17 @@ _bindless_create :: proc(d: ^_Device) -> Error {
 		}, nil, &sampler)) or_return
 	}
 
+	_check(vk.CreateSampler(d.logical, &vk.SamplerCreateInfo{
+		sType         = .SAMPLER_CREATE_INFO,
+		magFilter     = .LINEAR,
+		minFilter     = .LINEAR,
+		addressModeU  = .CLAMP_TO_EDGE,
+		addressModeV  = .CLAMP_TO_EDGE,
+		addressModeW  = .CLAMP_TO_EDGE,
+		compareEnable = true,
+		compareOp     = .GREATER_OR_EQUAL,
+	}, nil, &b.shadow)) or_return
+
 	bindings := [?]vk.DescriptorSetLayoutBinding{
 		{
 			binding         = 0,
@@ -56,10 +68,18 @@ _bindless_create :: proc(d: ^_Device) -> Error {
 			stageFlags         = {.VERTEX, .FRAGMENT},
 			pImmutableSamplers = raw_data(&b.samplers),
 		},
+		{
+			binding            = 2,
+			descriptorType     = .SAMPLER,
+			descriptorCount    = 1,
+			stageFlags         = {.VERTEX, .FRAGMENT},
+			pImmutableSamplers = &b.shadow,
+		},
 	}
 	// Not every place in the array has a texture, and we can fill free places while the GPU uses others.
 	flags := [len(bindings)]vk.DescriptorBindingFlags{
 		{.PARTIALLY_BOUND, .UPDATE_AFTER_BIND, .UPDATE_UNUSED_WHILE_PENDING},
+		{},
 		{},
 	}
 	_check(vk.CreateDescriptorSetLayout(d.logical, &vk.DescriptorSetLayoutCreateInfo{
@@ -76,7 +96,7 @@ _bindless_create :: proc(d: ^_Device) -> Error {
 
 	sizes := [?]vk.DescriptorPoolSize{
 		{type = .SAMPLED_IMAGE, descriptorCount = MAX_TEXTURES},
-		{type = .SAMPLER,       descriptorCount = len(Sampler)},
+		{type = .SAMPLER,       descriptorCount = len(Sampler) + 1},
 	}
 	_check(vk.CreateDescriptorPool(d.logical, &vk.DescriptorPoolCreateInfo{
 		sType         = .DESCRIPTOR_POOL_CREATE_INFO,
@@ -101,6 +121,7 @@ _bindless_destroy :: proc(d: ^_Device) {
 	for sampler in d.bindless.samplers {
 		vk.DestroySampler(d.logical, sampler, nil)
 	}
+	vk.DestroySampler(d.logical, d.bindless.shadow, nil)
 }
 
 @(private)
