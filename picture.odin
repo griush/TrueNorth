@@ -113,7 +113,8 @@ Picture :: struct {
 }
 
 // 16 bits for each color, up to 65504, and most precise near 0.
-WORLD_FORMAT :: gpu.Format.RGBA16_Float
+// With 16 bits, the smallest step is about as large as all the light on the ground at night.
+WORLD_FORMAT :: gpu.Format.RGBA32_Float
 
 @(private="file") METER_SIZE :: [2]int{64, 36}
 @(private="file") DAY_EXPOSURE :: 0.55

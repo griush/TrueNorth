@@ -68,7 +68,7 @@ float meter_fragment(Varyings input) : SV_Target {
 	for (int y = 0; y < 4; y++) {
 		for (int x = 0; x < 4; x++) {
 			float2 uv = input.uv + (float2(x, y) - 1.5) / 4 / METER_SIZE;
-			sum += log2(clamp(luminance(sample_texture_mipmap(constants.image, Sampler.Linear_Clamp, uv, 0).rgb), 1e-5, 64));
+			sum += log2(clamp(luminance(sample_texture_mipmap(constants.image, Sampler.Linear_Clamp, uv, 0).rgb), 1e-9, 64));
 		}
 	}
 	return sum / 16;
@@ -211,10 +211,9 @@ float4 show_fragment(Varyings input) : SV_Target {
 	float exposure = constants.exposure;
 	if (constants.automatic != 0) {
 		float used = used_to();
-		// The darker, the harder it gets to see more: a night must not become a day.
-		const float LIMIT = 13; // stops, of which we never get all
-		float stops = (DAY - used) * constants.adaptation;
-		exposure *= exp2(stops > 0 ? LIMIT * (1 - exp(-stops / LIMIT)) : stops);
+		// With a full Moon we get to about 13 stops. Without one there's a limit to what eyes can do, so the ground stays black.
+		const float LIMIT = 18.5;
+		exposure *= exp2(min((DAY - used) * constants.adaptation, LIMIT));
 
 		// Each part of an eye also adapts a bit by itself, so we can see what is in a shadow while the sky is bright. The
 		// regions are very blurry, or there would be a bright line around every mountain.
@@ -223,7 +222,7 @@ float4 show_fragment(Varyings input) : SV_Target {
 
 		// In the dark, only the cells in our eyes that don't see color still work. They prefer blue: a red
 		// flower turns black at night before its leaves do.
-		float dark  = (1 - smoothstep(-9.5, -5.5, used)) * constants.night;
+		float dark  = (1 - smoothstep(-17, -7, used)) * constants.night;
 		float seen  = dot(color, float3(0.06, 0.5, 0.44));
 		color       = lerp(color, seen * float3(0.93, 0.99, 1.14), dark);
 	}

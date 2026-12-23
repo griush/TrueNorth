@@ -110,8 +110,8 @@ Frame_Constants :: struct {
 	shadows:          gpu.Address,
 }
 
-// Of a full Moon, compared to the Sun. Really it's 1 / 400,000, but a screen can't show anything that dark.
-MOONLIGHT :: 0.004
+// Of a full Moon, compared to the Sun.
+MOONLIGHT :: 1.0 / 400_000
 
 Light_Tables :: struct {
 	sun: Sunlight_Table,
@@ -368,10 +368,12 @@ frame_constants :: proc(camera: Camera, now: astronomy.Time, screen: [2]int) -> 
 	c.moon_rotation = {f32(to_moon.x), f32(to_moon.y), f32(to_moon.z), f32(to_moon.w)}
 	// Really it's always equally bright. But at night, eyes adapt to the Moon and to the landscape at the same time, each in its own
 	// part of the image. Ours adapt to everything at once, so the Moon would become a white spot.
-	c.moon_brightness = f32(math.lerp(0.25, 1.2, math.smoothstep(-0.2, 0.05, linalg.dot(sun, here.up))))
-	// The half that faces the Sun is lit, and we see more of it the further the two are apart in the sky.
+	night := math.smoothstep(0.02, -0.22, linalg.dot(sun, here.up))
+	c.moon_brightness = f32(1.2 * math.pow(2, -11 * night))
+	// The half that faces the Sun is lit, and we see more of it the further the two are apart in the sky. A half Moon only gives
+	// about a tenth of the light of a full one, as the shadows of its mountains and rocks are longer.
 	full        := (1 - linalg.dot(sun, moon)) / 2
-	c.moon_light = f32(MOONLIGHT * full * full)
+	c.moon_light = f32(MOONLIGHT * full * full * full)
 
 	c.season = f32(season(now))
 	for i in 0..<3 {

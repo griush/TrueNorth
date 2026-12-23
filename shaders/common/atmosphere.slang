@@ -30,7 +30,8 @@ static const float TOP    = 100000;  // height where we stop looking for air
 
 static const float3 RAYLEIGH = float3(5.8, 13.5, 33.1) * 1e-6; // scattered per meter, at sea level
 static const float  MIE      = 4e-6;
-static const float3 OZONE    = float3(0.65, 1.88, 0.085) * 1e-6; // absorbed per meter, at 25 km
+// Absorbed per meter, at 25 km. Red is for 610 nm, like the red of a screen. Deeper reds pass more easily, but with those, dusk is purple.
+static const float3 OZONE    = float3(2.5, 1.88, 0.085) * 1e-6;
 
 public static const float PI       = 3.14159265;
 static const float3 SUNLIGHT = float3(20); // above the atmosphere. In our own unit: everything else is relative to this.
@@ -95,8 +96,8 @@ float3 sky_at(Frame_Constants *f, float height, float slope) {
 	return SUNLIGHT * lerp(low, high, y - row);
 }
 
-// From all stars together, and from the air itself, which glows a little. It's much more than in reality, or you'd see nothing.
-public static const float3 NIGHT_SKY = float3(0.0035, 0.004, 0.0045);
+// From all stars together, and from the air itself, which glows a little. About 1 / 150 of the light of a full Moon.
+public static const float3 NIGHT_SKY = float3(3.0e-7, 3.3e-7, 3.6e-7);
 
 // By day, moonlight is too weak to matter.
 bool is_dark(float sun_slope) { return sun_slope < 0.05; }
@@ -107,7 +108,7 @@ public float3 skylight_at(Frame_Constants *f, float height, float3 up) {
 	float3 light = sky_at(f, height, slope) + NIGHT_SKY;
 	// Real air has more dust than ours. It scatters some sunlight in all colors, so shadows are lighter and not that blue. With
 	// this, the sky gives about 11% of all light on a clear day. Measurements say 10 to 15%.
-	light += sunlight_at(f, height, slope) * (max(slope, 0) * 0.05 * exp(-height / 2000));
+	light += sunlight_at(f, height, slope) * (max(slope, 0) * 0.05 * exp(-max(height, 0) / 2000));
 	if (is_dark(slope)) { light += f->moon_light * sky_at(f, height, dot(up, f->moon_direction)); }
 	return light;
 }
@@ -175,7 +176,8 @@ public Air look_through(Frame_Constants *frame, float3 direction, float distance
 	// near the ground.
 	float at_end = smoothstep(3000, 20000, height - height_after(height, slope, end));
 
-	float3 air = 0;
+	float3 air   = 0;
+	float2 above_shadow = shadows ? shadow_edge(frame->shadows, 0) : 0;
 	for (int i = 0; i < steps; i++) {
 		float from = float(i) / steps, to = float(i + 1) / steps;
 		from = lerp(from * from, from * (2 - from), at_end) * end;
@@ -192,7 +194,18 @@ public Air look_through(Frame_Constants *frame, float3 direction, float distance
 		float3 sunlight = sunlight_at(frame, h, s);
 		float3 around   = sky_at(frame, h, s);
 		around += (around + sunlight * max(s, 0)) * GROUND_REFLECTS;
-		if (shadows) { sunlight *= terrain_shadow(frame->shadows, direction * (t / scale)); }
+		if (shadows) {
+			// Not just "is the middle in the shadow?", as then the edge of a shadow in the air is a hard line. Between two points,
+			// the height above the shadow changes about evenly, so we know which part of the way is in the light.
+			const int PIECES = 3;
+			float lit = 0;
+			for (int j = 1; j <= PIECES; j++) {
+				float2 next = shadow_edge(frame->shadows, direction * (lerp(from, to, float(j) / PIECES) / scale));
+				lit += part_above(above_shadow, next);
+				above_shadow = next;
+			}
+			sunlight *= lit / PIECES;
+		}
 		result.light += above * sunlight * (RAYLEIGH * here.x * rayleigh_phase + MIE * here.y * mie_phase);
 
 		if (dark) {

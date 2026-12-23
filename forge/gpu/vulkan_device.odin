@@ -413,6 +413,7 @@ _FORMATS := [Format]vk.Format{
 	.R8_Unorm    = .R8_UNORM,
 	.BC1_Srgb    = .BC1_RGB_SRGB_BLOCK,
 	.RGBA16_Float = .R16G16B16A16_SFLOAT,
+	.RGBA32_Float = .R32G32B32A32_SFLOAT,
 	.R32_Float   = .R32_SFLOAT,
 	.RG32_Float  = .R32G32_SFLOAT,
 	.D32_Float   = .D32_SFLOAT,

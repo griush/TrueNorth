@@ -14,7 +14,7 @@ ATMOSPHERE_RADIUS :: 6_378_137.0
 ATMOSPHERE_TOP    :: 100_000.0
 RAYLEIGH          :: [3]f64{5.8e-6, 13.5e-6, 33.1e-6}
 MIE               :: 4e-6
-OZONE             :: [3]f64{0.65e-6, 1.88e-6, 0.085e-6}
+OZONE             :: [3]f64{2.5e-6, 1.88e-6, 0.085e-6}
 
 SUNLIGHT_HEIGHTS :: 64
 SUNLIGHT_SLOPES  :: 256

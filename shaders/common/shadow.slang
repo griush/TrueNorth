@@ -41,6 +41,35 @@ public float terrain_shadow(Shadows *s, float3 relative) {
 	return light;
 }
 
+// For the air: how many meters a point is above the edge of the shadow (below is negative), and how blurry that edge is.
+public float2 shadow_edge(Shadows *s, float3 relative) {
+	float2 edge_at = 0;
+	float  left = 1;
+	for (int i = 0; i < SHADOW_LEVELS; i++) {
+		Shadow_Level level = s->levels[i];
+		float3 from = relative - level.center;
+		float2 at   = float2(dot(from, s->east), dot(from, s->north)) / level.size;
+		float  edge = max(abs(at.x), abs(at.y));
+		if (edge >= 0.49) { continue; }
+
+		float2 heights = sample_texture_mipmap(level.shadow, Sampler.Linear_Clamp, float2(0.5 + at.x, 0.5 - at.y), 0).xy;
+		float  blur    = max(heights.y - heights.x, level.size / SHADOW_PIXELS) / 2;
+		float  amount  = left * smoothstep(0.49, 0.42, edge);
+		// Where nothing makes a shadow, the edge is 10,000 km down. That would spoil the averages.
+		edge_at += amount * float2(clamp(dot(from, s->up) - (heights.x + heights.y) / 2, -5000, 5000), min(blur, 1000));
+		left    -= amount;
+		if (left < 0.001) { break; }
+	}
+	return edge_at + left * float2(5000, 0);
+}
+
+// Which part of the way between two points is above the edge.
+public float part_above(float2 a, float2 b) {
+	float blur = max((a.y + b.y) / 2, 1);
+	float low  = min(a.x, b.x) - blur, high = max(a.x, b.x) + blur;
+	return saturate(high / (high - low));
+}
+
 // The plane: an image of how far its parts are from the Sun, as seen from there. What is behind them is in the shadow.
 float plane_shadow(Shadows *s, float3 sun, float3 relative) {
 	const float SUN_RADIUS = 0.00465; // as an angle: this many meters for every meter to the plane

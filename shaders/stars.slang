@@ -21,8 +21,8 @@ struct Varyings {
 	float3 color    : COLOR;
 };
 
-// How bright they are compared to the Sun is far from reality, but so is our night, or you would see nothing.
-static const float STARLIGHT = 0.1;
+// Real stars are points, and ours are whole pixels. So this is not their real brightness, but what looks right in a dark night.
+static const float STARLIGHT = 1e-4;
 
 // A small square for every star.
 [shader("vertex")]
@@ -44,7 +44,7 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	// day, but not in space.
 	float3 direction = rotate(f->stars_rotation, star.direction);
 	Air    air       = look_through(f, direction, 1e12, 12, false);
-	float3 visible   = air.transmitted * exp(-150 * dot(air.light, float3(0.2, 0.7, 0.1)));
+	float3 visible   = air.transmitted * exp(-1e5 * max(dot(air.light, float3(0.2, 0.7, 0.1)), 0));
 
 	// The Moon hides stars, and so does the Earth, also where its terrain is not loaded yet.
 	float3 moon = f->moon_direction;
