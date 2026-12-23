@@ -199,3 +199,36 @@ colors_are_at_the_right_place :: proc(t: ^testing.T) {
 	testing.expectf(t, superior.b > superior.r && superior.r < 0.2, "Lake Superior: %v", superior)
 	testing.expectf(t, siberia.r < 0.45,                            "Siberia: %v", siberia)
 }
+
+// Compression loses nothing, whatever is in it.
+@(test)
+shore_compresses :: proc(t: ^testing.T) {
+	shore, back := new(Shore), new(Shore)
+	defer free(shore)
+	defer free(back)
+	for &s, i in shore { s = i8(clamp((i % STRIDE - 100) * 3, -128, 127)) if i % 7 != 0 else i8(i % 256 - 128) }
+	compressed, err := shore_compress(shore)
+	defer delete(compressed)
+	testing.expect_value(t, err, nil)
+	testing.expect_value(t, shore_decompress(compressed, back), nil)
+	testing.expect(t, shore^ == back^)
+	free_all(context.temp_allocator)
+}
+
+// From only land and sea, we find a straight coast halfway between the samples.
+@(test)
+shore_of_old_files :: proc(t: ^testing.T) {
+	header := Header{height_offset = -1050, height_scale = 0.1875}
+	heights, shore := new(Heights), new(Shore)
+	defer free(heights)
+	defer free(shore)
+	COAST :: 100 // the last sample in the sea
+	for &h, i in heights { h = height_to_sample(header, 0 if i % STRIDE <= COAST else 5) }
+	shore_from_heights(header, heights, shore)
+	for x in 0..<STRIDE {
+		meters := shore_to_meters(shore[50 * STRIDE + x], 20)
+		expected := clamp((f64(x) - COAST - 0.5) * 20, -320, 320)
+		testing.expectf(t, abs(meters - expected) <= 2.6, "%d: %f instead of %f", x, meters, expected)
+	}
+	free_all(context.temp_allocator)
+}

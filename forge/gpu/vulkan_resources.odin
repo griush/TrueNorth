@@ -41,6 +41,9 @@ _Texture :: struct {
 	image:    vk.Image,
 	memory:   vk.DeviceMemory, // zero for the images of a swapchain, which owns them
 	view:     vk.ImageView, // how to interpret the image; most of Vulkan wants this rather than the image
+	target:   vk.ImageView, // only the largest mipmap, to draw to. Zero if there is only one.
+	size:     [2]int,
+	mipmaps:  int,
 }
 
 @(private)
@@ -157,6 +160,8 @@ _texture_create :: proc(device: ^Device, desc: Texture_Desc) -> (handle: Texture
 	t: _Texture
 	t.readable = true
 	t.depth    = is_depth
+	t.size     = desc.size
+	t.mipmaps  = max(desc.mipmaps, 1)
 	defer if err != nil { _texture_free(d, &t) }
 
 	_check(vk.CreateImage(d.logical, &vk.ImageCreateInfo{
@@ -168,7 +173,7 @@ _texture_create :: proc(device: ^Device, desc: Texture_Desc) -> (handle: Texture
 		arrayLayers = 1,
 		samples     = {._1},
 		tiling      = .OPTIMAL, // the driver arranges the pixels as it likes, usually in small tiles
-		usage       = {.SAMPLED, .TRANSFER_DST} if desc.pixels != nil else {.SAMPLED, .DEPTH_STENCIL_ATTACHMENT} if is_depth else {.SAMPLED, .COLOR_ATTACHMENT},
+		usage       = {.SAMPLED, .TRANSFER_DST} if desc.pixels != nil else {.SAMPLED, .DEPTH_STENCIL_ATTACHMENT} if is_depth else {.SAMPLED, .COLOR_ATTACHMENT} if t.mipmaps == 1 else {.SAMPLED, .COLOR_ATTACHMENT, .TRANSFER_SRC, .TRANSFER_DST},
 	}, nil, &t.image)) or_return
 
 	requirements: vk.MemoryRequirements
@@ -191,6 +196,16 @@ _texture_create :: proc(device: ^Device, desc: Texture_Desc) -> (handle: Texture
 		format           = _FORMATS[desc.format],
 		subresourceRange = {aspectMask = {.DEPTH} if is_depth else {.COLOR}, levelCount = vk.REMAINING_MIP_LEVELS, layerCount = 1},
 	}, nil, &t.view)) or_return
+
+	if desc.pixels == nil && t.mipmaps > 1 {
+		_check(vk.CreateImageView(d.logical, &vk.ImageViewCreateInfo{
+			sType            = .IMAGE_VIEW_CREATE_INFO,
+			image            = t.image,
+			viewType         = .D2,
+			format           = _FORMATS[desc.format],
+			subresourceRange = {aspectMask = {.COLOR}, levelCount = 1, layerCount = 1},
+		}, nil, &t.target)) or_return
+	}
 
 	if desc.pixels != nil {
 		_upload_pixels(device, t.image, desc) or_return
@@ -297,6 +312,7 @@ _texture_destroy :: proc(device: ^Device, handle: Texture) {
 @(private)
 _texture_free :: proc(d: ^_Device, t: ^_Texture) {
 	vk.DestroyImageView(d.logical, t.view, nil)
+	vk.DestroyImageView(d.logical, t.target, nil)
 	vk.DestroyImage(d.logical, t.image, nil)
 	vk.FreeMemory(d.logical, t.memory, nil)
 }

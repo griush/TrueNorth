@@ -69,11 +69,15 @@ ground_load :: proc(ground: ^Ground, slot: ^Slot, out: ^Terrain_Tile) -> terrain
 		if parts == 0 {
 			header = region.header
 			terrain.region_read_tile(region, slot.tile, &out.heights) or_return
+			ground_read_shore(region, slot.tile, &out.heights, &out.shore) or_return
 		} else {
 			other := new(terrain.Heights, context.temp_allocator)
 			terrain.region_read_tile(region, slot.tile, other) or_return
+			other_shore := new(terrain.Shore, context.temp_allocator)
+			ground_read_shore(region, slot.tile, other, other_shore) or_return
 			for &h, i in out.heights {
 				if h == terrain.NO_DATA {
+					out.shore[i] = other_shore[i]
 					h = terrain.height_to_sample(header, terrain.sample_to_height(region.header, other[i]))
 				}
 			}
@@ -88,7 +92,7 @@ ground_load :: proc(ground: ^Ground, slot: ^Slot, out: ^Terrain_Tile) -> terrain
 		}
 	}
 	if slot.tile.level > terrain.WORLD_MAX_LEVEL {
-		ground_blend_with_world(ground, header, slot.tile, &out.heights) or_return
+		ground_blend_with_world(ground, header, slot.tile, &out.heights, &out.shore) or_return
 	}
 
 	lowest, highest := terrain.NO_DATA, u16(0)
@@ -127,8 +131,16 @@ ground_load :: proc(ground: ^Ground, slot: ^Slot, out: ^Terrain_Tile) -> terrain
 	spacing := terrain.level_spacing(slot.tile.level)
 	out.height_offset = header.height_offset
 	out.height_scale  = header.height_scale
+	out.spacing       = f32(spacing)
 	out.skirt         = f32(spacing * 2) // enough for slopes of 45 degrees, next to a tile that is one level coarser
 	slot.radius      += spacing * 2
+	return nil
+}
+
+@(private="file")
+ground_read_shore :: proc(region: terrain.Region, tile: terrain.Tile, heights: ^terrain.Heights, shore: ^terrain.Shore) -> terrain.Error {
+	if terrain.region_has_shore(region, tile) { return terrain.region_read_shore(region, tile, shore) }
+	terrain.shore_from_heights(region.header, heights, shore)
 	return nil
 }
 
@@ -140,7 +152,7 @@ Where the region has no data at all, it's only the world.
 BLEND_DISTANCE :: 10_000 // m
 
 @(private="file")
-ground_blend_with_world :: proc(ground: ^Ground, header: terrain.Header, tile: terrain.Tile, heights: ^terrain.Heights) -> terrain.Error {
+ground_blend_with_world :: proc(ground: ^Ground, header: terrain.Header, tile: terrain.Tile, heights: ^terrain.Heights, shore: ^terrain.Shore) -> terrain.Error {
 	// Most tiles are not near an edge. Checking that at some points is enough, as areas are rectangles.
 	needed := slice.contains(heights[:], terrain.NO_DATA)
 	STEP :: terrain.QUADS / 8
@@ -155,11 +167,12 @@ ground_blend_with_world :: proc(ground: ^Ground, header: terrain.Header, tile: t
 	parent := terrain.Tile{tile.face, terrain.WORLD_MAX_LEVEL, tile.x >> levels, tile.y >> levels}
 	corner := [2]f64{f64(tile.x - (parent.x << levels)), f64(tile.y - (parent.y << levels))} * terrain.QUADS
 	size   := f64(u32(1) << levels) // of a sample of the parent, in our samples
+	spacing := terrain.level_spacing(tile.level)
 
 	world         := ground.regions[0]
 	world_heights := new(terrain.Heights, context.temp_allocator)
 	terrain.region_read_tile(world, parent, world_heights) or_return
-	// 1 for land and 0 for sea. In between we need to know where the coast is, as in terrain.slang.
+	// 1 for land and 0 for sea. In between, the coast is where it's a half.
 	land := new(terrain.Heights, context.temp_allocator)
 	for &l, i in land { l = 1 if terrain.sample_to_height(world.header, world_heights[i]) != 0 else 0 }
 	LAND :: terrain.Header{height_offset = 0, height_scale = 1}
@@ -167,6 +180,7 @@ ground_blend_with_world :: proc(ground: ^Ground, header: terrain.Header, tile: t
 	for y in -terrain.BORDER..=terrain.QUADS + terrain.BORDER {
 		for x in -terrain.BORDER..=terrain.QUADS + terrain.BORDER {
 			sample := &heights[terrain.sample_index(x, y)]
+			coast  := &shore[terrain.sample_index(x, y)]
 			here   := [2]f64{f64(x), f64(y)}
 			amount := 0.0 // of the region
 			if sample^ != terrain.NO_DATA {
@@ -176,14 +190,19 @@ ground_blend_with_world :: proc(ground: ^Ground, header: terrain.Header, tile: t
 
 			// At the coast this goes down to 0, or it would be a cliff.
 			in_parent    := (corner + here) / size
-			above_coast  := clamp(terrain.height_in_tile(LAND, land, in_parent) * 2 - 1, 0, 1)
+			is_land      := terrain.height_in_tile(LAND, land, in_parent) * 2 - 1
+			above_coast  := clamp(is_land, 0, 1)
 			world_height := terrain.height_in_tile(world.header, world_heights, in_parent) * above_coast
 			height       := world_height
+			REACH        :: 16 // in samples, as in `terrain.Shore`
+			from_coast   := clamp(is_land / 2 * size, -REACH, REACH) * spacing
 			if amount > 0 {
 				region_height := terrain.sample_to_height(header, sample^)
 				height = math.lerp(world_height, region_height, amount)
-				if (region_height if amount > 0.5 else world_height) == 0 { height = 0 } // stays sea
+				from_coast = math.lerp(from_coast, terrain.shore_to_meters(coast^, spacing), amount) // the coast moves gradually too
 			}
+			coast^ = terrain.shore_from_meters(from_coast, spacing)
+			height = 0 if coast^ < 0 else math.sign(height) * max(abs(height), 0.2) if height != 0 else 0.2
 			sample^ = terrain.height_to_sample(header, height)
 		}
 	}

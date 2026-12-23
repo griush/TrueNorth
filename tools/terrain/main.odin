@@ -16,7 +16,7 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 
-USAGE :: `Makes terrain for fsim from Copernicus heights, ESA WorldCover ground cover and OpenStreetMap runways, which it downloads.
+USAGE :: `Makes terrain for fsim from Copernicus heights, ESA WorldCover ground cover, and OpenStreetMap coastlines and runways, which it downloads.
 
 	terrain <south> <west> <north> <east> <file> [level]
 		Makes a region file. The area is in degrees. Each level more is twice as detailed and up to 4 times as
@@ -110,9 +110,10 @@ generate :: proc(area: terrain.Area, path: string, level: u8) -> (ok: bool) {
 	defer delete(tiles)
 
 	// These stay in memory until the program ends.
-	source := Region_Source{{new([180][360]Square)}, {new([60][120]Cover_Square)}, nil}
+	source := Region_Source{{new([180][360]Square)}, {new([60][120]Cover_Square)}, nil, {}}
 	list := osm_airports(area) or_return // first, as it's quick and may fail
 	load(source.heights, area, level) or_return
+	source.coast = coast_load(area) or_return
 	cover_load(source.cover, area, level) or_return
 
 	source.runways = runways_fit(source.heights, list)
@@ -133,18 +134,26 @@ Region_Source :: struct {
 	heights: Source,
 	cover:   Cover_Source,
 	runways: []airports.Shape,
+	coast:   Coast,
 }
 
 Tile_Layers :: struct {
 	heights:   terrain.Heights,
 	cover:     terrain.Cover_Map,
 	has_cover: bool,
+	shore:     terrain.Shore,
+	has_shore: bool,
 }
 
 region_tile :: proc(source: ^Region_Source, header: terrain.Header, tile: terrain.Tile, out: ^Tile_Layers) -> (has_data: bool) {
 	tile_heights(&source.heights, header, tile, &out.heights) or_return
 	out.has_cover = tile_cover(source.cover, tile, &out.cover)
+	coast_into_tile(&source.coast, header, tile, out)
 	runways_into_tile(source.runways, header, tile, out)
+	// A runway on a pier.
+	sea := terrain.height_to_sample(header, 0)
+	for &s, i in out.shore { if out.heights[i] != sea { s = max(s, 0) } }
+	out.has_shore = true
 	return true
 }
 
@@ -175,7 +184,7 @@ write_region :: proc(
 
 	parallel(len(tiles), os.get_processor_core_count(), &job, proc(job: ^Job, index: int) {
 		layers := new(Tile_Layers, context.temp_allocator)
-		heights, cover: []u8
+		heights, cover, shore: []u8
 		err: terrain.Error
 		has_data := job.make_tile(job.source, job.writer.header, job.tiles[index], layers)
 		if has_data {
@@ -185,9 +194,14 @@ write_region :: proc(
 			cover, err = terrain.cover_compress(&layers.cover, context.temp_allocator)
 		}
 
+		if has_data && err == nil && layers.has_shore {
+			shore, err = terrain.shore_compress(&layers.shore, context.temp_allocator)
+		}
+
 		sync.guard(&job.mutex)
 		if err == nil && has_data { err = terrain.writer_add(&job.writer, job.tiles[index], .Heights, heights) }
 		if err == nil && cover != nil { err = terrain.writer_add(&job.writer, job.tiles[index], .Cover, cover) }
+		if err == nil && shore != nil { err = terrain.writer_add(&job.writer, job.tiles[index], .Shore, shore) }
 		if err != nil { job.err = err }
 		job.done += 1
 		if job.done % 500 == 0 { fmt.printfln("  %d", job.done) }
@@ -329,8 +343,8 @@ info :: proc(path: string, place: []string) -> (ok: bool) {
 					for part, layer in parts { size[layer] += int(part.size) }
 				}
 			}
-			fmt.printfln("Level %2d: a height every %6.0f m, %5d tiles, %6.1f MB, ground cover %6.1f MB", level,
-				terrain.level_spacing(u8(level)), count, f64(size[.Heights]) / 1e6, f64(size[.Cover]) / 1e6)
+			fmt.printfln("Level %2d: a height every %6.0f m, %5d tiles, %6.1f MB, ground cover %6.1f MB, shore %5.1f MB", level,
+				terrain.level_spacing(u8(level)), count, f64(size[.Heights]) / 1e6, f64(size[.Cover]) / 1e6, f64(size[.Shore]) / 1e6)
 		}
 		for tile, parts in region.tiles {
 			if parts[.Airports].size == 0 { continue }
@@ -354,6 +368,8 @@ info :: proc(path: string, place: []string) -> (ok: bool) {
 	defer free(heights)
 	cover := new(terrain.Cover_Map)
 	defer free(cover)
+	shore := new(terrain.Shore)
+	defer free(shore)
 	for level := int(h.max_level); level >= int(h.min_level); level -= 1 {
 		tile, sample := terrain.tile_at(earth.location_degrees(latitude, longitude, 0), u8(level))
 		if terrain.region_read_tile(region, tile, heights) != nil { continue }
@@ -361,7 +377,12 @@ info :: proc(path: string, place: []string) -> (ok: bool) {
 		if terrain.region_read_cover(region, tile, cover) == nil {
 			type = cover[terrain.cover_index(int(math.round(sample.x * 2)), int(math.round(sample.y * 2)))]
 		}
-		fmt.printfln("Level %2d: %.1f m, %v", level, terrain.height_in_tile(h, heights, sample), type)
+		fmt.printf("Level %2d: %.1f m, %v", level, terrain.height_in_tile(h, heights, sample), type)
+		if terrain.region_read_shore(region, tile, shore) == nil {
+			step := shore[terrain.sample_index(int(math.round(sample.x)), int(math.round(sample.y)))]
+			fmt.printf(", %.0f m from the coast", terrain.shore_to_meters(step, terrain.level_spacing(tile.level)))
+		}
+		fmt.println()
 	}
 	return true
 }

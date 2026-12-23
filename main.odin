@@ -210,7 +210,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			look := [2]f64{input.value(controls, Action.Look_X), input.value(controls, Action.Look_Y)}
 			camera_chase(&camera, &chase_direction, plane, look, dt)
 		}
-		camera_stay_above(&camera, &ground)
+		camera_stay_above(&camera, &ground, graphics.sea)
 
 		// Our only instruments, as there is no cockpit.
 		title_age += dt

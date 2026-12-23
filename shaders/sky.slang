@@ -7,6 +7,7 @@ import frame;
 import bindless;
 import atmosphere;
 import sea;
+import waves;
 
 // The surface of the Sun. It should be 300000: 20 of sunlight, from such a small circle. But this is the most our image can
 // hold, with some space left for the rest.
@@ -67,10 +68,13 @@ float4 fragment_main(Varyings input) : SV_Target {
 
 	float3    relative = input.direction * max(distance, 1e-3);
 	Sea_Point point    = sea_point(f, relative);
+	float2    place    = water_place(f, relative);
+	float2    place_x  = ddx(place), place_y = ddy(place);
 
 	float3 light = 0;
 	if (distance > f->near) {
-		light = sea_light(f, relative, point);
+		light = light_below(f, relative, 20, 0, true, point);
+		if (length(place) > f->sea->reach) light = water_light(f, relative, light, place, place_x, place_y, 1, 0, min(length(place_x), length(place_y)));
 	} else {
 		distance = -1;
 

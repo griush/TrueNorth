@@ -173,10 +173,12 @@ look_around :: proc(direction, up: [3]f64, look: [2]f64) -> [3]f64 {
 	return flat * math.cos(elevation) + up * math.sin(elevation)
 }
 
-// Moves the camera up if it's in the ground.
-camera_stay_above :: proc(camera: ^Camera, ground: ^Ground) {
+// Moves the camera up if it's in the ground, or in a wave.
+camera_stay_above :: proc(camera: ^Camera, ground: ^Ground, sea: Sea_State) {
 	MARGIN :: 1.5 // m
-	if below := ground_height(ground, camera.position) + MARGIN - earth.height(camera.position); below > 0 {
+	height := ground_height(ground, camera.position)
+	if height == 0 { height = sea_wave_height(sea) * 0.7 }
+	if below := height + MARGIN - earth.height(camera.position); below > 0 {
 		camera.position += earth.axes(camera.position).up * below
 	}
 }

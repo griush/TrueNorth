@@ -30,7 +30,7 @@ _bindless_create :: proc(d: ^_Device) -> Error {
 
 	for &sampler, kind in b.samplers {
 		filter: vk.Filter               = .NEAREST if kind == .Nearest_Clamp else .LINEAR
-		address: vk.SamplerAddressMode  = .REPEAT  if kind == .Linear_Repeat else .CLAMP_TO_EDGE
+		address: vk.SamplerAddressMode  = .REPEAT  if kind == .Linear_Repeat || kind == .Sharp_Repeat else .CLAMP_TO_EDGE
 		_check(vk.CreateSampler(d.logical, &vk.SamplerCreateInfo{
 			sType        = .SAMPLER_CREATE_INFO,
 			magFilter    = filter,
@@ -39,6 +39,8 @@ _bindless_create :: proc(d: ^_Device) -> Error {
 			addressModeU = address,
 			addressModeV = address,
 			addressModeW = address,
+			anisotropyEnable = kind == .Sharp_Repeat,
+			maxAnisotropy    = 8,
 			maxLod       = vk.LOD_CLAMP_NONE,
 		}, nil, &sampler)) or_return
 	}

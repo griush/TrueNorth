@@ -64,14 +64,17 @@ keeps a tiny but extremely bright Sun from deciding everything.
 */
 [shader("fragment")]
 float meter_fragment(Varyings input) : SV_Target {
-	float sum = 0;
+	float sum = 0, light = 0;
 	for (int y = 0; y < 4; y++) {
 		for (int x = 0; x < 4; x++) {
 			float2 uv = input.uv + (float2(x, y) - 1.5) / 4 / METER_SIZE;
-			sum += log2(clamp(luminance(sample_texture_mipmap(constants.image, Sampler.Linear_Clamp, uv, 0).rgb), 1e-9, 64));
+			float  bright = clamp(luminance(sample_texture_mipmap(constants.image, Sampler.Linear_Clamp, uv, 0).rgb), 1e-9, 64);
+			sum   += log2(bright);
+			light += bright;
 		}
 	}
-	return sum / 16;
+	// The Sun in space is so small that the black around it would win, and then it would blind us.
+	return max(sum / 16, log2(light / 16) - 3);
 }
 
 [shader("fragment")]

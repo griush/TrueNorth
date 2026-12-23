@@ -7,7 +7,7 @@ public static const int SHADOW_PIXELS = 1024; // width and height of the texture
 public struct Shadow_Level {
 	public float3 center; // relative to the camera
 	public float  size;   // meters
-	public uint   heights;
+	public uint   heights; // and how far each point is from the coast, in meters: negative is in the sea
 	public uint   shadow;
 };
 
@@ -29,6 +29,31 @@ public struct Shadows {
 
 	public uint   show_terrain;
 	public uint   show_plane;
+};
+
+public static const int WAVE_SQUARES = 3;
+public static const int WAVE_PIXELS  = 256; // width and height of the textures below
+
+// A square of water that repeats forever. Its textures are explained in shaders/waves.slang.
+public struct Wave_Square {
+	public float2 start;   // where the camera is in it, from 0 to 1
+	public float  size;    // meters
+	public uint   offsets;
+	public uint   slopes;
+};
+
+// Must match Sea in sea.odin.
+public struct Sea {
+	public Wave_Square squares[WAVE_SQUARES];
+	public float  time;        // s
+	public float  wave_height; // m, from trough to crest, of the highest third of the waves: the usual way to say it
+	public float  roughness;   // of the ripples that are too small for the squares, as in Wave_Surface
+	public float  foam;
+	public float  reach;       // m. Until there, the water is a real surface with waves. Beyond, it's only a color on the terrain.
+	public float  middle;      // direction where the camera looks, in radians from north to east
+	public float  width;       // and how far to both sides we need water
+	public uint   mirror;      // texture: the sky, see shaders/sky_mirror.slang
+	public float  use_mirror;  // 0 in space, where the sky above the water isn't what is above the camera
 };
 
 // What all shaders need to know about this frame. Must match Frame_Constants in scene.odin.
@@ -53,6 +78,7 @@ public struct Frame_Constants {
 	// The camera's place on the map, for the grid.
 	public float3   east;
 	public float3   local_up;
+	public float3   north;
 	public float3   from_axis;      // direction away from the Earth's axis
 	public float    axis_distance;  // of the point at sea level below the camera
 	public float    normal_radius;
@@ -79,6 +105,7 @@ public struct Frame_Constants {
 	public float3  *skylight;       // the same, for sky_at
 	public uint     sea_grid;       // draw lines on it
 	public Shadows *shadows;        // see `sun_visible` in shadow.slang
+	public Sea     *sea;
 };
 
 // Rotates `v` by quaternion `q`: the usual q * v * conjugate(q), simplified.

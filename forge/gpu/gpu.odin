@@ -195,7 +195,7 @@ defined contents.
 
 "Mipmaps" are smaller versions of the same image, each half the size of the one before, rounded down. Without them
 a texture that is far away flickers, as each pixel on the screen then picks one of many in the texture. They come
-after each other in `pixels`, the largest first.
+after each other in `pixels`, the largest first. Of a target, you only draw to the largest: `cmd_make_mipmaps` makes the others.
 */
 Texture_Desc :: struct {
 	size:    [2]int,
@@ -209,6 +209,7 @@ Sampler :: enum u32 {
 	Nearest_Clamp, // the closest pixel, and the ones at the edge continue forever
 	Linear_Clamp,  // a mix of the 4 closest pixels
 	Linear_Repeat, // the texture repeats itself forever
+	Sharp_Repeat,  // the same, but not blurry at a shallow angle, like a road in the distance ("anisotropic"). Slower.
 }
 // There is one more, only for `sample_shadow` in bindless.slang.
 
@@ -326,12 +327,12 @@ buffer_address :: proc(device: ^Device, buffer: Buffer) -> Address {
 texture_create :: proc(device: ^Device, desc: Texture_Desc) -> (texture: Texture, err: Error) {
 	assert(desc.size.x > 0 && desc.size.y > 0, "texture size must be positive")
 	assert(desc.format != .Unknown, "texture needs a format")
+	assert(desc.mipmaps <= 1 || max(desc.size.x, desc.size.y) >> uint(desc.mipmaps - 1) > 0, "too many mipmaps for this size")
 	if desc.pixels == nil {
 		assert(desc.format != .BC1_Srgb, "cannot draw to a compressed texture")
-		assert(desc.mipmaps <= 1, "targets with mipmaps are not supported yet")
+		assert(desc.mipmaps <= 1 || desc.format != .D32_Float, "depth textures cannot have mipmaps")
 	} else {
 		assert(desc.format != .D32_Float, "depth textures cannot be created with contents")
-		assert(desc.mipmaps <= 1 || max(desc.size.x, desc.size.y) >> uint(desc.mipmaps - 1) > 0, "too many mipmaps for this size")
 		expected, size := 0, desc.size
 		for _ in 0..<max(desc.mipmaps, 1) {
 			expected += image_bytes(desc.format, size)
@@ -436,6 +437,12 @@ cmd_copy_buffer :: proc(cmd: ^Command_Buffer, from: Buffer, from_offset: int, to
 	assert(!cmd.is_rendering, "cannot copy between cmd_begin_rendering and cmd_end_rendering")
 	assert(size > 0 && from_offset >= 0 && to_offset >= 0, "nothing to copy, or from outside of the buffer")
 	_cmd_copy_buffer(cmd, from, from_offset, to, to_offset, size)
+}
+
+// Makes the smaller versions of a target, from what was drawn to it. Not while rendering.
+cmd_make_mipmaps :: proc(cmd: ^Command_Buffer, texture: Texture) {
+	assert(!cmd.is_rendering, "cannot make mipmaps between cmd_begin_rendering and cmd_end_rendering")
+	_cmd_make_mipmaps(cmd, texture)
 }
 
 cmd_set_pipeline :: proc(cmd: ^Command_Buffer, pipeline: Pipeline) {

@@ -88,7 +88,7 @@ shadows_create :: proc(s: ^Shadow_Maps, device: ^gpu.Device) -> gpu.Error {
 		shader         = #load("build/shaders/terrain.spv", []u32),
 		vertex_entry   = "height_vertex",
 		fragment_entry = "height_fragment",
-		color_formats  = {.R32_Float},
+		color_formats  = {.RG32_Float}, // height, and how far the coast is
 		depth_format   = .D32_Float,
 		depth_compare  = .Greater,
 		depth_write    = true,
@@ -112,7 +112,7 @@ shadows_create :: proc(s: ^Shadow_Maps, device: ^gpu.Device) -> gpu.Error {
 	s.depth = gpu.texture_create(device, {size = size, format = .D32_Float}) or_return
 	s.plane = gpu.texture_create(device, {size = PLANE_SHADOW_PIXELS, format = .D32_Float}) or_return
 	for &level in s.levels {
-		level.heights = gpu.texture_create(device, {size = size, format = .R32_Float}) or_return
+		level.heights = gpu.texture_create(device, {size = size, format = .RG32_Float}) or_return
 		level.shadow  = gpu.texture_create(device, {size = size, format = .RG32_Float}) or_return
 	}
 	for &buffer in s.buffers { buffer = gpu.buffer_create(device, size_of(Shadow_Data)) or_return }
@@ -196,7 +196,7 @@ shadows_draw :: proc(s: ^Shadow_Maps, ground: ^Ground, frame: gpu.Frame, camera:
 		index := first - i
 		level := s.levels[index]
 		gpu.cmd_begin_rendering(cmd, size,
-			{{texture = level.heights, load_op = .Clear, clear_color = {-1e6, 0, 0, 0}}},
+			{{texture = level.heights, load_op = .Clear, clear_color = {-1e6, -1000, 0, 0}}},
 			gpu.Depth_Target{texture = s.depth, load_op = .Clear},
 		)
 		gpu.cmd_set_pipeline(cmd, s.heights_pipeline)

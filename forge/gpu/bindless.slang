@@ -13,10 +13,11 @@ public enum Sampler : uint {
 	Nearest_Clamp,
 	Linear_Clamp,
 	Linear_Repeat,
+	Sharp_Repeat,
 };
 
 [[vk::binding(0, 0)]] Texture2D<float4> textures[];
-[[vk::binding(1, 0)]] SamplerState      samplers[3];
+[[vk::binding(1, 0)]] SamplerState      samplers[4];
 [[vk::binding(2, 0)]] SamplerComparisonState shadow_sampler;
 
 // GPUs run many pixels at once and assume they all read the same texture. NonUniformResourceIndex
@@ -28,6 +29,11 @@ public float4 sample_texture(uint texture, Sampler sampler, float2 uv) {
 // For when the GPU can't work out which mipmap to use. 0 is the full size, 1 half of it, and 1.5 a mix of 1 and 2.
 public float4 sample_texture_mipmap(uint texture, Sampler sampler, float2 uv, float mipmap) {
 	return textures[NonUniformResourceIndex(texture)].SampleLevel(samplers[uint(sampler)], uv, mipmap);
+}
+
+// For inside of an `if`: there the GPU can't compare with the neighboring pixels. `dx` and `dy` are ddx(uv) and ddy(uv), from outside.
+public float4 sample_texture_gradient(uint texture, Sampler sampler, float2 uv, float2 dx, float2 dy) {
+	return textures[NonUniformResourceIndex(texture)].SampleGrad(samplers[uint(sampler)], uv, dx, dy);
 }
 
 /*

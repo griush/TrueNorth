@@ -21,7 +21,7 @@ pieces together, and fills in what is missing.
 @(rodata)
 OVERPASS := [?]string{"https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter"} // by volunteers
 OSM_CACHE  :: "data/cache/openstreetmap"
-OSM_NOTICE :: `Airports: © OpenStreetMap contributors, available under the Open Database License. See openstreetmap.org/copyright.`
+OSM_NOTICE :: `Coastlines and airports: © OpenStreetMap contributors, available under the Open Database License. See openstreetmap.org/copyright.`
 
 SHORTEST_RUNWAY :: 250 // m. Shorter ones are for model planes.
 
@@ -45,7 +45,7 @@ osm_download :: proc(filter, path: string, area: terrain.Area) -> (elements: []O
 			}}, context.temp_allocator)
 			if err == nil && state.exit_code == 0 { break }
 			if try == TRIES - 1 || err != nil {
-				fmt.eprintfln("cannot download airports from OpenStreetMap, as its servers are often busy. Try again later. %s %v", strings.trim_space(string(message)), err)
+				fmt.eprintfln("cannot download from OpenStreetMap, as its servers are often busy. Try again later. %s %v", strings.trim_space(string(message)), err)
 				return
 			}
 			fmt.println("  a server is busy, trying another...")

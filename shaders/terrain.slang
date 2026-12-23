@@ -6,6 +6,7 @@ import atmosphere;
 import sea;
 import ground_color;
 import noise;
+import waves;
 
 // As in terrain/tile.odin.
 static const int QUADS   = 256;
@@ -31,9 +32,11 @@ struct Terrain_Tile {
 	float  height_offset;
 	float  height_scale;
 	float  skirt;         // meters
+	float  spacing;       // meters between heights
 	float  detail[POINTS * POINTS]; // from 0 at the edge of a region to 1 well inside it
 	uint   heights[(STRIDE * STRIDE + 1) / 2]; // two u16 in each
 	uint   cover[(COVER_STRIDE * COVER_STRIDE + 3) / 4]; // four u8 in each, see terrain/cover.odin
+	uint   shore[(STRIDE * STRIDE + 3) / 4];   // four i8 in each, see terrain/shore.odin
 };
 
 struct Terrain_Constants {
@@ -54,13 +57,42 @@ struct Varyings {
 	float  height   : HEIGHT;
 	float2 at       : AT;       // in the tile, from 0 to QUADS
 	float  detail   : DETAIL;
-	float  land     : LAND;     // 1 for land, 0 for sea, and in between next to a coast
+	float  shore    : SHORE;    // meters to the coast, negative in the sea
 };
 
 uint sample(Terrain_Tile *tile, int2 at) {
 	uint i    = (at.y + BORDER) * STRIDE + at.x + BORDER;
 	uint pair = tile->heights[i / 2];
 	return (i & 1) != 0 ? pair >> 16 : pair & 0xFFFF;
+}
+
+// Meters to the coast.
+float shore_at(Terrain_Tile *tile, int2 at) {
+	uint i = (at.y + BORDER) * STRIDE + at.x + BORDER;
+	int  s = int(tile->shore[i / 4] << (24 - i % 4 * 8)) >> 24;
+	return (s + 0.5) * tile->spacing / 8;
+}
+
+/*
+Nobody measured the bottom of the sea for us, so it only depends on how far the coast is. Below 11 m you can't see it anyway.
+
+Where the coast is steep, the bottom next to it must be too, or the terrain would come out of the water at the wrong place.
+*/
+float bottom_at(Terrain_Tile *tile, int2 at, float shore) {
+	float depth = min(-shore * 0.06, 13);
+	if (shore > -1.5 * tile->spacing && all(at >= 0) && all(at <= QUADS)) {
+		float slope = 0, count = 0;
+		for (int i = 0; i < 4; i++) {
+			int2  n    = at + int2(i == 0 ? 1 : i == 1 ? -1 : 0, i == 2 ? 1 : i == 3 ? -1 : 0);
+			float land = shore_at(tile, n);
+			uint  s    = sample(tile, n);
+			if (land < 0 || s == NO_DATA) continue;
+			slope += clamp((tile->height_offset + tile->height_scale * s) / land, 0.01, 1);
+			count += 1;
+		}
+		if (count > 0) depth = -shore * slope / count;
+	}
+	return -min(depth, 13);
 }
 
 float height_or(Terrain_Tile *tile, int2 at, float otherwise) {
@@ -76,8 +108,7 @@ float parent_height(int2 at, float otherwise) {
 	return (height_or(p, a, otherwise) + height_or(p, int2(b.x, a.y), otherwise) + height_or(p, int2(a.x, b.y), otherwise) + height_or(p, b, otherwise)) / 4;
 }
 
-[shader("vertex")]
-Varyings vertex_main(uint index : SV_VulkanVertexID) {
+Varyings terrain_vertex(uint index, bool below_water) {
 	Terrain_Tile *tile = constants.tile;
 
 	// After the vertices of the surface come those of the skirt.
@@ -105,7 +136,7 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	float2 squared = float2(lerp(dot(b - a, b - a), dot(d - c, d - c), t.y), lerp(dot(c - a, c - a), dot(d - b, d - b), t.x));
 	float2 bulge   = t * (1 - t) * squared / (2 * EARTH_RADIUS);
 	float height = height_or(tile, at, 0);
-	float land   = height != 0 ? 1 : 0; // only the sea is at exactly 0, see terrain/region.odin
+	float shore  = shore_at(tile, at);
 	float drop   = is_skirt ? tile->skirt : 0;
 
 	// How the surface moves for one step in x and y. The normal is at right angles to both.
@@ -125,10 +156,14 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 		float2 s;
 		s.x    = (parent_height(at + int2(2, 0), h) - parent_height(at - int2(2, 0), h)) / 4;
 		s.y    = (parent_height(at + int2(0, 2), h) - parent_height(at - int2(0, 2), h)) / 4;
-		land   = lerp(land, h != 0 ? 1 : 0, change);
+		int2  p = at + constants.corner;
+		int2  c = p >> 1, e = (p + 1) >> 1;
+		float s2 = (shore_at(constants.parent, c) + shore_at(constants.parent, int2(e.x, c.y)) + shore_at(constants.parent, int2(c.x, e.y)) + shore_at(constants.parent, e)) / 4;
+		shore  = lerp(shore, s2, change);
 		height = lerp(height, h, change);
 		slope  = lerp(slope, s, change);
 	}
+	if (below_water && shore < 0) height = min(bottom_at(tile, at, shore), 0);
 	step_x += up * slope.x;
 	step_y += up * slope.y;
 
@@ -139,9 +174,12 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	output.height   = height;
 	output.at       = at;
 	output.detail   = lerp(lerp(tile->detail[i], tile->detail[i + 1], t.x), lerp(tile->detail[i + POINTS], tile->detail[i + POINTS + 1], t.x), t.y);
-	output.land     = land;
+	output.shore    = shore;
 	return output;
 }
+
+[shader("vertex")]
+Varyings vertex_main(uint index : SV_VulkanVertexID) { return terrain_vertex(index, true); }
 
 uint cover_type(int2 at) {
 	at = clamp(at + COVER_BORDER, 0, COVER_STRIDE - 1);
@@ -192,8 +230,15 @@ float4 fragment_main(Varyings input) : SV_Target {
 	float3    light;
 	float2    dx = ddx(input.at) * 2, dy = ddy(input.at) * 2; // here, for the same reason as `sea_point`
 
-	// The coast is halfway between a sample on land and one in the sea.
-	if (input.land > 0.5) {
+	// Where we look through the surface of the sea. We see its bottom further away.
+	bool   is_sea  = input.shore < 0;
+	float  through = is_sea ? hit_sea(f, input.relative) : -1;
+	float3 surface = input.relative * (through > 0 ? min(through, 1) : 1);
+	float2 place   = water_place(f, surface);
+	float2 place_x = ddx(place), place_y = ddy(place);
+	float  pixel   = min(length(place_x), length(place_y));
+
+	if (!is_sea) {
 		float3 normal = normalize(input.normal);
 		float  slope  = acos(clamp(dot(normal, normalize(input.up)), -1, 1));
 
@@ -204,10 +249,26 @@ float4 fragment_main(Varyings input) : SV_Target {
 		Ground_Cover cover = cover_at(f, input, dx, dy);
 		float water  = 0;
 		float3 color = ground_color(f, input.relative, satellite_color(f, point), cover, input.height, slope, shade, normalize(input.up).z, water);
+
+		// Sand next to the sea, darker where waves make it wet. Not in harbors.
+		float town  = dot(cover.amounts, float4(cover.types == 5));
+		float beach = smoothstep(16, 5, input.shore) * smoothstep(4, 1.5, input.height) * (1 - smoothstep(0.15, 0.35, slope)) * input.detail * (1 - town);
+		if (beach > 0) {
+			color = lerp(color, sand() * lerp(0.45, 1, smoothstep(1, 6, input.shore)), beach);
+			water *= 1 - beach;
+		}
 		light = surface_light(f, color, input.relative, normal);
-		if (water > 0) { light = lerp(light, water_light(f, input.relative, water_color(input.height)), water); }
+		if (water > 0) {
+			float3 below = light_below(f, input.relative, 20, 0, false, point);
+			light = lerp(light, water_light(f, input.relative, below, place, place_x, place_y, 0.35, 0, pixel), water);
+		}
 	} else {
-		light = sea_light(f, input.relative, point);
+		light = light_below(f, surface, max(-input.height, 0), sand(), true, point);
+		// Further than the surface with real waves (sea_surface.slang), we draw everything here.
+		if (length(place) > f->sea->reach) {
+			float foam = surf(f, surface, place, -input.shore, 1, pixel);
+			light = water_light(f, surface, light, place, place_x, place_y, 1, foam, pixel);
+		}
 	}
 
 	float distance = length(input.relative);
@@ -218,16 +279,16 @@ float4 fragment_main(Varyings input) : SV_Target {
 // For shadows: how high it is, seen from above. See shadows.odin.
 struct Height_Varyings {
 	float4 position : SV_Position;
-	float  height   : HEIGHT;
+	float2 height   : HEIGHT;   // and how far the coast is
 };
 
 [shader("vertex")]
 Height_Varyings height_vertex(uint index : SV_VulkanVertexID) {
-	Varyings v = vertex_main(index);
-	return { v.position, dot(v.relative, constants.frame->local_up) };
+	Varyings v = terrain_vertex(index, false);
+	return { v.position, float2(dot(v.relative, constants.frame->local_up), v.shore) };
 }
 
 [shader("fragment")]
-float height_fragment(Height_Varyings input) : SV_Target {
+float2 height_fragment(Height_Varyings input) : SV_Target {
 	return input.height;
 }

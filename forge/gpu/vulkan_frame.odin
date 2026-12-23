@@ -516,9 +516,10 @@ _cmd_begin_rendering :: proc(cmd: ^Command_Buffer, size: [2]int, colors: []Color
 	for color, i in colors {
 		_target_barrier(cmd, color.texture, .COLOR_ATTACHMENT_OPTIMAL, color.load_op)
 		append(&cmd.backend.targets, color.texture)
+		texture := _get_texture(d, color.texture)
 		attachments[i] = {
 			sType       = .RENDERING_ATTACHMENT_INFO,
-			imageView   = _get_texture(d, color.texture).view,
+			imageView   = texture.target if texture.target != 0 else texture.view,
 			imageLayout = .COLOR_ATTACHMENT_OPTIMAL,
 			loadOp      = _LOAD_OPS[color.load_op],
 			storeOp     = .STORE,
@@ -600,9 +601,62 @@ _target_barrier :: proc(cmd: ^Command_Buffer, target: Texture, layout: vk.ImageL
 		oldLayout        = before if load_op == .Load || !t.readable else .UNDEFINED, // that loses the contents, which is faster
 		newLayout        = layout,
 		image            = t.image,
-		subresourceRange = {aspectMask = {.DEPTH} if t.depth else {.COLOR}, levelCount = 1, layerCount = 1},
+		subresourceRange = {aspectMask = {.DEPTH} if t.depth else {.COLOR}, levelCount = vk.REMAINING_MIP_LEVELS, layerCount = 1},
 	})
 	t.layout = layout
+}
+
+// A "blit" copies an image while changing its size. Each mipmap comes from the one before, so they have to wait for each other.
+@(private)
+_cmd_make_mipmaps :: proc(cmd: ^Command_Buffer, texture: Texture) {
+	t := _get_texture(&cmd.device.backend, texture)
+	assert(t.target != 0 && t.layout == .SHADER_READ_ONLY_OPTIMAL, "draw to it first, and it must have mipmaps")
+
+	READING :: vk.PipelineStageFlags2{.VERTEX_SHADER, .FRAGMENT_SHADER, .COMPUTE_SHADER}
+	size := t.size
+	for mipmap in 1..<t.mipmaps {
+		_image_barrier(cmd.backend.buffer, vk.ImageMemoryBarrier2{
+			srcStageMask     = READING if mipmap == 1 else {.BLIT},
+			srcAccessMask    = {} if mipmap == 1 else {.TRANSFER_WRITE},
+			dstStageMask     = {.BLIT},
+			dstAccessMask    = {.TRANSFER_READ},
+			oldLayout        = .SHADER_READ_ONLY_OPTIMAL if mipmap == 1 else .TRANSFER_DST_OPTIMAL,
+			newLayout        = .TRANSFER_SRC_OPTIMAL,
+			image            = t.image,
+			subresourceRange = {aspectMask = {.COLOR}, baseMipLevel = u32(mipmap - 1), levelCount = 1, layerCount = 1},
+		})
+		_image_barrier(cmd.backend.buffer, vk.ImageMemoryBarrier2{
+			srcStageMask     = READING,
+			dstStageMask     = {.BLIT},
+			dstAccessMask    = {.TRANSFER_WRITE},
+			oldLayout        = .UNDEFINED,
+			newLayout        = .TRANSFER_DST_OPTIMAL,
+			image            = t.image,
+			subresourceRange = {aspectMask = {.COLOR}, baseMipLevel = u32(mipmap), levelCount = 1, layerCount = 1},
+		})
+		half := mipmap_size(size)
+		vk.CmdBlitImage(cmd.backend.buffer, t.image, .TRANSFER_SRC_OPTIMAL, t.image, .TRANSFER_DST_OPTIMAL, 1, &vk.ImageBlit{
+			srcSubresource = {aspectMask = {.COLOR}, mipLevel = u32(mipmap - 1), layerCount = 1},
+			srcOffsets     = {{}, {i32(size.x), i32(size.y), 1}},
+			dstSubresource = {aspectMask = {.COLOR}, mipLevel = u32(mipmap), layerCount = 1},
+			dstOffsets     = {{}, {i32(half.x), i32(half.y), 1}},
+		}, .LINEAR)
+		size = half
+	}
+	finish :: proc(cmd: ^Command_Buffer, t: ^_Texture, layout: vk.ImageLayout, first, count: int) {
+		_image_barrier(cmd.backend.buffer, vk.ImageMemoryBarrier2{
+			srcStageMask     = {.BLIT},
+			srcAccessMask    = {.TRANSFER_WRITE},
+			dstStageMask     = READING,
+			dstAccessMask    = {.SHADER_SAMPLED_READ},
+			oldLayout        = layout,
+			newLayout        = .SHADER_READ_ONLY_OPTIMAL,
+			image            = t.image,
+			subresourceRange = {aspectMask = {.COLOR}, baseMipLevel = u32(first), levelCount = u32(count), layerCount = 1},
+		})
+	}
+	finish(cmd, t, .TRANSFER_SRC_OPTIMAL, 0, t.mipmaps - 1)
+	finish(cmd, t, .TRANSFER_DST_OPTIMAL, t.mipmaps - 1, 1)
 }
 
 @(private)

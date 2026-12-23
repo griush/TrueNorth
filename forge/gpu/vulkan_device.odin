@@ -266,7 +266,7 @@ _check_physical :: proc(physical: vk.PhysicalDevice, properties: vk.PhysicalDevi
 	   !features.v12.descriptorBindingPartiallyBound || !features.v12.descriptorBindingSampledImageUpdateAfterBind ||
 	   !features.v12.descriptorBindingUpdateUnusedWhilePending ||
 	   !features.v13.dynamicRendering || !features.v13.synchronization2 ||
-	   !features.base.features.shaderInt64 || !features.base.features.textureCompressionBC {
+	   !features.base.features.shaderInt64 || !features.base.features.textureCompressionBC || !features.base.features.samplerAnisotropy {
 		return
 	}
 
@@ -299,6 +299,7 @@ _create_logical :: proc(device: ^Device) -> Error {
 	_features_chain(&features)
 	features.base.features.shaderInt64 = true // for doing arithmetic on GPU pointers
 	features.base.features.textureCompressionBC = true // BC1. Every desktop graphics card has it.
+	features.base.features.samplerAnisotropy = true // .Sharp_Repeat
 	features.v12.bufferDeviceAddress   = true // GPU pointers
 	features.v12.timelineSemaphore     = true // see _Swapchain.timeline
 	features.v12.scalarBlockLayout     = true // structs have the same layout in shaders and in Odin

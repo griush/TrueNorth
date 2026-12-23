@@ -82,6 +82,7 @@ Frame_Constants :: struct {
 
 	east:             [3]f32,
 	local_up:         [3]f32,
+	north:            [3]f32,
 	from_axis:        [3]f32,
 	axis_distance:    f32,
 	normal_radius:    f32,
@@ -108,6 +109,7 @@ Frame_Constants :: struct {
 	skylight:         gpu.Address,
 	sea_grid:         b32,
 	shadows:          gpu.Address,
+	sea:              gpu.Address,
 }
 
 // Of a full Moon, compared to the Sun.
@@ -145,6 +147,7 @@ Scene :: struct {
 	frame_constants: [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
 	plane_vertices:  [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
 	shadows:        Shadow_Maps,
+	sea:            Sea_Renderer,
 	picture:        Picture,
 	depth:          gpu.Texture,
 	depth_size:     [2]int,
@@ -208,6 +211,7 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format) -> (scene: 
 	scene.moon = moon_create(device) or_return
 
 	shadows_create(&scene.shadows, device) or_return
+	sea_create(&scene.sea, device) or_return
 	picture_create(&scene.picture, device, screen_format) or_return
 	for &buffer in scene.frame_constants {
 		buffer = gpu.buffer_create(device, size_of(Frame_Constants)) or_return
@@ -231,7 +235,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Cam
 		scene.depth_size = frame.size
 	}
 
-	constants := frame_constants(camera, now, frame.size)
+	constants := frame_constants_make(camera, now, frame.size)
 	constants.sunlight = gpu.buffer_address(scene.device, scene.sunlight)
 	constants.skylight = constants.sunlight + gpu.Address(offset_of(Light_Tables, sky))
 	constants.sea_grid = b32(graphics.sea_grid)
@@ -257,6 +261,9 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Cam
 	gpu.cmd_time(cmd, "Shadows")
 	sun := linalg.normalize(astronomy.sun_position(now) - camera.position)
 	constants.shadows = shadows_draw(&scene.shadows, ground, frame, camera, sun, plane_constants, plane, graphics)
+
+	gpu.cmd_time(cmd, "Waves")
+	constants.sea = sea_update(&scene.sea, frame, constants, camera, now, graphics.sea, dt)
 	copy(gpu.buffer_bytes(scene.device, buffer), mem.ptr_to_bytes(&constants))
 
 	gpu.cmd_time(cmd, "Boxes")
@@ -304,6 +311,9 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Cam
 	gpu.cmd_push_constants(cmd, &stars_constants)
 	gpu.cmd_draw(cmd, len(STARS) * 6)
 
+	gpu.cmd_time(cmd, "Sea")
+	sea_draw(&scene.sea, cmd, frame_address)
+
 	// What is transparent comes last, as it mixes with what is behind it.
 	gpu.cmd_time(cmd, "Propeller")
 	plane_constants.vertices += gpu.Address(plane.solid * size_of(Plane_Vertex))
@@ -319,7 +329,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Cam
 }
 
 // Everything that needs the precision of f64 is calculated here, so that shaders only get small numbers.
-frame_constants :: proc(camera: Camera, now: astronomy.Time, screen: [2]int) -> (c: Frame_Constants) {
+frame_constants_make :: proc(camera: Camera, now: astronomy.Time, screen: [2]int) -> (c: Frame_Constants) {
 	aspect   := f64(screen.x) / f64(screen.y)
 	axes     := camera_axes(camera)
 	extent   := camera_extent(camera, aspect)
@@ -347,6 +357,7 @@ frame_constants :: proc(camera: Camera, now: astronomy.Time, screen: [2]int) -> 
 	normal_radius    := earth.normal_radius(location.latitude)
 	c.east          = vec3_f32(here.east)
 	c.local_up      = vec3_f32(here.up)
+	c.north         = vec3_f32(here.north)
 	c.from_axis     = {f32(math.cos(location.longitude)), f32(math.sin(location.longitude)), 0}
 	c.axis_distance = f32(normal_radius * cos_lat)
 	c.normal_radius = f32(normal_radius)

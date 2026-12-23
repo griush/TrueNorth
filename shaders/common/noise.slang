@@ -13,7 +13,7 @@ quarter of the size and less influence. Together those look natural, like clouds
 static const int PERIOD = 65536;
 
 // Any mess of multiplications and shifts will do, as long as the result looks random. From 0 to 1.
-float random(int3 corner) {
+public float random(int3 corner) {
 	uint h = uint(corner.x) * 0x8DA6B343u + uint(corner.y) * 0xD8163841u + uint(corner.z) * 0xCB1AB31Fu;
 	h = (h ^ (h >> 15)) * 0x2C1B3C6Du;
 	h ^= h >> 12;

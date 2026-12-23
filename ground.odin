@@ -46,7 +46,7 @@ Ground :: struct {
 	quit:     bool,
 }
 
-SLOTS             :: 1024 // 420 MB, both on the graphics card and in normal memory
+SLOTS             :: 1024 // 490 MB, both on the graphics card and in normal memory
 UPLOADS_PER_FRAME :: 8    // 3 MB
 
 LOADER_THREADS :: 4
@@ -85,11 +85,14 @@ Terrain_Tile :: struct {
 	height_offset: f32,
 	height_scale:  f32,
 	skirt:         f32,
+	spacing:       f32,
 	detail:        [TILE_POINTS * TILE_POINTS]f32,
 	heights:       terrain.Heights,
 	_:             u16, // the shader reads heights in pairs, and their number is odd
 	cover:         terrain.Cover_Map,
 	_:             [3]u8, // and this in groups of 4
+	shore:         terrain.Shore,
+	_:             [3]u8,
 }
 
 Terrain_Constants :: struct {

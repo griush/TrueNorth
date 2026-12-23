@@ -15,6 +15,7 @@ Graphics :: struct {
 	terrain_shadows: bool,
 	plane_shadows:   bool,
 	sea_grid:        bool,
+	sea:             Sea_State,
 }
 
 View :: enum { Eye, Camera }
@@ -52,12 +53,23 @@ LOOKS := [View]Look{
 }
 
 graphics_default :: proc() -> Graphics {
-	return {look = LOOKS[.Eye], automatic = true, field_of_view = 60, terrain_shadows = true, plane_shadows = true, sea_grid = true}
+	return {look = LOOKS[.Eye], automatic = true, field_of_view = 60, terrain_shadows = true, plane_shadows = true, sea = SEA_NORMAL}
 }
 
 graphics_panel :: proc(ui: ^debug_ui.State, g: ^Graphics) {
 	ctx := &ui.ctx
 	if mu.window(ctx, "Graphics", {900, 20, 340, 675}, {.NO_CLOSE}) {
+		if .ACTIVE in mu.header(ctx, "Sea", {.EXPANDED}) {
+			debug_ui.value(ui, "Height of the waves", "%.1f m", sea_wave_height(g.sea))
+			debug_ui.slider(ui, "Wind",       &g.sea.wind,       0, 25,  "%.1f m/s")
+			debug_ui.slider(ui, "Wind from",  &g.sea.wind_from,  0, 360, "%.0f deg")
+			debug_ui.slider(ui, "Swell",      &g.sea.swell,      0, 5,   "%.1f m")
+			debug_ui.slider(ui, "Swell from", &g.sea.swell_from, 0, 360, "%.0f deg")
+			debug_ui.slider(ui, "Exaggerate", &g.sea.height,     0, 3,   "%.2f x")
+			debug_ui.slider(ui, "Sharpness",  &g.sea.sharpness,  0, 1.3, "%.2f")
+			debug_ui.slider(ui, "Foam",       &g.sea.foam,       0, 2,   "%.2f")
+			mu.layout_row(ctx, {-1})
+		}
 		if .ACTIVE in mu.header(ctx, "Picture", {.EXPANDED}) {
 			if debug_ui.dropdown(ui, "Seen by", &g.view, VIEW_NAMES) { g.look = LOOKS[g.view] }
 			debug_ui.dropdown(ui, "Light curve", &g.curve, CURVE_NAMES)
@@ -112,8 +124,7 @@ Picture :: struct {
 	started:        bool, // `adapted` has something in it
 }
 
-// 16 bits for each color, up to 65504, and most precise near 0.
-// With 16 bits, the smallest step is about as large as all the light on the ground at night.
+// 32 bits for each color. With 16 bits, the smallest step is about as large as all the light on the ground at night.
 WORLD_FORMAT :: gpu.Format.RGBA32_Float
 
 @(private="file") METER_SIZE :: [2]int{64, 36}

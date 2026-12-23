@@ -23,9 +23,9 @@ The sea is exactly at height 0, and land never is, as some land is lower than th
 */
 
 MAGIC   :: [4]u8{'F', 'S', 'T', 'R'}
-VERSION :: 3 // increase with every change of the format
+VERSION :: 4 // increase with every change of the format
 
-// Version 1 only had heights, and version 2 had no airports. They are the same otherwise.
+// Version 1 only had heights, version 2 had no airports, and version 3 no shore. They are the same otherwise.
 OLDEST_VERSION :: 1
 
 Header :: struct #packed {
@@ -61,6 +61,7 @@ Layer :: enum u8 {
 	Heights, // every tile has these
 	Cover,
 	Airports, // text, see package airports. Only the tile with the middle of the airport has it, at AIRPORTS_LEVEL.
+	Shore,    // see shore.odin
 }
 
 // Tiles of 78 km, or the most detailed ones if the region has none like that.
@@ -210,6 +211,19 @@ region_read_cover :: proc(region: Region, tile: Tile, cover: ^Cover_Map) -> Erro
 region_has_cover :: proc(region: Region, tile: Tile) -> bool {
 	parts := region.tiles[tile] // not in one expression: that crashes for tiles that aren't there
 	return parts[.Cover].size > 0
+}
+
+// Not every tile has this either: see `shore_from_heights` for those.
+@(require_results)
+region_read_shore :: proc(region: Region, tile: Tile, shore: ^Shore) -> Error {
+	compressed := _region_read_layer(region, tile, .Shore) or_return
+	return shore_decompress(compressed, shore)
+}
+
+@(require_results)
+region_has_shore :: proc(region: Region, tile: Tile) -> bool {
+	parts := region.tiles[tile]
+	return parts[.Shore].size > 0
 }
 
 @(require_results)
