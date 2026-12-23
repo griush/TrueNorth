@@ -21,6 +21,7 @@ State :: struct {
 	velocity:         [3]f64, // m/s, world. Relative to the ground, not to the air.
 	orientation:      quaternion256, // takes body axes to world axes
 	angular_velocity: [3]f64, // rad/s, around the body axes
+	circulation:      [MAX_STRIPS]f64, // m²/s, of every strip. See vortices.odin.
 }
 
 // What the pilot does. A keyboard, joystick, autopilot or network player: the plane can't tell.
@@ -72,16 +73,20 @@ Forces :: struct {
 	stall:                      f64, // how much of the main wing is stalled, 0 to 1
 }
 
-forces :: proc(state: State, model: ^Model, controls: Controls, environment: Environment) -> (f: Forces) {
+// `influence` is only for `step`.
+forces :: proc(state: State, model: ^Model, controls: Controls, environment: Environment, influence: ^Influence = nil) -> (f: Forces) {
 	if model.method == .Simple { return simple_forces(state, model, controls, environment) }
 
 	lift, drag: [3]f64
 	downwash: [3]f64
+	induced: [MAX_STRIPS][3]f64
+	if model.method == .Vortices { induced = induced_velocities(state, model, environment, influence) }
 	for strip, i in model.strips[:model.strip_count] {
 		velocity, air := velocity_through_air(state, strip.position, environment)
-		if i == model.main_strips {
+		velocity -= induced[i]
+		if model.method == .Blade_Elements && i == model.main_strips {
 			// A wing makes lift by pushing air down, and the tail flies in that air. This is how much, far behind an
-			// ideal wing. An estimate, until strips can really affect each other.
+			// ideal wing. An estimate, which Method.Vortices doesn't need.
 			speed := linalg.length(velocity)
 			if speed > 1 { downwash = 4 * lift / (math.PI * air.density * speed * model.wing_span * model.wing_span) }
 		}
@@ -98,6 +103,13 @@ forces :: proc(state: State, model: ^Model, controls: Controls, environment: Env
 	body := -0.5 * air.density * linalg.length(velocity) * velocity * model.body.drag_area
 	drag     += body
 	f.torque += linalg.cross(model.body.position, body)
+	if model.method == .Vortices {
+		// A long body wants to fly sideways. Air pushes on one side of its nose, and on the other side of its tail: together no
+		// force, but a torque, proportional to how much air it moves out of the way. Found by Munk, for airships.
+		LONG_BODY :: 0.85 // 1 if it's infinitely thin, and 0 for a ball
+		across   := [3]f64{velocity.x, 0, velocity.z}
+		f.torque += LONG_BODY * air.density * model.body_volume * velocity.y * linalg.cross([3]f64{0, 1, 0}, -across)
+	}
 
 	velocity, air = velocity_through_air(state, model.engine.position, environment)
 	pull := [3]f64{0, thrust(model.engine, controls.throttle, velocity.y, air.density), 0}
@@ -134,7 +146,14 @@ surface_angle :: proc(surface: Control_Surface, side: f64, controls: Controls) -
 
 // Advances the simulation by `dt`. Always use the same small `dt`, or planes fly differently on every computer.
 step :: proc(state: ^State, model: ^Model, controls: Controls, environment: Environment, dt: f64) {
-	f := forces(state^, model, controls, environment)
+	influence: Influence = ---
+	f := forces(state^, model, controls, environment, &influence)
+	if model.method == .Vortices {
+		WAKE_LENGTH :: 2 // chords to fly until most of the change is there
+		chord    := model.wing_area / model.wing_span
+		airspeed := linalg.length(state.velocity - environment.air.velocity)
+		circulation_advance(state, model, &f, &influence, dt * max(airspeed, 5) / (WAKE_LENGTH * chord))
+	}
 	acceleration := (f.lift + f.drag + f.thrust + f.weight) / model.mass + environment.coriolis
 
 	// "Semi-implicit Euler": first the velocity, and then the position with the *new* velocity. The other

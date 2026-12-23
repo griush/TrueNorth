@@ -103,6 +103,8 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 
 	plane_look := new(Plane_Mesh) // too large for the stack
 	defer free(plane_look)
+	wake := new(flight.Wake) // this too
+	defer free(wake)
 	propeller_angle: f64
 
 	panels: bit_set[Panel] // that are open
@@ -177,6 +179,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		if last_start != sim.starts {
 			// We jumped somewhere else, so go there too, and don't swing around from the old direction.
 			last_start      = sim.starts
+			wake^           = {}
 			input.set_lever(controls, Action.Throttle, sim.controls.throttle)
 			input.set_lever(controls, Action.Trim, (sim.controls.trim + 1) / 2)
 			chase_direction = linalg.quaternion256_mul_vector3(plane.orientation, [3]f64{0, 1, 0})
@@ -200,7 +203,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		title_age += dt
 		if title_age > 0.1 {
 			title_age = 0
-			platform.window_set_title(window, instruments(&sim))
+			platform.window_set_title(window, instruments(&sim, &ground))
 		}
 
 		wait_start := time.tick_now()
@@ -218,7 +221,8 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		plane_mesh(plane_look, &sim.design, sim.controls, propeller_angle, propeller_speed)
 		scene_draw(&scene, &ground, frame, camera, plane_look, plane_origin(sim.model, plane), plane.orientation, sim.time) or_return
 		gpu.cmd_time(frame.cmd, "Lines")
-		draw_forces(lines, force_view, &sim, plane)
+		draw_forces(lines, force_view, &sim, &ground, plane)
+		draw_air(lines, force_view, &sim, &ground, wake, plane, dt)
 		debug_draw.draw(lines, frame, scene.depth, camera_matrix(camera, f64(frame.size.x) / f64(frame.size.y)), camera.position)
 		gpu.cmd_time(frame.cmd, "UI")
 		debug_ui.draw(ui, frame)
@@ -230,10 +234,11 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 }
 
 // Valid until the end of the frame.
-instruments :: proc(sim: ^Simulation) -> string {
+instruments :: proc(sim: ^Simulation, ground: ^Ground) -> string {
 	state := sim.current
-	r := flight.readings(state, environment_at(state).air)
-	stalled := flight.forces(state, &sim.model, sim.controls, environment_at(state)).stall > STALL_WARNING
+	environment := environment_at(state, ground)
+	r := flight.readings(state, environment.air)
+	stalled := flight.forces(state, &sim.model, sim.controls, environment).stall > STALL_WARNING
 	return fmt.tprintf(
 		"%s | speed %.0f m/s | altitude %.0f m | climb %+.1f m/s | throttle %.0f%% | angle of attack %.1f deg%s",
 		sim.design.name, r.airspeed, earth.height(state.position), linalg.dot(state.velocity, earth.axes(state.position).up),

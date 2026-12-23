@@ -52,9 +52,11 @@ simulation_redesign :: proc(sim: ^Simulation) {
 simulation_set_method :: proc(sim: ^Simulation, method: flight.Method) {
 	sim.method = method
 	simulation_redesign(sim)
-	air := environment_at(sim.current).air
-	level, ok := flight.level_flight(&sim.model, flight.readings(sim.current, air).airspeed, air)
+	environment := environment_at(sim.current, nil)
+	airspeed    := flight.readings(sim.current, environment.air).airspeed
+	level, ok   := flight.level_flight(&sim.model, airspeed, environment.air)
 	if ok { sim.controls.trim = level.trim }
+	flight.settle(&sim.current, &sim.model, sim.controls, environment)
 }
 
 // Starts flying at another place, straight and level if the plane can. Its design and the time stay the same.
@@ -65,9 +67,10 @@ simulation_teleport :: proc(sim: ^Simulation, place: Place) {
 	level, ok   := flight.level_flight(&sim.model, START_AIRSPEED, flight.standard_air(place.height))
 	if !ok { level = {throttle = 0.75} }
 	sim.current.orientation *= linalg.quaternion_angle_axis_f64(level.angle, {1, 0, 0})
+	sim.controls = {throttle = min(level.throttle, 1), trim = level.trim}
+	flight.settle(&sim.current, &sim.model, sim.controls, environment_at(sim.current, nil))
 	sim.previous = sim.current
 	sim.unspent  = 0
-	sim.controls = {throttle = min(level.throttle, 1), trim = level.trim}
 }
 
 // Back to where we last started.
@@ -87,7 +90,7 @@ simulation_advance :: proc(sim: ^Simulation, ground: ^Ground, dt: f64) {
 		sim.unspent -= STEP
 		sim.time    += STEP
 		sim.previous = sim.current
-		flight.step(&sim.current, &sim.model, sim.controls, environment_at(sim.current), STEP)
+		flight.step(&sim.current, &sim.model, sim.controls, environment_at(sim.current, ground), STEP)
 
 		// No landing gear yet: touching the ground starts over.
 		terrain_height := ground_height(ground, sim.current.position)
@@ -102,12 +105,16 @@ simulation_advance :: proc(sim: ^Simulation, ground: ^Ground, dt: f64) {
 }
 
 // What the world does to a plane. The weather belongs here, once we have it.
-environment_at :: proc(state: flight.State) -> flight.Environment {
-	return {
-		gravity  = earth.gravity(state.position),
-		coriolis = earth.coriolis(state.velocity),
-		air      = flight.standard_air(earth.height(state.position)),
+// Without `ground`, it's as if there was none nearby.
+environment_at :: proc(state: flight.State, ground: ^Ground) -> (environment: flight.Environment) {
+	height := earth.height(state.position)
+	environment.gravity  = earth.gravity(state.position)
+	environment.coriolis = earth.coriolis(state.velocity)
+	environment.air      = flight.standard_air(height)
+	if ground != nil {
+		environment.ground = {up = earth.axes(state.position).up, height = height - ground_height(ground, state.position)}
 	}
+	return
 }
 
 // The state to draw.
@@ -119,6 +126,7 @@ simulation_blend :: proc(sim: Simulation) -> flight.State {
 		velocity         = linalg.lerp(a.velocity, b.velocity, t),
 		orientation      = linalg.quaternion_nlerp(a.orientation, b.orientation, t),
 		angular_velocity = linalg.lerp(a.angular_velocity, b.angular_velocity, t),
+		circulation      = b.circulation, // changes too slowly to notice
 	}
 }
 

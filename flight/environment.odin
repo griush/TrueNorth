@@ -11,6 +11,13 @@ Environment :: struct {
 	gravity:  [3]f64, // m/s², world
 	coriolis: [3]f64, // m/s², world. For worlds that rotate together with their axes.
 	air:      Air,
+	ground:   Ground,
+}
+
+// Flat, as far as a plane notices. Leave it empty when there is none nearby.
+Ground :: struct {
+	up:     [3]f64, // world, of length 1
+	height: f64,    // m, of the plane's center of mass above it
 }
 
 // The air around the plane.

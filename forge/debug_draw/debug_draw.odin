@@ -106,8 +106,8 @@ destroy :: proc(state: ^State) {
 	free(state, state.allocator)
 }
 
-line :: proc(state: ^State, from, to: [3]f64, color: [3]f32, width: f32 = WIDTH) {
-	append(&state.pieces, Piece{.Line, {from, to, {}}, color, 1, width})
+line :: proc(state: ^State, from, to: [3]f64, color: [3]f32, width: f32 = WIDTH, opacity: f32 = 1) {
+	append(&state.pieces, Piece{.Line, {from, to, {}}, color, opacity, width})
 }
 
 // `vector` is how far it points, in meters. Scale it yourself if it's something else, like a force.

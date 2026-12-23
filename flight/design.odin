@@ -21,7 +21,7 @@ Design :: struct {
 }
 
 // Ways to calculate how a plane flies, from old to new, to compare them.
-Method :: enum { Simple, Blade_Elements }
+Method :: enum { Simple, Blade_Elements, Vortices }
 
 MAX_WINGS    :: 8
 MAX_MASSES   :: 16
@@ -56,6 +56,7 @@ Profile :: struct {
 	zero_lift_angle: f64, // angle of attack without any lift. Negative if the top is rounder than the bottom.
 	max_lift:        f64, // lift coefficient where it stalls
 	drag:            f64, // drag coefficient without any lift: mostly friction
+	lift_drag:       f64, // what lift adds to that, multiplied by the lift coefficient squared
 	pitching_moment: f64, // how much it wants to turn its own front down, if negative
 }
 
@@ -75,7 +76,7 @@ Body :: struct {
 	// m², for wind from each side: area * drag coefficient. It's that of a plate which would have as much drag.
 	drag_area: [3]f64,
 
-	// Its shape, from front to back. Only to look at for now: it doesn't change the drag.
+	// Its shape, from front to back. It changes how stable the plane is, but not the drag yet.
 	sections:      [MAX_BODY_SECTIONS]Body_Section,
 	section_count: int,
 }
@@ -124,13 +125,17 @@ Model :: struct {
 	wing_area:       f64, // m², of the main wing
 	wing_span:       f64, // m
 	body:            Body,
+	body_volume:     f64, // m³
 	engine:          Engine,
 }
 
 // A slice of a wing, small enough to have the same air everywhere.
 Strip :: struct {
 	position:                [3]f64, // a quarter of the chord behind its front
-	forward, along, normal:  [3]f64, // to its front, to the wing tip, and where its lift points
+	// To its front, to the wing tip, and where its lift points. On a swept wing, `forward` is not that of the plane.
+	forward, along, normal:  [3]f64,
+	wing:                    int,    // the one it belongs to. Both sides are the same wing.
+	to_front:                [3]f64, // from `position` to its front edge. Only to draw it.
 	chord, width, area:      f64,
 	section:                 Section,
 
@@ -142,7 +147,7 @@ Strip :: struct {
 	surface_drag:            f64, // multiplied by sin² of its angle
 }
 
-model_make :: proc(design: Design, method := Method.Blade_Elements) -> (model: Model) {
+model_make :: proc(design: Design, method := max(Method)) -> (model: Model) {
 	design := design
 	model.method = method
 	model.simple = design.simple
@@ -171,12 +176,13 @@ model_make :: proc(design: Design, method := Method.Blade_Elements) -> (model: M
 
 	model.body            = design.body
 	model.body.position  -= model.center
+	model.body_volume     = body_volume(design.body)
 	model.engine          = design.engine
 	model.engine.position -= model.center
 
 	for wing, i in design.wings[:design.wing_count] {
-		add_strips(&model, wing, 1)
-		if wing.mirrored { add_strips(&model, wing, -1) }
+		add_strips(&model, wing, i, 1)
+		if wing.mirrored { add_strips(&model, wing, i, -1) }
 		if i == 0 {
 			model.main_strips = model.strip_count
 			model.wing_span   = wing.length * (2 if wing.mirrored else 1)
@@ -187,12 +193,32 @@ model_make :: proc(design: Design, method := Method.Blade_Elements) -> (model: M
 }
 
 @(private="file")
-add_strips :: proc(model: ^Model, wing: Wing, side: f64) {
+body_volume :: proc(body: Body) -> (volume: f64) {
+	area :: proc(s: Body_Section) -> f64 {
+		// How much of the box around it is filled: 79% for an ellipse, and more if it's more like a box.
+		return s.width * (s.top - s.bottom) * (1 - 0.86 / (s.roundness * s.roundness))
+	}
+	for i in 1..<body.section_count {
+		front, back := body.sections[i - 1], body.sections[i]
+		volume += (area(front) + area(back)) / 2 * (front.y - back.y)
+	}
+	return
+}
+
+@(private="file")
+add_strips :: proc(model: ^Model, wing: Wing, index: int, side: f64) {
 	wing := wing
 	halves := 2.0 if wing.mirrored else 1.0
 	span   := wing.length * halves
 	aspect := span * span / (halves * wing.length * (wing.root_chord + wing.tip_chord) / 2)
-	section := section_make(wing.profile, aspect, wing.span_efficiency)
+	// Vortices know where a wing ends, and need the profile as if it went on forever.
+	section: Section
+	if model.method == .Vortices {
+		section = section_make(wing.profile, math.INF_F64, 1)
+		section.lift_drag = wing.profile.lift_drag
+	} else {
+		section = section_make(wing.profile, aspect, wing.span_efficiency)
+	}
 
 	for i in 0..<wing.strips {
 		if model.strip_count == MAX_STRIPS { return }
@@ -206,9 +232,20 @@ add_strips :: proc(model: ^Model, wing: Wing, side: f64) {
 			chord    = math.lerp(wing.root_chord, wing.tip_chord, middle),
 			width    = wing.length / f64(wing.strips),
 			section  = section,
+			wing     = index,
 			side     = side,
 		}
-		strip.area = strip.chord * strip.width
+		strip.area     = strip.chord * strip.width
+		strip.to_front = strip.forward * strip.chord / 4
+		if model.method == .Vortices {
+			/*
+			Only air that goes straight across a wing makes lift. A swept wing meets it at an angle, and so has less of it, and
+			a shorter way from front to back. In a sideslip, the wing that points into the wind then has more lift.
+			*/
+			along := linalg.normalize(strip.along)
+			strip.forward = linalg.normalize(strip.forward - along * linalg.dot(along, strip.forward))
+			strip.chord  *= math.cos(wing.sweep)
+		}
 
 		strip.surface = surface_at(wing, i)
 		if strip.surface.control != .None { surface_effect(&strip, strip.surface.chord) }

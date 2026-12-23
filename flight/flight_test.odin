@@ -301,3 +301,123 @@ every_method_can_fly_level :: proc(t: ^testing.T) {
 		testing.expectf(t, abs(state.position.z - 1000) < 2, "%v ended at %.1f m instead of 1000 m", method, state.position.z)
 	}
 }
+
+// ---- vortices.odin
+
+// A rectangular wing without twist, for which the answers are known.
+@(private="file")
+plain_wing :: proc(span: f64, strips: int) -> Model {
+	design := Design{wing_count = 1, mass_count = 1}
+	design.masses[0] = {"Weight", 1000, 0, 1}
+	design.wings[0]  = {mirrored = true, length = span / 2, root_chord = 1, tip_chord = 1, strips = strips, profile = {lift_slope = math.TAU, max_lift = 1.5}}
+	return model_make(design)
+}
+
+// Coefficients of lift and drag at some angle. `height` is that above the ground.
+@(private="file")
+coefficients :: proc(model: ^Model, angle, height: f64) -> (lift, drag: f64) {
+	state := State{velocity = {0, 50, 0}, orientation = linalg.quaternion_angle_axis_f64(angle, {1, 0, 0})}
+	environment := Environment{air = {density = 1.225}, ground = {up = {0, 0, 1}, height = height}}
+	settle(&state, model, {}, environment)
+	f    := forces(state, model, {}, environment)
+	base := 0.5 * 1.225 * 50 * 50 * model.wing_area
+	return f.lift.z / base, -(f.lift.y + f.drag.y) / base
+}
+
+@(test)
+wings_match_lifting_line_theory :: proc(t: ^testing.T) {
+	// By Glauert, for a wing 6 times as long as wide: 4.53 of lift per radian, and 5% more drag than an ideal wing.
+	model := plain_wing(6, 24)
+	lift, drag := coefficients(&model, 4 * DEG, 1e9)
+	near(t, lift / (4 * DEG), 4.53, 0.1, "lift slope")
+	near(t, drag * math.PI * 6 / (lift * lift), 1.05, 0.04, "induced drag compared to an ideal wing")
+}
+
+@(test)
+ground_makes_flying_easier :: proc(t: ^testing.T) {
+	model := plain_wing(8, 16)
+	lift, drag         := coefficients(&model, 4 * DEG, 1e9)
+	low_lift, low_drag := coefficients(&model, 4 * DEG, 0.8)
+	testing.expect(t, low_lift > lift, "there should be more lift near the ground")
+	near(t, (low_drag / (low_lift * low_lift)) / (drag / (lift * lift)), 0.6, 0.12, "induced drag at a tenth of the span, for the same lift")
+}
+
+@(test)
+tail_flies_in_the_downwash :: proc(t: ^testing.T) {
+	model := model_make(CESSNA_172)
+	state, controls := level(t, &model, 40)
+	environment := Environment{air = standard_air(1000)}
+	settle(&state, &model, controls, environment)
+	behind  := air_moved_by_plane(state, &model, environment, {0, -4.5, 0.2}).z
+	outside := air_moved_by_plane(state, &model, environment, {7, -4.5, 0.8}).z
+	testing.expectf(t, behind < -1 && behind > -5, "air behind the wing goes up by %.1f m/s, but should go down", behind)
+	testing.expectf(t, outside > 0.3, "air outside of the tips goes up by %.1f m/s", outside)
+}
+
+@(test)
+very_narrow_strips_are_stable :: proc(t: ^testing.T) {
+	model := plain_wing(3, 48)
+	state := state_make({0, 0, 1000}, linalg.quaternion_angle_axis_f64(5 * DEG, {1, 0, 0}), 40)
+	environment := Environment{air = standard_air(1000)}
+	for _ in 0..<240 {
+		influence: Influence = ---
+		f := forces(state, &model, {}, environment, &influence)
+		circulation_advance(&state, &model, &f, &influence, 0.2)
+	}
+	for i in 1..<48 {
+		if !testing.expectf(t, abs(state.circulation[i] - state.circulation[i - 1]) < 6, "strip %d jumps from %.1f to %.1f m²/s", i, state.circulation[i - 1], state.circulation[i]) { return }
+	}
+}
+
+@(test)
+wake_sinks_and_curls_up :: proc(t: ^testing.T) {
+	model := model_make(CESSNA_172)
+	state, controls := level(t, &model, 40)
+	environment := Environment{air = standard_air(1000)}
+	settle(&state, &model, controls, environment)
+	wake := new(Wake)
+	defer free(wake)
+	wake_update(wake, state, &model, environment, WAKE_INTERVAL)
+	total: f64
+	for p in wake.rows[0].points[:wake.rows[0].count] { total += p.circulation }
+	near(t, total, 0, 1e-9, "all circulation together")
+
+	before := wake.rows[0]
+	wake.next = 1
+	for _ in 0..<80 { wake_update(wake, state, &model, environment, 1.0 / 80) }
+	after := wake.rows[0]
+	testing.expectf(t, after.points[0].position.z < before.points[0].position.z - 0.5, "the middle should sink")
+	// The right wing's tip is the last point of the first wing.
+	tip := 12
+	testing.expectf(t, after.points[tip].position.x < before.points[tip].position.x, "the tip should curl inwards")
+}
+
+@(test)
+stall_spreads_from_the_root :: proc(t: ^testing.T) {
+	// The tips are turned down, so they must stall last, without gaps in between. Whatever the number of strips.
+	for strips in ([]int{6, 12, 24}) {
+		design := CESSNA_172
+		design.wings[0].strips = strips
+		model := model_make(design)
+		state := State{velocity = {0, 32, 0}, orientation = linalg.quaternion_angle_axis_f64(19 * DEG, {1, 0, 0})}
+		environment := Environment{air = standard_air(1000)}
+		settle(&state, &model, {}, environment)
+		f := forces(state, &model, {}, environment)
+		testing.expectf(t, f.strips[0].stall > 0.9 && f.strips[strips - 1].stall < 0.1, "root and tip are stalled by %.2f and %.2f", f.strips[0].stall, f.strips[strips - 1].stall)
+		for i in 1..<strips {
+			testing.expectf(t, f.strips[i].stall < f.strips[i - 1].stall + 0.05, "strip %d of %d is stalled more than the one before it", i, strips)
+		}
+	}
+}
+
+@(test)
+rudder_in_a_stall_drops_a_wing :: proc(t: ^testing.T) {
+	model := model_make(CESSNA_172)
+	state, controls := level(t, &model, 32)
+	controls.pitch, controls.throttle = 1, 0
+	fly(&state, controls, 1)
+	controls.yaw = 1
+	fly(&state, controls, 2)
+	rate := state.angular_velocity.y / DEG
+	testing.expectf(t, rate > 30, "it rolls right at only %.0f degrees per second", rate)
+}

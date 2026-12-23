@@ -48,7 +48,7 @@ the wind instead, approximated by 2 * sin²(angle).
 drag_coefficient :: proc(section: Section, angle_of_attack, lift: f64) -> f64 {
 	induced := (lift * lift) / (math.PI * section.span_efficiency * section.aspect_ratio)
 	stalled := 2 * math.sin(angle_of_attack) * math.sin(angle_of_attack)
-	return math.lerp(induced, stalled, stall_amount(section, angle_of_attack)) + section.zero_lift_drag
+	return math.lerp(induced + section.lift_drag * lift * lift, stalled, stall_amount(section, angle_of_attack)) + section.zero_lift_drag
 }
 
 /*
@@ -59,6 +59,7 @@ Section :: struct {
 	zero_lift_angle: f64, // angle of attack without any lift
 	stall_angle:     f64, // angle of attack where the air lets go of the wing
 	zero_lift_drag:  f64, // drag coefficient without any lift
+	lift_drag:       f64, // what lift adds to it in the profile itself, so without the induced drag
 	pitching_moment: f64,
 	aspect_ratio:    f64, // wingspan² / wing area: long thin wings have a high one
 	span_efficiency: f64,
@@ -67,7 +68,7 @@ Section :: struct {
 /*
 Around the tips, air escapes from below the wing to above it, and pushes the air behind the wing down. So a wing always
 flies in air that sinks a bit, and needs a higher angle for the same lift: the shorter, the worse. Here every strip
-gets the same share of it, until strips can affect each other.
+gets the same share of it. Method.Vortices calculates it instead, with an infinite `aspect_ratio` here.
 */
 section_make :: proc(profile: Profile, aspect_ratio, span_efficiency: f64) -> (section: Section) {
 	section.lift_slope      = profile.lift_slope / (1 + profile.lift_slope / (math.PI * span_efficiency * aspect_ratio))
@@ -85,6 +86,7 @@ Strip_Force :: struct {
 	torque:          [3]f64, // Nm, in body axes, around the strip's own position
 	angle_of_attack: f64,
 	stall:           f64,    // 0 to 1
+	circulation:     f64,    // m²/s, how much air goes around it. See vortices.odin.
 }
 
 /*
@@ -114,6 +116,7 @@ strip_force :: proc(strip: Strip, velocity: [3]f64, surface, density: f64) -> (f
 	// Drag points against the movement, and lift is at a right angle to it.
 	f.lift = (strip.normal * forward - strip.forward * normal) / speed * lift * base
 	f.drag = -(strip.forward * forward + strip.normal * normal) / speed * drag * base
+	f.circulation = 0.5 * speed * strip.chord * lift
 	f.angle_of_attack = angle
 	f.stall = stall_amount(section, angle)
 

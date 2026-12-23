@@ -11,44 +11,47 @@ Level_Flight :: struct {
 }
 
 /*
-Finds it by trying: lift must equal the weight, thrust must equal the drag, and nothing may turn the plane. Each of the
-three has something that controls it, and also changes the other two a bit, so we repeat it until it's right.
+Lift must equal the weight, thrust must equal the drag, and nothing may turn the plane. We have three things to change,
+and each affects all three. So we try a small change of each, and from what that does, calculate how much of each we need
+as if everything was a straight line. It isn't, so repeat it a few times: this is "Newton's method".
 
 `ok` is false if the plane can't, because it's too slow and stalls, or the elevator is too weak.
 */
 level_flight :: proc(model: ^Model, airspeed: f64, air: Air) -> (level: Level_Flight, ok: bool) {
-	Result :: struct { forward, up, pitch: f64 }
-
-	try :: proc(model: ^Model, airspeed: f64, air: Air, level: Level_Flight) -> Result {
-		state := State{velocity = air.velocity + {0, airspeed, 0}, orientation = linalg.quaternion_angle_axis_f64(level.angle, {1, 0, 0})}
-		f := forces(state, model, {trim = level.trim, throttle = level.throttle}, {gravity = {0, 0, -GRAVITY}, air = air})
+	// Forward force, upward force and torque, all about 1 if they are as large as the weight.
+	try :: proc(model: ^Model, state: ^State, x: [3]f64, airspeed: f64, air: Air) -> [3]f64 {
+		state.velocity    = air.velocity + {0, airspeed, 0}
+		state.orientation = linalg.quaternion_angle_axis_f64(x[0], {1, 0, 0})
+		environment := Environment{gravity = {0, 0, -GRAVITY}, air = air}
+		controls    := Controls{trim = x[1], throttle = x[2]}
+		settle(state, model, controls, environment)
+		f := forces(state^, model, controls, environment)
 		total := f.lift + f.drag + f.thrust + f.weight
-		return {total.y, total.z, f.torque.x}
+		return {total.y, total.z, f.torque.x} / (model.mass * GRAVITY)
 	}
 
-	for _ in 0..<6 {
-		low, high := -10 * math.RAD_PER_DEG, 20 * math.RAD_PER_DEG
-		for _ in 0..<24 {
-			level.angle = (low + high) / 2
-			if try(model, airspeed, air, level).up > 0 { high = level.angle } else { low = level.angle }
+	state: State // keeps the circulation, so that every try starts close to its answer
+	x := [3]f64{2 * math.RAD_PER_DEG, 0, 0.5}
+	for _ in 0..<20 {
+		wrong := try(model, &state, x, airspeed, air)
+		if linalg.length(wrong) < 1e-5 {
+			ok = true
+			break
 		}
-		low, high = -1, 1
-		for _ in 0..<24 {
-			level.trim = (low + high) / 2
-			if try(model, airspeed, air, level).pitch > 0 { high = level.trim } else { low = level.trim }
+		slopes: matrix[3, 3]f64
+		for i in 0..<3 {
+			STEP :: 1e-3
+			moved := x
+			moved[i] += STEP if x[i] < 0.5 else -STEP // trim has no effect beyond its limit
+			slopes[i] = (try(model, &state, moved, airspeed, air) - wrong) / (moved[i] - x[i])
 		}
-		// Thrust is proportional to the throttle.
-		idle, full := level, level
-		idle.throttle, full.throttle = 0, 1
-		without := try(model, airspeed, air, idle).forward
-		with    := try(model, airspeed, air, full).forward
-		level.throttle = max(-without / (with - without), 0) if with > without else 0
+		if abs(linalg.determinant(slopes)) < 1e-12 { break }
+		change := -(linalg.inverse(slopes) * wrong)
+		// Not too far at once, or it ends up beyond the stall, where everything is the other way around.
+		x += linalg.clamp(change, [3]f64{-0.05, -0.5, -5}, [3]f64{0.05, 0.5, 5})
+		x[1] = clamp(x[1], -1, 1)
 	}
-
-	result := try(model, airspeed, air, level)
-	weight := model.mass * GRAVITY
-	ok = abs(result.up) < 0.01 * weight && abs(result.pitch) < 0.01 * weight
-	return
+	return {angle = x[0], trim = x[1], throttle = x[2]}, ok
 }
 
 GRAVITY :: 9.80665 // m/s², the standard one. For calculations about a plane, and not for flying it.

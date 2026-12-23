@@ -107,5 +107,5 @@ CESSNA_172 := Design{
 }
 
 // Shapes that were measured in wind tunnels long ago, and that many planes still use.
-NACA_2412 :: Profile{lift_slope = 6.0, zero_lift_angle = -2.1 * DEG, max_lift = 1.6, drag = 0.0085, pitching_moment = -0.047}
-NACA_0012 :: Profile{lift_slope = 6.0, zero_lift_angle = 0,          max_lift = 1.4, drag = 0.0085, pitching_moment = 0} // the same on both sides
+NACA_2412 :: Profile{lift_slope = 6.0, zero_lift_angle = -2.1 * DEG, max_lift = 1.6, drag = 0.0085, lift_drag = 0.006, pitching_moment = -0.047}
+NACA_0012 :: Profile{lift_slope = 6.0, zero_lift_angle = 0,          max_lift = 1.4, drag = 0.0085, lift_drag = 0.006, pitching_moment = 0} // the same on both sides

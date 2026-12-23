@@ -17,6 +17,7 @@ FEET  :: 1 / 0.3048      // per m
 METHOD_NAMES := [flight.Method]string{
 	.Simple         = "Simple (before)",
 	.Blade_Elements = "Blade elements (step 1)",
+	.Vortices       = "Vortices (step 2)",
 }
 
 @(rodata)
@@ -32,6 +33,8 @@ Force :: enum { Lift, Drag, Thrust, Weight }
 Force_View :: struct {
 	visible: bool,
 	strips:  bool,
+	wake:    bool,
+	air:     bool, // that the plane moves, at its tail
 	size:    f64, // m, how long the arrow of the plane's weight on the ground is. The others are to scale.
 }
 
@@ -41,9 +44,9 @@ plane_forces :: proc(f: flight.Forces) -> [Force][3]f64 {
 	return {.Lift = f.lift, .Drag = f.drag, .Thrust = f.thrust, .Weight = f.weight}
 }
 
-draw_forces :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation, plane: flight.State) {
+draw_forces :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation, ground: ^Ground, plane: flight.State) {
 	if !view.visible && !view.strips { return }
-	f := flight.forces(plane, &sim.model, sim.controls, environment_at(plane))
+	f := flight.forces(plane, &sim.model, sim.controls, environment_at(plane, ground))
 	weight := sim.model.mass * flight.GRAVITY
 
 	// All together, as if they acted on the center of mass.
@@ -63,11 +66,68 @@ draw_forces :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation
 		for strip, i in sim.model.strips[:sim.model.strip_count] {
 			s        := f.strips[i]
 			position := plane.position + to_world(plane, strip.position)
-			front    := to_world(plane, strip.forward) * strip.chord * 0.25
+			front    := to_world(plane, strip.to_front)
 			half     := to_world(plane, strip.along) * strip.width / 2
 			color    := linalg.lerp([3]f32{0.1, 0.8, 0.2}, [3]f32{1, 0.05, 0.02}, f32(s.stall))
 			debug_draw.quad(lines, {position + front - half, position + front + half, position - front * 3 + half, position - front * 3 - half}, color, width = 1.5)
 			debug_draw.arrow(lines, position, to_world(plane, s.lift + s.drag) / strip.area * meters_per_pascal, color)
+		}
+	}
+}
+
+/*
+The wake: every line is a leg of a vortex, moving with the air. Orange ones turn clockwise as seen by the pilot, and blue
+ones the other way.
+
+The air: how fast the plane makes it move, on a sheet through its tail. Between the wing tips it goes down, and outside
+of them up again.
+*/
+draw_air :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation, ground: ^Ground, wake: ^flight.Wake, plane: flight.State, dt: f64) {
+	if sim.method != .Vortices || !(view.wake || view.air) {
+		wake^ = {}
+		return
+	}
+	environment := environment_at(plane, ground)
+
+	if view.wake {
+		if !sim.stopped { flight.wake_update(wake, plane, &sim.model, environment, dt) }
+		STRONG :: 0.2 // of the strongest strip: a leg like this is drawn as clearly as possible
+		strongest := 0.001
+		for c in plane.circulation { strongest = max(strongest, abs(c)) }
+
+		// From the plane to the newest row, and from there to older ones.
+		newer := flight.wake_row(plane, &sim.model, environment)
+		for i in 1..=wake.count {
+			older := &wake.rows[(wake.next - i + flight.MAX_WAKE_ROWS) % flight.MAX_WAKE_ROWS]
+			if older.count != newer.count { break } // the design changed
+			fade := 1 - older.age / (flight.MAX_WAKE_ROWS * flight.WAKE_INTERVAL)
+			for point, j in older.points[:older.count] {
+				strength := point.circulation / (strongest * STRONG)
+				opacity  := min(abs(strength), 1) * fade
+				if opacity < 0.03 { continue }
+				color := [3]f32{1, 0.35, 0.03} if strength < 0 else [3]f32{0.1, 0.45, 1}
+				debug_draw.line(lines, newer.points[j].position, point.position, color, 2, f32(opacity))
+			}
+			newer = older^
+		}
+	}
+
+	if view.air {
+		COLUMNS :: 25
+		ROWS    :: 7
+		METERS  :: 0.4 // of arrow, for every m/s
+		back := 0.0
+		for strip in sim.model.strips[:sim.model.strip_count] { back = min(back, strip.position.y) }
+		for row in 0..<ROWS {
+			for column in 0..<COLUMNS {
+				x := (f64(column) / (COLUMNS - 1) - 0.5) * 1.5 * sim.model.wing_span
+				z := (f64(row)    / (ROWS - 1)    - 0.5) * 0.5 * sim.model.wing_span
+				moved := flight.air_moved_by_plane(plane, &sim.model, environment, {x, back, z})
+				up    := f32(clamp(moved.z / 2, -1, 1))
+				color := linalg.lerp([3]f32{0.8, 0.8, 0.8}, [3]f32{1, 0.35, 0.03} if up > 0 else [3]f32{0.1, 0.45, 1}, abs(up))
+				at    := plane.position + linalg.quaternion256_mul_vector3(plane.orientation, [3]f64{x, back, z})
+				debug_draw.arrow(lines, at, linalg.quaternion256_mul_vector3(plane.orientation, moved * METERS), color, 2)
+			}
 		}
 	}
 }
@@ -80,7 +140,7 @@ plane_origin :: proc(model: flight.Model, plane: flight.State) -> [3]f64 {
 // Shows what the plane is doing, and changes how it flies while flying. Drag a slider, or shift + click to type.
 flight_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view: ^Force_View) {
 	ctx := &ui.ctx
-	f := flight.forces(sim.current, &sim.model, sim.controls, environment_at(sim.current))
+	f := flight.forces(sim.current, &sim.model, sim.controls, environment_at(sim.current, ground))
 	weight := sim.model.mass * flight.GRAVITY
 
 	// The window ends together with this block, so everything in it must be inside.
@@ -92,7 +152,7 @@ flight_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, vie
 
 		if .ACTIVE in mu.header(ctx, "State", {.EXPANDED}) {
 			state := sim.current
-			r := flight.readings(state, environment_at(state).air)
+			r := flight.readings(state, environment_at(state, ground).air)
 			felt := linalg.dot(f.lift + f.drag + f.thrust, linalg.quaternion256_mul_vector3(state.orientation, [3]f64{0, 0, 1}))
 			altitude     := earth.height(state.position)
 			above_ground := altitude - ground_height(ground, state.position)
@@ -112,6 +172,10 @@ flight_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, vie
 		if .ACTIVE in mu.header(ctx, "Forces", {.EXPANDED}) {
 			mu.checkbox(ctx, "Show arrows", &view.visible)
 			mu.checkbox(ctx, "Show strips of the wings", &view.strips)
+			if sim.method == .Vortices {
+				mu.checkbox(ctx, "Show the wake", &view.wake)
+				mu.checkbox(ctx, "Show the air at the tail", &view.air)
+			}
 			debug_ui.slider(ui, "Arrow size", &view.size, 1, 30, "%.0f m")
 			for force, name in plane_forces(f) {
 				mu.layout_row(ctx, {12, debug_ui.NAME_WIDTH - 12 - ctx.style.spacing, -1})
