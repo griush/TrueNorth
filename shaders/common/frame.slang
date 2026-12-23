@@ -26,6 +26,9 @@ public struct Shadows {
 	public float3 plane_up;
 	public float  plane_radius; // meters, of a ball around the plane
 	public uint   plane_map;
+
+	public uint   show_terrain;
+	public uint   show_plane;
 };
 
 // What all shaders need to know about this frame. Must match Frame_Constants in scene.odin.
@@ -70,6 +73,7 @@ public struct Frame_Constants {
 	public uint     colors;         // texture, see terrain/colors.odin
 
 	public float3  *sunlight;       // table, see sunlight_at in atmosphere.slang
+	public uint     sea_grid;       // draw lines on it
 	public Shadows *shadows;        // see `sun_visible` in shadow.slang
 };
 

@@ -128,6 +128,7 @@ Format :: enum {
 	RGBA8_Srgb,
 	R8_Unorm,  // one channel, such as the shapes of letters
 	BC1_Srgb,  // compressed, 8 bytes for each block of 4 x 4 pixels. Shaders read it like any other.
+	RGBA16_Float, // light, which can be brighter than white
 	R32_Float, // plain numbers instead of colors, for calculating with
 	RG32_Float,
 	D32_Float, // for depth only
@@ -352,7 +353,7 @@ image_bytes :: proc(format: Format, size: [2]int) -> int {
 	case .R8_Unorm:                                            return size.x * size.y
 	case .BGRA8_Unorm, .BGRA8_Srgb, .RGBA8_Unorm, .RGBA8_Srgb: return size.x * size.y * 4
 	case .R32_Float, .D32_Float:                               return size.x * size.y * 4
-	case .RG32_Float:                                          return size.x * size.y * 8
+	case .RGBA16_Float, .RG32_Float:                           return size.x * size.y * 8
 	case .BC1_Srgb:                                            return (size.x + 3) / 4 * ((size.y + 3) / 4) * 8
 	}
 	return 0

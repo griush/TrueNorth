@@ -185,7 +185,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 
 	float distance = length(input.relative);
 	Air   air      = look_through(f, input.relative / distance, distance, 6);
-	return float4(tonemap(light * air.transmitted + air.light), 1);
+	return float4(light * air.transmitted + air.light, 1);
 }
 
 // For shadows: how high it is, seen from above. See shadows.odin.

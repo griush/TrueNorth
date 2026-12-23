@@ -61,10 +61,5 @@ float4 fragment_main(Varyings input) : SV_Target {
 
 	float reach = distance > 0 ? distance * length(input.direction) : 1e12;
 	Air air = look_through(f, direction, reach);
-	float3 color = tonemap(light * air.transmitted + air.light);
-
-	// Screens have only 256 steps of brightness, which is visible as bands in a smooth sky. A bit of noise,
-	// smaller than one step, hides them.
-	float noise = frac(52.9829189 * frac(dot(input.position.xy, float2(0.06711056, 0.00583715)))) - 0.5;
-	return float4(color + noise * max(sqrt(color), 0.03) / 255, 1);
+	return float4(light * air.transmitted + air.light, 1);
 }

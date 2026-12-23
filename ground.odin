@@ -108,7 +108,7 @@ don't match exactly, and the skirts hide the gaps.
 QUADRANT_QUADS   :: terrain.QUADS / 2
 QUADRANT_INDICES :: (QUADRANT_QUADS * QUADRANT_QUADS + 4 * QUADRANT_QUADS) * 6
 
-ground_create :: proc(ground: ^Ground, device: ^gpu.Device, color_format: gpu.Format) -> gpu.Error {
+ground_create :: proc(ground: ^Ground, device: ^gpu.Device) -> gpu.Error {
 	ground.device = device
 	ground_open_regions(ground)
 
@@ -116,7 +116,7 @@ ground_create :: proc(ground: ^Ground, device: ^gpu.Device, color_format: gpu.Fo
 		shader         = #load("build/shaders/terrain.spv", []u32),
 		vertex_entry   = "vertex_main",
 		fragment_entry = "fragment_main",
-		color_formats  = {color_format},
+		color_formats  = {WORLD_FORMAT},
 		depth_format   = .D32_Float,
 		depth_write    = true,
 		depth_compare  = .Greater,
@@ -131,7 +131,7 @@ ground_create :: proc(ground: ^Ground, device: ^gpu.Device, color_format: gpu.Fo
 	for &buffer in ground.uploads {
 		buffer = gpu.buffer_create(device, UPLOADS_PER_FRAME * size_of(Terrain_Tile)) or_return
 	}
-	airports_create(&ground.airports, ground, color_format) or_return
+	airports_create(&ground.airports, ground) or_return
 	ground.slots = make([]Slot, SLOTS)
 	ground.tiles = make([]Terrain_Tile, SLOTS)
 

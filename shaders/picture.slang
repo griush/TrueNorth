@@ -1,0 +1,155 @@
+/*
+From light to a picture. The world is drawn with real amounts of light, where the Sun can be thousands of times as bright
+as a shadow. A screen can't show that, and neither can an eye or a camera see it all at once. So:
+
+	1. meter:  measure how bright the image is, in a small version of it.
+	2. adapt:  move the eye towards that, a bit every frame. The result is a texture of a single pixel.
+	3. show:   multiply everything by the exposure that belongs to it, and squeeze the rest between black and white.
+*/
+import frame;
+import bindless;
+
+// Must match picture.odin.
+struct Picture_Constants {
+	uint   image;
+	uint   meter;
+	uint   adapted;    // for step 2 the one of the last frame, for step 3 that of this one
+	uint   curve;
+	uint   automatic;
+	float  exposure;   // factor
+	float  adaptation; // 0 doesn't adapt, 1 makes everything equally bright
+	float  brighter;   // how much of the difference to adapt in this frame
+	float  darker;
+	float  contrast;
+	float  saturation;
+	float  warmth;
+	float  night;      // how much color disappears in the dark
+	float  vignette;
+};
+[[vk::push_constant]] ConstantBuffer<Picture_Constants> constants;
+
+struct Varyings {
+	float4 position : SV_Position;
+	float2 uv       : UV;
+};
+
+[shader("vertex")]
+Varyings vertex_main(uint index : SV_VulkanVertexID) {
+	float2 corner = float2(index == 1 ? 3 : -1, index == 2 ? 3 : -1);
+	Varyings output;
+	output.position = float4(corner, 0, 1);
+	output.uv       = float2(0.5 + corner.x / 2, 0.5 - corner.y / 2);
+	return output;
+}
+
+// log2 of what the eye is used to.
+float used_to() { return sample_texture_mipmap(constants.adapted, Sampler.Nearest_Clamp, 0.5, 0).x; }
+
+float luminance(float3 color) { return dot(color, float3(0.2126, 0.7152, 0.0722)); }
+
+// ---- 1
+
+static const int2 METER_SIZE = int2(64, 36);
+
+/*
+Eyes work with ratios: from 1 to 2 looks like as much as from 100 to 200. So we take averages of the logarithm, and that also
+keeps a tiny but extremely bright Sun from deciding everything.
+*/
+[shader("fragment")]
+float meter_fragment(Varyings input) : SV_Target {
+	float sum = 0;
+	for (int y = 0; y < 4; y++) {
+		for (int x = 0; x < 4; x++) {
+			float2 uv = input.uv + (float2(x, y) - 1.5) / 4 / METER_SIZE;
+			sum += log2(clamp(luminance(sample_texture_mipmap(constants.image, Sampler.Linear_Clamp, uv, 0).rgb), 1e-5, 1e3));
+		}
+	}
+	return sum / 16;
+}
+
+// ---- 2
+
+[shader("fragment")]
+float adapt_fragment(Varyings input) : SV_Target {
+	float sum = 0, weights = 0;
+	for (int y = 0; y < METER_SIZE.y; y++) {
+		for (int x = 0; x < METER_SIZE.x; x++) {
+			float2 uv     = (float2(x, y) + 0.5) / METER_SIZE;
+			float2 from   = uv * 2 - 1;
+			float  weight = exp(-1.5 * dot(from, from)); // what you look at counts for more
+			float  cell   = sample_texture_mipmap(constants.meter, Sampler.Nearest_Clamp, uv, 0).x;
+			// So does what is bright. Or the black space around the Earth would make us think that it's night.
+			weight  *= exp2(0.5 * cell);
+			sum     += weight * cell;
+			weights += weight;
+		}
+	}
+	float now    = sum / weights;
+	float before = used_to();
+	if (!isfinite(now)) return before; // one broken pixel must not blind us forever
+	return lerp(before, now, now > before ? constants.brighter : constants.darker);
+}
+
+// ---- 3
+
+static const float DAY = -0.9; // log2 of how bright a landscape is on a normal day
+
+static const uint CURVE_AGX = 0, CURVE_SIMPLE = 1;
+
+/*
+AgX, by Troy Sobotka, in the short version of Benjamin Wrensch. Works like film: what gets brighter also loses color on its
+way to white. With a curve for red, green and blue apart, a bright orange becomes yellow instead.
+*/
+float3 agx(float3 color) {
+	const float3x3 INSET = float3x3(
+		0.842479062253094,  0.0784335999999992, 0.0792237451477643,
+		0.0423282422610123, 0.878468636469772,  0.0791661274605434,
+		0.0423756549057051, 0.0784336,          0.879142973793104);
+	const float3x3 OUTSET = float3x3(
+		 1.19687900512017,   -0.0980208811401368, -0.0990297440797205,
+		-0.0528968517574562,  1.15190312990417,   -0.0989611768448433,
+		-0.0529716355144438, -0.0980434501171241,  1.15107367264116);
+	const float DARKEST = -12.47393, BRIGHTEST = 4.026069; // log2
+
+	float3 x = mul(INSET, color);
+	x = saturate((log2(max(x, 1e-10)) - DARKEST) / (BRIGHTEST - DARKEST));
+	float3 x2 = x * x, x4 = x2 * x2;
+	x = 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
+	return pow(saturate(mul(OUTSET, x)), 2.2); // the screen's own curve comes after this
+}
+
+[shader("fragment")]
+float4 show_fragment(Varyings input) : SV_Target {
+	float3 color = sample_texture_mipmap(constants.image, Sampler.Nearest_Clamp, input.uv, 0).rgb;
+
+	float exposure = constants.exposure;
+	if (constants.automatic != 0) {
+		float used = used_to();
+		// The darker, the harder it gets to see more: a night must not become a day.
+		const float LIMIT = 13; // stops, of which we never get all
+		float stops = (DAY - used) * constants.adaptation;
+		exposure *= exp2(stops > 0 ? LIMIT * (1 - exp(-stops / LIMIT)) : stops);
+
+		// In the dark, only the cells in our eyes that don't see color still work. They prefer blue: a red
+		// flower turns black at night before its leaves do.
+		float dark  = (1 - smoothstep(-10, -5.5, used)) * constants.night;
+		float seen  = dot(color, float3(0.06, 0.5, 0.44));
+		color       = lerp(color, seen * float3(0.85, 0.97, 1.25), dark);
+	}
+	color *= exposure;
+
+	color *= float3(1 + constants.warmth * 0.3, 1, 1 - constants.warmth * 0.3);
+	float2 from = input.uv * 2 - 1;
+	color *= 1 - constants.vignette * smoothstep(0.3, 2, dot(from, from));
+
+	const float GRAY = 0.18; // what we see as halfway between black and white
+	color = max(lerp(luminance(color), color, constants.saturation), 0);
+	color = GRAY * pow(color / GRAY, constants.contrast);
+
+	color = constants.curve == CURVE_AGX ? agx(color) : 1 - exp(-color);
+
+	// Screens have only 256 steps of brightness, which is visible as bands in a smooth sky. A bit of noise,
+	// smaller than one step, hides them.
+	float noise = frac(52.9829189 * frac(dot(input.position.xy, float2(0.06711056, 0.00583715)))) - 0.5;
+	return float4(color + noise * max(2 * sqrt(color), 0.08) / 255, 1);
+}

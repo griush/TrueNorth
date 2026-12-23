@@ -21,6 +21,9 @@ struct Varyings {
 	float3 color    : COLOR;
 };
 
+// How bright they are compared to the Sun is far from reality, but so is our night, or you would see nothing.
+static const float STARLIGHT = 0.1;
+
 // A small square for every star.
 [shader("vertex")]
 Varyings vertex_main(uint index : SV_VulkanVertexID) {
@@ -54,7 +57,7 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	output.position     = mul(f->camera, float4(direction, 0));
 	output.position.xy += corner * size * 2 / f->screen_size * output.position.w;
 	output.corner       = corner;
-	output.color        = star.color * min(brightness * 1.2, 1) * visible;
+	output.color        = star.color * min(brightness * 1.2, 1) * visible * STARLIGHT;
 	return output;
 }
 

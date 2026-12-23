@@ -65,6 +65,8 @@ Shadows :: struct {
 	plane_up:        [3]f32,
 	plane_radius:    f32,
 	plane_map:       u32,
+	show_terrain:    b32,
+	show_plane:      b32,
 }
 
 Shadow_Constants :: struct {
@@ -118,7 +120,7 @@ shadows_create :: proc(s: ^Shadow_Maps, device: ^gpu.Device) -> gpu.Error {
 }
 
 // Before drawing anything that uses them. `plane` has its position relative to the camera. Returns where the shaders find a `Shadows`.
-shadows_draw :: proc(s: ^Shadow_Maps, ground: ^Ground, frame: gpu.Frame, camera: Camera, sun: [3]f64, plane: Plane_Constants, plane_mesh: ^Plane_Mesh) -> gpu.Address {
+shadows_draw :: proc(s: ^Shadow_Maps, ground: ^Ground, frame: gpu.Frame, camera: Camera, sun: [3]f64, plane: Plane_Constants, plane_mesh: ^Plane_Mesh, graphics: Graphics) -> gpu.Address {
 	cmd     := frame.cmd
 	buffer  := s.buffers[frame.index]
 	address := gpu.buffer_address(s.device, buffer)
@@ -175,6 +177,9 @@ shadows_draw :: proc(s: ^Shadow_Maps, ground: ^Ground, frame: gpu.Frame, camera:
 	sh.plane_up     = vec3_f32(upward)
 	sh.plane_radius = radius
 	sh.plane_map    = gpu.texture_index(s.device, s.plane)
+
+	sh.show_terrain = b32(graphics.terrain_shadows)
+	sh.show_plane   = b32(graphics.plane_shadows)
 
 	for level, i in s.levels {
 		data.views[i] = view_from(s.axes.east, s.axes.north, s.axes.up, 0, level.size / 2, LOWEST, HIGHEST)

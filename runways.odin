@@ -78,13 +78,13 @@ WORLD_AIRPORTS :: #load("assets/airports.txt", string)
 RUNWAY_DISTANCE :: 40_000 // m. Further away, the terrain doesn't fit them anymore.
 
 // After `ground_create`, as they are in the same files.
-airports_create :: proc(a: ^Airports, ground: ^Ground, color_format: gpu.Format) -> gpu.Error {
+airports_create :: proc(a: ^Airports, ground: ^Ground) -> gpu.Error {
 	a.device   = ground.device
 	a.pipeline = gpu.pipeline_create(a.device, {
 		shader         = #load("build/shaders/runway.spv", []u32),
 		vertex_entry   = "vertex_main",
 		fragment_entry = "fragment_main",
-		color_formats  = {color_format},
+		color_formats  = {WORLD_FORMAT},
 		depth_format   = .D32_Float,
 		depth_compare  = .Greater,
 	}) or_return

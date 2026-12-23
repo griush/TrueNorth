@@ -31,7 +31,7 @@ static const float  MIE      = 4e-6;
 static const float3 OZONE    = float3(0.65, 1.88, 0.085) * 1e-6; // absorbed per meter, at 25 km
 
 public static const float PI       = 3.14159265;
-static const float3 SUNLIGHT = float3(20); // above the atmosphere. Chosen with `tonemap` to look good.
+static const float3 SUNLIGHT = float3(20); // above the atmosphere. In our own unit: everything else is relative to this.
 
 public float3 stretch(float3 direction) {
 	return direction * float3(1, 1, 1.00336409); // equator radius / pole radius
@@ -170,9 +170,4 @@ public float3 surface_light(Frame_Constants *f, float3 color, float3 relative, f
 	if (any(sunlight > 0)) { sunlight *= sun_visible(f, relative); }
 	float3 skylight = skylight_at(height, slope, f->moon_light) * (0.65 + 0.35 * dot(normal, up)) / PI * 1.5;
 	return color * (sunlight + skylight);
-}
-
-// Screens can only show a small range of light. Bright things approach white, without ever reaching it.
-public float3 tonemap(float3 light) {
-	return 1 - exp(-light * 0.6);
 }

@@ -16,7 +16,7 @@ import "forge:platform"
 
 FSIM_VERSION :: "0.1.0"
 
-Panel :: enum { Flight, World, Performance, Controls }
+Panel :: enum { Flight, World, Performance, Controls, Graphics }
 
 @(rodata)
 PANEL_KEYS := [Panel]platform.Key{
@@ -24,6 +24,7 @@ PANEL_KEYS := [Panel]platform.Key{
 	.World       = .F2,
 	.Performance = .F3,
 	.Controls    = .F4,
+	.Graphics    = .F5,
 }
 
 main :: proc() {
@@ -87,7 +88,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		gpu.device_wait_idle(device)
 		ground_destroy(&ground)
 	}
-	ground_create(&ground, device, swapchain.format) or_return
+	ground_create(&ground, device) or_return
 
 	ui := debug_ui.create(device, swapchain.format) or_return
 	defer {
@@ -116,10 +117,8 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 
 	sim := simulation_create(flight.CESSNA_172, BARCELONA)
 
-	camera := Camera{
-		fov_y = math.to_radians(f64(60)),
-		near  = 0.1,
-	}
+	graphics := graphics_default()
+	camera   := Camera{near = 0.1}
 	chase_direction: [3]f64
 	last_start: int
 	last_method := sim.method
@@ -153,7 +152,9 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		if .World       in panels { world_panel(ui, &sim, &ground) }
 		if .Performance in panels { performance_panel(ui, performance) }
 		if .Controls    in panels { controls_panel(ui, controls) }
+		if .Graphics    in panels { graphics_panel(ui, &graphics) }
 		debug_ui.end(ui)
+		camera.fov_y = math.to_radians(graphics.field_of_view)
 		if last_method != sim.method {
 			last_method = sim.method
 			input.set_lever(controls, Action.Trim, (sim.controls.trim + 1) / 2)
@@ -176,7 +177,8 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		simulation_advance(&sim, &ground, dt)
 		plane := simulation_blend(sim)
 
-		if last_start != sim.starts {
+		jumped := last_start != sim.starts
+		if jumped {
 			// We jumped somewhere else, so go there too, and don't swing around from the old direction.
 			last_start      = sim.starts
 			wake^           = {}
@@ -218,7 +220,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		if !sim.stopped { propeller_angle = math.mod(propeller_angle + plane.propeller_speed * dt, math.TAU) }
 		wheels := flight.wheel_contacts(plane, &sim.model, plane.surfaces, environment_at(plane, &ground))
 		plane_mesh(plane_look, &sim.design, &sim.model, plane.surfaces, wheels, propeller_angle, plane.propeller_speed)
-		scene_draw(&scene, &ground, frame, camera, plane_look, plane_origin(sim.model, plane), plane.orientation, sim.time) or_return
+		scene_draw(&scene, &ground, frame, camera, plane_look, plane_origin(sim.model, plane), plane.orientation, sim.time, graphics, dt, jumped) or_return
 		gpu.cmd_time(frame.cmd, "Lines")
 		draw_forces(lines, force_view, &sim, &ground, plane)
 		draw_air(lines, force_view, &sim, &ground, wake, plane, dt)

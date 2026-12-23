@@ -69,5 +69,5 @@ float4 fragment_main(Varyings input) : SV_Target {
 	light = lerp(light, seen, saturate(mirror));
 
 	Air air = look_through(f, direction, distance);
-	return float4(tonemap(light * air.transmitted + air.light), input.color.a);
+	return float4(light * air.transmitted + air.light, input.color.a);
 }

@@ -256,5 +256,5 @@ float4 fragment_main(Varyings input) : SV_Target {
 	float3 light    = surface_light(f, color, input.relative, constants.up);
 	float  distance = length(input.relative);
 	Air    air      = look_through(f, input.relative / distance, distance);
-	return float4(tonemap(light * air.transmitted + air.light), 1);
+	return float4(light * air.transmitted + air.light, 1);
 }

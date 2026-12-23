@@ -9,8 +9,8 @@ Sun is covered. That is why real shadows are sharp near what makes them, and blu
 has an edge that is 90 m wide.
 */
 public float sun_visible(Frame_Constants *f, float3 relative) {
-	float light = terrain_shadow(f->shadows, relative);
-	return light > 0 ? light * plane_shadow(f->shadows, f->sun_direction, relative) : 0;
+	float light = f->shadows->show_terrain != 0 ? terrain_shadow(f->shadows, relative) : 1;
+	return light > 0 && f->shadows->show_plane != 0 ? light * plane_shadow(f->shadows, f->sun_direction, relative) : light;
 }
 
 /*

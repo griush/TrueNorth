@@ -1,0 +1,188 @@
+package fsim
+
+import "core:math"
+import "forge:debug_ui"
+import "forge:gpu"
+import mu "vendor:microui"
+
+// What the user can change about how everything looks.
+Graphics :: struct {
+	view:            View,
+	using look:      Look,
+	automatic:       bool, // adapts to how bright it is
+	exposure:        f64,  // stops: each doubles the light
+	field_of_view:   f64,  // degrees, from top to bottom
+	terrain_shadows: bool,
+	plane_shadows:   bool,
+	sea_grid:        bool,
+}
+
+View :: enum { Eye, Camera }
+
+// What is different between an eye and a camera.
+Look :: struct {
+	curve:      Curve,
+	adaptation: f64, // 0 doesn't adapt, 1 makes everything equally bright
+	brighter:   f64, // s, to get used to more light
+	darker:     f64, // s, to less
+	contrast:   f64,
+	saturation: f64,
+	warmth:     f64,
+	night:      f64, // how much color disappears in the dark
+	vignette:   f64, // how much darker the corners are
+}
+
+// How light becomes a color on the screen. Must match picture.slang.
+Curve :: enum u32 { Film, Simple }
+
+@(rodata)
+VIEW_NAMES := [View]string{.Eye = "Eye", .Camera = "Camera"}
+@(rodata)
+CURVE_NAMES := [Curve]string{.Film = "Film (AgX)", .Simple = "Simple (before)"}
+
+@(rodata)
+LOOKS := [View]Look{
+	// A night still looks like a night. Real eyes need half an hour to adapt to it, but nobody wants to wait for that.
+	.Eye    = {adaptation = 0.75, brighter = 0.4, darker = 2.5, contrast = 1.08, saturation = 1.2, night = 0.8},
+	.Camera = {adaptation = 0.92, brighter = 0.8, darker = 0.8, contrast = 1.25, saturation = 1.2, vignette = 0.35},
+}
+
+graphics_default :: proc() -> Graphics {
+	return {look = LOOKS[.Eye], automatic = true, field_of_view = 60, terrain_shadows = true, plane_shadows = true, sea_grid = true}
+}
+
+graphics_panel :: proc(ui: ^debug_ui.State, g: ^Graphics) {
+	ctx := &ui.ctx
+	if mu.window(ctx, "Graphics", {900, 20, 340, 540}, {.NO_CLOSE}) {
+		if .ACTIVE in mu.header(ctx, "Picture", {.EXPANDED}) {
+			if debug_ui.dropdown(ui, "Seen by", &g.view, VIEW_NAMES) { g.look = LOOKS[g.view] }
+			debug_ui.dropdown(ui, "Light curve", &g.curve, CURVE_NAMES)
+			debug_ui.slider(ui, "Contrast",      &g.contrast,   0.5, 2, "%.2f")
+			debug_ui.slider(ui, "Color",         &g.saturation, 0,   2, "%.2f")
+			debug_ui.slider(ui, "Warmth",        &g.warmth,     -1,  1, "%+.2f")
+			debug_ui.slider(ui, "Dark corners",  &g.vignette,   0,   1, "%.2f")
+			debug_ui.slider(ui, "Field of view", &g.field_of_view, 10, 110, "%.0f deg")
+			mu.layout_row(ctx, {-1})
+		}
+		if .ACTIVE in mu.header(ctx, "Exposure", {.EXPANDED}) {
+			debug_ui.slider(ui, "Brightness", &g.exposure, -5, 5, "%+.1f stops")
+			mu.layout_row(ctx, {-1})
+			mu.checkbox(ctx, "Adapt to the light", &g.automatic)
+			debug_ui.slider(ui, "How much",       &g.adaptation, 0,    1,  "%.2f")
+			debug_ui.slider(ui, "To brighter",    &g.brighter,   0.05, 5,  "%.1f s")
+			debug_ui.slider(ui, "To darker",      &g.darker,     0.05, 20, "%.1f s")
+			debug_ui.slider(ui, "Gray at night",  &g.night,      0,    1,  "%.2f")
+			mu.layout_row(ctx, {-1})
+		}
+		if .ACTIVE in mu.header(ctx, "World", {.EXPANDED}) {
+			mu.checkbox(ctx, "Shadows of the terrain", &g.terrain_shadows)
+			mu.checkbox(ctx, "Shadow of the plane",    &g.plane_shadows)
+			mu.checkbox(ctx, "Grid on the sea",        &g.sea_grid)
+		}
+		if .SUBMIT in mu.button(ctx, "Back to normal") { g^ = graphics_default() }
+	}
+}
+
+// Explained in shaders/picture.slang.
+Picture :: struct {
+	device:         ^gpu.Device,
+	meter_pipeline: gpu.Pipeline,
+	adapt_pipeline: gpu.Pipeline,
+	show_pipeline:  gpu.Pipeline,
+	image:          gpu.Texture, // what the world is drawn to, as large as the window
+	meter:          gpu.Texture,
+	adapted:        [2]gpu.Texture, // this frame and the last one, in turns
+	current:        int,
+	started:        bool, // `adapted` has something in it
+}
+
+// 16 bits for each color, up to 65504, and most precise near 0.
+WORLD_FORMAT :: gpu.Format.RGBA16_Float
+
+@(private="file") METER_SIZE :: [2]int{64, 36}
+@(private="file") DAY_EXPOSURE :: 0.55
+
+Picture_Constants :: struct {
+	image:      u32,
+	meter:      u32,
+	adapted:    u32,
+	curve:      Curve,
+	automatic:  b32,
+	exposure:   f32,
+	adaptation: f32,
+	brighter:   f32,
+	darker:     f32,
+	contrast:   f32,
+	saturation: f32,
+	warmth:     f32,
+	night:      f32,
+	vignette:   f32,
+}
+
+picture_create :: proc(p: ^Picture, device: ^gpu.Device, screen_format: gpu.Format) -> gpu.Error {
+	p.device = device
+	create :: proc(device: ^gpu.Device, entry: string, format: gpu.Format) -> (gpu.Pipeline, gpu.Error) {
+		return gpu.pipeline_create(device, {
+			shader         = #load("build/shaders/picture.spv", []u32),
+			vertex_entry   = "vertex_main",
+			fragment_entry = entry,
+			color_formats  = {format},
+		})
+	}
+	p.meter_pipeline = create(device, "meter_fragment", .R32_Float) or_return
+	p.adapt_pipeline = create(device, "adapt_fragment", .R32_Float) or_return
+	p.show_pipeline  = create(device, "show_fragment",  screen_format) or_return
+	p.meter = gpu.texture_create(device, {size = METER_SIZE, format = .R32_Float}) or_return
+	for &t in p.adapted { t = gpu.texture_create(device, {size = 1, format = .R32_Float}) or_return }
+	return nil
+}
+
+// Call when the size of the window changes. The GPU must be done with the old one.
+picture_resize :: proc(p: ^Picture, size: [2]int) -> (err: gpu.Error) {
+	if p.image != {} { gpu.texture_destroy(p.device, p.image) }
+	p.image = {}
+	p.image = gpu.texture_create(p.device, {size = size, format = WORLD_FORMAT}) or_return
+	return
+}
+
+// `p.image` to the screen. With `jumped`, the eyes don't need time to adapt, for when we jump somewhere else.
+picture_draw :: proc(p: ^Picture, frame: gpu.Frame, g: Graphics, dt: f64, jumped: bool) {
+	cmd    := frame.cmd
+	before := p.current
+	if !p.started {
+		// The shader reads the last one, so it has to exist.
+		gpu.cmd_begin_rendering(cmd, 1, {{texture = p.adapted[before], load_op = .Clear}})
+		gpu.cmd_end_rendering(cmd)
+	}
+	at_once  := jumped || !p.started
+	p.current = 1 - before
+	p.started = true
+
+	constants := Picture_Constants{
+		image      = gpu.texture_index(p.device, p.image),
+		meter      = gpu.texture_index(p.device, p.meter),
+		adapted    = gpu.texture_index(p.device, p.adapted[before]),
+		curve      = g.curve,
+		automatic  = b32(g.automatic),
+		exposure   = f32(DAY_EXPOSURE * math.pow(2, g.exposure)),
+		adaptation = f32(g.adaptation),
+		brighter   = 1 if at_once else f32(1 - math.exp(-dt / g.brighter)),
+		darker     = 1 if at_once else f32(1 - math.exp(-dt / g.darker)),
+		contrast   = f32(g.contrast),
+		saturation = f32(g.saturation),
+		warmth     = f32(g.warmth),
+		night      = f32(g.night),
+		vignette   = f32(g.vignette),
+	}
+	pass :: proc(cmd: ^gpu.Command_Buffer, pipeline: gpu.Pipeline, target: gpu.Texture, size: [2]int, constants: ^Picture_Constants) {
+		gpu.cmd_begin_rendering(cmd, size, {{texture = target, load_op = .Dont_Care}})
+		gpu.cmd_set_pipeline(cmd, pipeline)
+		gpu.cmd_push_constants(cmd, constants)
+		gpu.cmd_draw(cmd, 3)
+		gpu.cmd_end_rendering(cmd)
+	}
+	pass(cmd, p.meter_pipeline, p.meter, METER_SIZE, &constants)
+	pass(cmd, p.adapt_pipeline, p.adapted[p.current], 1, &constants)
+	constants.adapted = gpu.texture_index(p.device, p.adapted[p.current])
+	pass(cmd, p.show_pipeline, frame.target, frame.size, &constants)
+}

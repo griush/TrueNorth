@@ -100,6 +100,7 @@ Frame_Constants :: struct {
 	colors:           u32,
 
 	sunlight:         gpu.Address,
+	sea_grid:         b32,
 	shadows:          gpu.Address,
 }
 
@@ -126,18 +127,19 @@ Scene :: struct {
 	frame_constants: [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
 	plane_vertices:  [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
 	shadows:        Shadow_Maps,
+	picture:        Picture,
 	depth:          gpu.Texture,
 	depth_size:     [2]int,
 }
 
 // Nothing to clean up on errors: destroying the device takes care of it.
-scene_create :: proc(device: ^gpu.Device, color_format: gpu.Format) -> (scene: Scene, err: gpu.Error) {
+scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format) -> (scene: Scene, err: gpu.Error) {
 	scene.device = device
 
 	desc := gpu.Pipeline_Desc{
 		vertex_entry   = "vertex_main",
 		fragment_entry = "fragment_main",
-		color_formats  = {color_format},
+		color_formats  = {WORLD_FORMAT},
 		depth_format   = .D32_Float,
 		depth_write    = true,
 	}
@@ -185,6 +187,7 @@ scene_create :: proc(device: ^gpu.Device, color_format: gpu.Format) -> (scene: S
 	}) or_return
 
 	shadows_create(&scene.shadows, device) or_return
+	picture_create(&scene.picture, device, screen_format) or_return
 	for &buffer in scene.frame_constants {
 		buffer = gpu.buffer_create(device, size_of(Frame_Constants)) or_return
 	}
@@ -194,20 +197,22 @@ scene_create :: proc(device: ^gpu.Device, color_format: gpu.Format) -> (scene: S
 	return
 }
 
-scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Camera, plane: ^Plane_Mesh, plane_position: [3]f64, plane_orientation: quaternion256, now: astronomy.Time) -> gpu.Error {
-	// The depth target must be as large as the window.
+scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Camera, plane: ^Plane_Mesh, plane_position: [3]f64, plane_orientation: quaternion256, now: astronomy.Time, graphics: Graphics, dt: f64, jumped: bool) -> gpu.Error {
+	// These must be as large as the window.
 	if scene.depth_size != frame.size {
 		if scene.depth != {} {
 			gpu.device_wait_idle(scene.device) // the previous frame may still be using it
 			gpu.texture_destroy(scene.device, scene.depth)
 			scene.depth = {}
 		}
+		picture_resize(&scene.picture, frame.size) or_return
 		scene.depth      = gpu.texture_create(scene.device, {size = frame.size, format = .D32_Float}) or_return
 		scene.depth_size = frame.size
 	}
 
 	constants := frame_constants(camera, now, frame.size)
 	constants.sunlight = gpu.buffer_address(scene.device, scene.sunlight)
+	constants.sea_grid = b32(graphics.sea_grid)
 	constants.colors   = gpu.texture_index(scene.device, scene.colors)
 	buffer    := scene.frame_constants[frame.index]
 	frame_address := gpu.buffer_address(scene.device, buffer)
@@ -228,12 +233,12 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Cam
 
 	gpu.cmd_time(cmd, "Shadows")
 	sun := linalg.normalize(astronomy.sun_position(now) - camera.position)
-	constants.shadows = shadows_draw(&scene.shadows, ground, frame, camera, sun, plane_constants, plane)
+	constants.shadows = shadows_draw(&scene.shadows, ground, frame, camera, sun, plane_constants, plane, graphics)
 	copy(gpu.buffer_bytes(scene.device, buffer), mem.ptr_to_bytes(&constants))
 
 	gpu.cmd_time(cmd, "Boxes")
 	gpu.cmd_begin_rendering(cmd, frame.size,
-		{{texture = frame.target, load_op = .Dont_Care}}, // terrain and sky cover everything
+		{{texture = scene.picture.image, load_op = .Dont_Care}}, // terrain and sky cover everything
 		gpu.Depth_Target{texture = scene.depth, load_op = .Clear, clear_depth = 0},
 	)
 
@@ -284,6 +289,9 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Cam
 	gpu.cmd_draw(cmd, plane.count - plane.solid)
 
 	gpu.cmd_end_rendering(cmd)
+
+	gpu.cmd_time(cmd, "Picture")
+	picture_draw(&scene.picture, frame, graphics, dt, jumped)
 	return nil
 }
 

@@ -81,7 +81,7 @@ public Sea_Point sea_point(Frame_Constants *f, float3 relative) {
 
 // Light from a point on the sea, `relative` to the camera.
 public float3 sea_light(Frame_Constants *f, float3 relative, Sea_Point point) {
-	return water_light(f, relative, lerp(WATER, LINE, sea_lines(f, point)));
+	return water_light(f, relative, f->sea_grid != 0 ? lerp(WATER, LINE, sea_lines(f, point)) : WATER);
 }
 
 // Lagoons next to the sea look like the sea.
