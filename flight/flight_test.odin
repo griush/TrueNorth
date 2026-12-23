@@ -105,7 +105,8 @@ stalling_costs_a_lot_of_drag :: proc(t: ^testing.T) {
 
 @(test)
 force_in_level_flight :: proc(t: ^testing.T) {
-	force := aerodynamic_force(P, readings_for({0, 60, 0}), 1.225)
+	lift_force, drag_force := aerodynamic_force(P, readings_for({0, 60, 0}), 1.225)
+	force := lift_force + drag_force
 	near(t, force.x,     0, 0.001, "sideways force")
 	near(t, force.y, -1276,    15, "forward force (drag)")
 	near(t, force.z, 10716,    30, "upward force (lift)")
@@ -115,7 +116,8 @@ force_in_level_flight :: proc(t: ^testing.T) {
 lift_and_drag_have_the_right_directions :: proc(t: ^testing.T) {
 	// Sinking while pointing level: the air comes from below, so lift also pulls forward.
 	r := readings_for({0, 60, -8})
-	force := aerodynamic_force(P, r, 1.225)
+	lift_force, drag_force := aerodynamic_force(P, r, 1.225)
+	force := lift_force + drag_force
 	lift := lift_coefficient(P, r.angle_of_attack)
 	pressure := 0.5 * 1.225 * r.airspeed * r.airspeed * P.wing_area
 	against := -linalg.dot(force, r.velocity) / r.airspeed
@@ -126,7 +128,8 @@ lift_and_drag_have_the_right_directions :: proc(t: ^testing.T) {
 
 @(test)
 standing_still_is_fine :: proc(t: ^testing.T) {
-	force := aerodynamic_force(P, readings_for(0), 1.225)
+	lift_force, drag_force := aerodynamic_force(P, readings_for(0), 1.225)
+	force := lift_force + drag_force
 	testing.expectf(t, force == 0, "force without any movement is %v, but should be 0", force)
 }
 

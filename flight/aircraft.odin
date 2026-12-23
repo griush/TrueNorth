@@ -94,16 +94,28 @@ readings :: proc(state: State, air: Air) -> (r: Readings) {
 	return
 }
 
+// Everything that pushes the plane, in newtons and world axes.
+Forces :: struct {
+	lift, drag, thrust, weight: [3]f64,
+}
+
+forces :: proc(state: State, params: Params, controls: Controls, environment: Environment) -> (f: Forces) {
+	r := readings(state, environment.air)
+	lift, drag := aerodynamic_force(params, r, environment.air.density)
+	pull := [3]f64{0, thrust(params, controls.throttle, r.velocity.y, environment.air.density), 0}
+
+	f.lift   = linalg.quaternion256_mul_vector3(state.orientation, lift)
+	f.drag   = linalg.quaternion256_mul_vector3(state.orientation, drag)
+	f.thrust = linalg.quaternion256_mul_vector3(state.orientation, pull)
+	f.weight = environment.gravity * params.mass
+	return
+}
+
 // Advances the simulation by `dt`. Always use the same small `dt`, or planes fly differently on every computer.
 step :: proc(state: ^State, params: Params, controls: Controls, environment: Environment, dt: f64) {
-	air := environment.air
-	r := readings(state^, air)
-
-	force := aerodynamic_force(params, r, air.density)
-	force.y += thrust(params, controls.throttle, r.velocity.y, air.density)
-
-	acceleration := linalg.quaternion256_mul_vector3(state.orientation, force) / params.mass
-	acceleration += environment.gravity + environment.coriolis
+	r := readings(state^, environment.air)
+	f := forces(state^, params, controls, environment)
+	acceleration := (f.lift + f.drag + f.thrust + f.weight) / params.mass + environment.coriolis
 
 	// "Semi-implicit Euler": first the velocity, and then the position with the *new* velocity. The other
 	// way around slowly adds energy out of nowhere, for the same amount of work.

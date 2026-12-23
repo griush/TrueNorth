@@ -52,18 +52,18 @@ drag_coefficient :: proc(params: Params, angle_of_attack, lift: f64) -> f64 {
 }
 
 /*
-Lift and drag together, in newtons and in body axes (x = right, y = forward, z = up).
+Lift and drag, in newtons and in body axes (x = right, y = forward, z = up).
 
 Drag points against the movement through the air. Lift is at a right angle to both that movement and the
 wing, which lies along x. So it does not point straight up from the plane: when gliding, it also pulls
 forward, which is what keeps a plane without engine going.
 */
-aerodynamic_force :: proc(params: Params, r: Readings, density: f64) -> [3]f64 {
+aerodynamic_force :: proc(params: Params, r: Readings, density: f64) -> (lift_force, drag_force: [3]f64) {
 	lift := lift_coefficient(params, r.angle_of_attack)
 	drag := drag_coefficient(params, r.angle_of_attack, lift)
 
 	base := 0.5 * density * r.airspeed * r.airspeed * params.wing_area
 	drag_dir := linalg.normalize(-r.velocity)
 	lift_dir := linalg.normalize(linalg.cross([3]f64{1, 0, 0}, r.velocity))
-	return (lift_dir * lift + drag_dir * drag) * base
+	return lift_dir * lift * base, drag_dir * drag * base
 }

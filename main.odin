@@ -8,6 +8,7 @@ import "core:math/linalg"
 import "core:time"
 import "earth"
 import "flight"
+import "forge:debug_draw"
 import "forge:debug_ui"
 import "forge:gpu"
 import "forge:input"
@@ -93,6 +94,13 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		gpu.device_wait_idle(device)
 		debug_ui.destroy(ui)
 	}
+	lines := debug_draw.create(device, swapchain.format, .D32_Float) or_return
+	defer {
+		gpu.device_wait_idle(device)
+		debug_draw.destroy(lines)
+	}
+	force_view := Force_View{size = 8}
+
 	panels: bit_set[Panel] // that are open
 	performance: Performance
 	waited: f64 // how long the CPU did nothing in the last frame, because of the screen or the GPU
@@ -134,7 +142,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		}
 
 		_ = debug_ui.begin(ui, window)
-		if .Flight      in panels { flight_panel(ui, &sim, &ground) }
+		if .Flight      in panels { flight_panel(ui, &sim, &ground, &force_view) }
 		if .World       in panels { world_panel(ui, &sim, &ground) }
 		if .Performance in panels { performance_panel(ui, performance) }
 		if .Controls    in panels { controls_panel(ui, controls) }
@@ -194,6 +202,9 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		}
 		ground_update(&ground, camera, plane.position)
 		scene_draw(&scene, &ground, frame, camera, plane, sim.time) or_return
+		gpu.cmd_time(frame.cmd, "Lines")
+		draw_forces(lines, force_view, sim, plane)
+		debug_draw.draw(lines, frame, scene.depth, camera_matrix(camera, f64(frame.size.x) / f64(frame.size.y)), camera.position)
 		gpu.cmd_time(frame.cmd, "UI")
 		debug_ui.draw(ui, frame)
 		wait_start = time.tick_now()

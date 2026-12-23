@@ -44,6 +44,7 @@ for shader in shaders/*.slang; do
 done
 # Next to its source, so that games can use the package without knowing about this.
 compile_shader forge/debug_ui/debug_ui.slang forge/debug_ui/debug_ui.spv
+compile_shader forge/debug_draw/debug_draw.slang forge/debug_draw/debug_draw.spv
 
 odin build . -collection:forge=forge -out:build/fsim -vet -strict-style $flags
 
