@@ -1,9 +1,9 @@
 /*
-A simple flight model, for any conventional airplane.
+A flight model that calculates how a plane flies from its shape, which is called "blade element theory".
 
-Motion is real physics: lift, drag, thrust and weight push the plane around. Rotation is simplified:
-the stick sets how fast the plane turns around its axes, and the nose is pulled towards the oncoming air
-like a weathervane, instead of calculating the torque of every surface.
+A Design (design.odin) describes the shape. Its wings are cut into strips, and every strip gets its own force from the
+air that it meets: when the plane rolls, the wing that goes down meets it from below, and one can stall before the
+other. A force far from the center of mass also turns the plane. Nothing says how fast it rolls or how stable it is.
 
 Units are SI, angles are radians. The plane's own ("body") axes are x = right, y = forward, z = up.
 Aviation literature uses x = forward, y = right, z = down: convert when copying data from it.
@@ -14,37 +14,6 @@ package flight
 
 import "core:math"
 import "core:math/linalg"
-
-// Everything that makes one type of plane different from another. Never changes during flight.
-Params :: struct {
-	name:                 string,
-	mass:                 f64, // kg
-
-	// Wing. See aero.odin for what these mean.
-	wing_area:            f64, // m²
-	aspect_ratio:         f64, // wingspan² / wing area: long thin wings have a high one
-	span_efficiency:      f64, // 0 to 1, 1 is the ideal wing (also "Oswald efficiency")
-	lift_slope:           f64, // lift coefficient gained per radian of angle of attack
-	zero_lift_angle:      f64, // angle of attack without any lift, slightly negative for most wings
-	stall_angle:          f64, // angle of attack where the air lets go of the wing
-	zero_lift_drag:       f64, // drag coefficient without any lift: the shape of the plane, friction
-
-	// Propeller and engine.
-	max_power:            f64, // W, at sea level
-	max_static_thrust:    f64, // N, standing still
-	propeller_efficiency: f64, // 0 to 1, how much of the power ends up pushing the plane
-
-	// Rotation. All rates are at `reference_airspeed`, and proportional to airspeed:
-	// control surfaces do nothing without air flowing over them.
-	reference_airspeed:   f64,    // m/s
-	max_pitch_rate:       f64,    // rad/s, with the stick fully back
-	max_roll_rate:        f64,    // rad/s
-	max_yaw_rate:         f64,    // rad/s
-	pitch_stability:      f64,    // rad/s per radian away from `trim_angle`: the weathervane effect
-	yaw_stability:        f64,    // rad/s per radian of sideslip
-	trim_angle:           f64,    // angle of attack the plane settles at with the stick centered
-	rotation_response:    f64,    // s, how long it takes to reach a new rotation speed
-}
 
 // Changes during flight. Copying it is enough to save, restore or blend it.
 State :: struct {
@@ -60,6 +29,7 @@ Controls :: struct {
 	roll:     f64, // -1 to 1, positive is right
 	yaw:      f64, // -1 to 1, positive is right
 	throttle: f64, //  0 to 1
+	trim:     f64, // -1 to 1, added to pitch: where the stick stays when nobody holds it
 }
 
 // Numbers that are useful to the pilot, and to the simulation itself.
@@ -94,39 +64,93 @@ readings :: proc(state: State, air: Air) -> (r: Readings) {
 	return
 }
 
-// Everything that pushes the plane, in newtons and world axes.
+// Everything that pushes the plane.
 Forces :: struct {
-	lift, drag, thrust, weight: [3]f64,
+	lift, drag, thrust, weight: [3]f64, // N, in world axes. Lift and drag are those of all strips together.
+	torque:                     [3]f64, // Nm, in body axes, around the center of mass
+	strips:                     [MAX_STRIPS]Strip_Force, // the same order as in the model. Empty for Method.Simple.
+	stall:                      f64, // how much of the main wing is stalled, 0 to 1
 }
 
-forces :: proc(state: State, params: Params, controls: Controls, environment: Environment) -> (f: Forces) {
-	r := readings(state, environment.air)
-	lift, drag := aerodynamic_force(params, r, environment.air.density)
-	pull := [3]f64{0, thrust(params, controls.throttle, r.velocity.y, environment.air.density), 0}
+forces :: proc(state: State, model: ^Model, controls: Controls, environment: Environment) -> (f: Forces) {
+	if model.method == .Simple { return simple_forces(state, model, controls, environment) }
+
+	lift, drag: [3]f64
+	downwash: [3]f64
+	for strip, i in model.strips[:model.strip_count] {
+		velocity, air := velocity_through_air(state, strip.position, environment)
+		if i == model.main_strips {
+			// A wing makes lift by pushing air down, and the tail flies in that air. This is how much, far behind an
+			// ideal wing. An estimate, until strips can really affect each other.
+			speed := linalg.length(velocity)
+			if speed > 1 { downwash = 4 * lift / (math.PI * air.density * speed * model.wing_span * model.wing_span) }
+		}
+		if strip.position.y < model.strips[0].position.y { velocity += downwash }
+		s := strip_force(strip, velocity, surface_angle(strip, controls), air.density)
+		f.strips[i] = s
+		lift += s.lift
+		drag += s.drag
+		f.torque += s.torque + linalg.cross(strip.position, s.lift + s.drag)
+		if i < model.main_strips { f.stall += s.stall * strip.area / model.wing_area }
+	}
+
+	velocity, air := velocity_through_air(state, model.body.position, environment)
+	body := -0.5 * air.density * linalg.length(velocity) * velocity * model.body.drag_area
+	drag     += body
+	f.torque += linalg.cross(model.body.position, body)
+
+	velocity, air = velocity_through_air(state, model.engine.position, environment)
+	pull := [3]f64{0, thrust(model.engine, controls.throttle, velocity.y, air.density), 0}
+	f.torque += linalg.cross(model.engine.position, pull)
 
 	f.lift   = linalg.quaternion256_mul_vector3(state.orientation, lift)
 	f.drag   = linalg.quaternion256_mul_vector3(state.orientation, drag)
 	f.thrust = linalg.quaternion256_mul_vector3(state.orientation, pull)
-	f.weight = environment.gravity * params.mass
+	f.weight = environment.gravity * model.mass
 	return
 }
 
+// How a part of the plane moves through the air around it, in body axes. Turning adds to it: wing tips move the most.
+@(private)
+velocity_through_air :: proc(state: State, part: [3]f64, environment: Environment) -> (velocity: [3]f64, air: Air) {
+	air = air_at(environment, state.position + linalg.quaternion256_mul_vector3(state.orientation, part))
+	velocity = linalg.quaternion256_mul_vector3(conj(state.orientation), state.velocity - air.velocity)
+	velocity += linalg.cross(state.angular_velocity, part)
+	return
+}
+
+// The angle of its control surface, positive if the back goes down.
+@(private)
+surface_angle :: proc(strip: Strip, controls: Controls) -> f64 {
+	amount: f64
+	switch strip.control {
+	case .None:     return 0
+	case .Elevator: amount = -(controls.pitch + controls.trim)
+	case .Aileron:  amount = -controls.roll * strip.side
+	case .Rudder:   amount = controls.yaw // "down" is right for a vertical wing
+	}
+	amount = clamp(amount, -1, 1)
+	return amount * (strip.surface_down if amount > 0 else strip.surface_up)
+}
+
 // Advances the simulation by `dt`. Always use the same small `dt`, or planes fly differently on every computer.
-step :: proc(state: ^State, params: Params, controls: Controls, environment: Environment, dt: f64) {
-	r := readings(state^, environment.air)
-	f := forces(state^, params, controls, environment)
-	acceleration := (f.lift + f.drag + f.thrust + f.weight) / params.mass + environment.coriolis
+step :: proc(state: ^State, model: ^Model, controls: Controls, environment: Environment, dt: f64) {
+	f := forces(state^, model, controls, environment)
+	acceleration := (f.lift + f.drag + f.thrust + f.weight) / model.mass + environment.coriolis
 
 	// "Semi-implicit Euler": first the velocity, and then the position with the *new* velocity. The other
 	// way around slowly adds energy out of nowhere, for the same amount of work.
 	state.velocity += acceleration * dt
 	state.position += state.velocity * dt
 
-	// Approach the desired rotation speed smoothly, as a plane has inertia.
-	desired := desired_rotation(params, controls, r)
-	state.angular_velocity += (desired - state.angular_velocity) * (1 - math.exp(-dt / params.rotation_response))
+	/*
+	The same for turning. The cross product is there because the body axes turn together with the plane: something
+	that spins freely wobbles, as it keeps its angular momentum and not its rotation speed.
+	*/
+	spin := state.angular_velocity
+	state.angular_velocity += model.inverse_inertia * (f.torque - linalg.cross(spin, model.inertia * spin)) * dt
 
-	rotation := linalg.quaternion_angle_axis_f64(linalg.length(state.angular_velocity) * dt, state.angular_velocity)
+	rotation := linalg.quaternion_angle_axis_f64(linalg.length(state.angular_velocity) * dt, linalg.normalize0(state.angular_velocity))
 	state.orientation = linalg.normalize(state.orientation * rotation)
 }
 
@@ -135,23 +159,7 @@ A propeller turns power into thrust: power = force * speed, so the faster it goe
 At low speed that would become infinite, so there it's limited by how much air the propeller can grab.
 Engines need air too, so they weaken with height.
 */
-thrust :: proc(params: Params, throttle, forward_speed, density: f64) -> f64 {
-	from_power := params.propeller_efficiency * params.max_power / max(forward_speed, 1)
-	return throttle * min(from_power, params.max_static_thrust) * density / 1.225
-}
-
-/*
-Rotation speed around the body axes that the plane wants to have.
-
-The stick and the weathervane effect balance each other out. So holding the stick back doesn't keep
-turning the plane, but makes it settle at a higher angle of attack, as with a real elevator.
-*/
-@(private)
-desired_rotation :: proc(params: Params, controls: Controls, r: Readings) -> [3]f64 {
-	pitch := controls.pitch * params.max_pitch_rate - (r.angle_of_attack - params.trim_angle) * params.pitch_stability
-	roll  := controls.roll  * params.max_roll_rate
-	yaw   := controls.yaw   * params.max_yaw_rate + r.sideslip * params.yaw_stability
-
-	authority := min(r.airspeed / params.reference_airspeed, 1.5)
-	return [3]f64{pitch, roll, -yaw} * authority // turning right is negative around the up axis
+thrust :: proc(engine: Engine, throttle, forward_speed, density: f64) -> f64 {
+	from_power := engine.propeller_efficiency * engine.max_power / max(forward_speed, 1)
+	return throttle * min(from_power, engine.max_static_thrust) * density / 1.225
 }

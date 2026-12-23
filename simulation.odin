@@ -16,7 +16,9 @@ When it's time to draw, we're usually somewhere between two steps. Drawing the l
 World positions are Earth-fixed, as described in package earth.
 */
 Simulation :: struct {
-	params:            flight.Params,
+	design:            flight.Design,
+	model:             flight.Model, // made from the design: call `simulation_redesign` after changing that
+	method:            flight.Method,
 	controls:          flight.Controls,
 	previous, current: flight.State,
 	unspent:           f64, // time that has passed but is too short for a step, in seconds
@@ -29,25 +31,43 @@ Simulation :: struct {
 STEP :: 1.0 / 120 // s
 
 START_AIRSPEED :: 60
-START_THROTTLE :: 0.75
 MIN_START_HEIGHT :: 100 // m, above the ground
 GROUND_CONTACT :: 1.3 // m, height of the plane's center when its wheels touch the ground
 
-simulation_create :: proc(params: flight.Params, place: Place) -> (sim: Simulation) {
-	sim.params = params
+simulation_create :: proc(design: flight.Design, place: Place) -> (sim: Simulation) {
+	sim.design = design
+	sim.method = max(flight.Method) // the newest
+	simulation_redesign(&sim)
 	sim.time   = noon_today(place)
 	simulation_teleport(&sim, place)
 	return
 }
 
-// Starts flying at another place. The plane's params and the time stay the same.
+// The plane keeps flying, with its new shape.
+simulation_redesign :: proc(sim: ^Simulation) {
+	sim.model = flight.model_make(sim.design, sim.method)
+}
+
+// Also trims the plane for its current speed, as every method needs another trim. Otherwise it would jump up or down.
+simulation_set_method :: proc(sim: ^Simulation, method: flight.Method) {
+	sim.method = method
+	simulation_redesign(sim)
+	air := environment_at(sim.current).air
+	level, ok := flight.level_flight(&sim.model, flight.readings(sim.current, air).airspeed, air)
+	if ok { sim.controls.trim = level.trim }
+}
+
+// Starts flying at another place, straight and level if the plane can. Its design and the time stay the same.
 simulation_teleport :: proc(sim: ^Simulation, place: Place) {
 	sim.start    = place
 	sim.starts  += 1
 	sim.current  = flight.state_make(place_position(place), place_orientation(place), START_AIRSPEED)
+	level, ok   := flight.level_flight(&sim.model, START_AIRSPEED, flight.standard_air(place.height))
+	if !ok { level = {throttle = 0.75} }
+	sim.current.orientation *= linalg.quaternion_angle_axis_f64(level.angle, {1, 0, 0})
 	sim.previous = sim.current
 	sim.unspent  = 0
-	sim.controls = {throttle = START_THROTTLE}
+	sim.controls = {throttle = min(level.throttle, 1), trim = level.trim}
 }
 
 // Back to where we last started.
@@ -67,7 +87,7 @@ simulation_advance :: proc(sim: ^Simulation, ground: ^Ground, dt: f64) {
 		sim.unspent -= STEP
 		sim.time    += STEP
 		sim.previous = sim.current
-		flight.step(&sim.current, sim.params, sim.controls, environment_at(sim.current), STEP)
+		flight.step(&sim.current, &sim.model, sim.controls, environment_at(sim.current), STEP)
 
 		// No landing gear yet: touching the ground starts over.
 		terrain_height := ground_height(ground, sim.current.position)

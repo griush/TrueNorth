@@ -1,0 +1,227 @@
+package flight
+
+import "core:math"
+import "core:math/linalg"
+
+/*
+A plane, described by its shape and where its weight is. How it flies is calculated from this.
+
+Positions are in the plane's axes, x = right, y = forward, z = up, from any point: only where the parts are relative
+to each other matters. `model_make` finds the center of mass.
+*/
+Design :: struct {
+	name:       string,
+	wings:      [MAX_WINGS]Wing, // the first is the main one. Tails are wings too.
+	wing_count: int,
+	body:       Body,
+	engine:     Engine,
+	masses:     [MAX_MASSES]Mass,
+	mass_count: int,
+	simple:     Simple, // only for Method.Simple
+}
+
+// Ways to calculate how a plane flies, from old to new, to compare them.
+Method :: enum { Simple, Blade_Elements }
+
+MAX_WINGS    :: 8
+MAX_MASSES   :: 16
+MAX_SURFACES :: 2 // per wing
+MAX_STRIPS   :: 96
+
+/*
+Positions along the front of a wing are where its lift acts: a quarter of the way from the front edge to the back,
+for any normal wing.
+*/
+Wing :: struct {
+	name:                  string,
+	position:              [3]f64, // of the root, where it's attached
+	mirrored:              bool,   // there is another one on the left
+	length:                f64,    // m, from the root to the tip
+	root_chord, tip_chord: f64,    // m, from front to back
+	dihedral:              f64,    // how much it points up: 0 is level, and 90 degrees is a vertical tail
+	sweep:                 f64,    // how much it points back
+	root_angle, tip_angle: f64,    // how much the front points up, relative to the plane
+	span_efficiency:       f64,    // 0 to 1, 1 is the ideal wing (also "Oswald efficiency")
+	profile:               Profile,
+	surfaces:              [MAX_SURFACES]Control_Surface,
+	strips:                int,    // from root to tip
+}
+
+/*
+The shape of a wing's cross-section, as if it were infinitely long. Later, these come from the actual shape.
+*/
+Profile :: struct {
+	lift_slope:      f64, // lift coefficient gained per radian of angle of attack. In theory 2 pi, a bit less in reality
+	zero_lift_angle: f64, // angle of attack without any lift. Negative if the top is rounder than the bottom.
+	max_lift:        f64, // lift coefficient where it stalls
+	drag:            f64, // drag coefficient without any lift: mostly friction
+	pitching_moment: f64, // how much it wants to turn its own front down, if negative
+}
+
+// The movable back part of a wing.
+Control_Surface :: struct {
+	control:  Control,
+	from, to: f64, // which part of the length has it: 0 is the root, and 1 the tip
+	chord:    f64, // how much of the chord moves, 0 to 1
+	up, down: f64, // how far its back edge moves at most
+}
+
+Control :: enum { None, Elevator, Aileron, Rudder }
+
+// The fuselage and everything else that only disturbs the air.
+Body :: struct {
+	position:  [3]f64,
+	// m², for wind from each side: area * drag coefficient. It's that of a plate which would have as much drag.
+	drag_area: [3]f64,
+}
+
+Engine :: struct {
+	position:             [3]f64, // of the propeller, which pulls forward
+	max_power:            f64, // W, at sea level
+	max_static_thrust:    f64, // N, standing still
+	propeller_efficiency: f64, // 0 to 1, how much of the power ends up pushing the plane
+}
+
+// Something heavy, spread evenly over a box.
+Mass :: struct {
+	name:     string,
+	mass:     f64, // kg
+	position: [3]f64,
+	size:     [3]f64,
+}
+
+/*
+What the simulation needs, calculated from a Design. Positions are relative to the center of mass from here on, as
+that is what everything turns around.
+*/
+Model :: struct {
+	method:          Method,
+	simple:          Simple,
+	center:          [3]f64, // the center of mass, in the axes of the design
+	mass:            f64,
+	inertia:         matrix[3, 3]f64, // how hard it is to turn, around every axis
+	inverse_inertia: matrix[3, 3]f64,
+	strips:          [MAX_STRIPS]Strip,
+	strip_count:     int,
+	main_strips:     int, // how many of them are the main wing: they come first
+	wing_area:       f64, // m², of the main wing
+	wing_span:       f64, // m
+	body:            Body,
+	engine:          Engine,
+}
+
+// A slice of a wing, small enough to have the same air everywhere.
+Strip :: struct {
+	position:                [3]f64, // a quarter of the chord behind its front
+	forward, along, normal:  [3]f64, // to its front, to the wing tip, and where its lift points
+	chord, width, area:      f64,
+	section:                 Section,
+
+	control:                 Control,
+	side:                    f64, // 1 is right or in the middle, and -1 is left
+	surface_up, surface_down: f64,
+	// What moving the control surface by one radian does, except for the last.
+	surface_lift:            f64, // as if the whole strip had turned by this much
+	surface_moment:          f64,
+	surface_drag:            f64, // multiplied by sin² of its angle
+}
+
+model_make :: proc(design: Design, method := Method.Blade_Elements) -> (model: Model) {
+	design := design
+	model.method = method
+	model.simple = design.simple
+	masses := design.masses[:design.mass_count]
+	for m in masses {
+		model.mass   += m.mass
+		model.center += m.mass * m.position
+	}
+	model.center /= model.mass
+
+	/*
+	Inertia is to turning what mass is to moving. Weight far from the center counts by the distance squared, so
+	the same plane with more fuel in its wing tips rolls much slower.
+	*/
+	for m in masses {
+		offset := m.position - model.center
+		square := offset * offset + m.size * m.size / 12 // where the box is, and its own size
+		for axis in 0..<3 {
+			model.inertia[axis, axis] += m.mass * (square[(axis + 1) % 3] + square[(axis + 2) % 3])
+			for other in 0..<3 {
+				if other != axis { model.inertia[axis, other] -= m.mass * offset[axis] * offset[other] }
+			}
+		}
+	}
+	model.inverse_inertia = linalg.inverse(model.inertia)
+
+	model.body            = design.body
+	model.body.position  -= model.center
+	model.engine          = design.engine
+	model.engine.position -= model.center
+
+	for wing, i in design.wings[:design.wing_count] {
+		add_strips(&model, wing, 1)
+		if wing.mirrored { add_strips(&model, wing, -1) }
+		if i == 0 {
+			model.main_strips = model.strip_count
+			model.wing_span   = wing.length * (2 if wing.mirrored else 1)
+			for strip in model.strips[:model.strip_count] { model.wing_area += strip.area }
+		}
+	}
+	return
+}
+
+@(private="file")
+add_strips :: proc(model: ^Model, wing: Wing, side: f64) {
+	wing := wing
+	halves := 2.0 if wing.mirrored else 1.0
+	span   := wing.length * halves
+	aspect := span * span / (halves * wing.length * (wing.root_chord + wing.tip_chord) / 2)
+	section := section_make(wing.profile, aspect, wing.span_efficiency)
+
+	outward := [3]f64{math.cos(wing.dihedral) * side, 0, math.sin(wing.dihedral)}
+	upward  := linalg.cross(outward, [3]f64{0, 1, 0}) * side
+	along   := outward - {0, math.tan(wing.sweep), 0}
+
+	for i in 0..<wing.strips {
+		if model.strip_count == MAX_STRIPS { return }
+		middle := (f64(i) + 0.5) / f64(wing.strips)
+		sin, cos := math.sincos(math.lerp(wing.root_angle, wing.tip_angle, middle))
+
+		strip := Strip{
+			position = wing.position * {side if wing.mirrored else 1, 1, 1} + along * middle * wing.length - model.center,
+			forward  = [3]f64{0, 1, 0} * cos + upward * sin,
+			normal   = upward * cos - [3]f64{0, 1, 0} * sin,
+			along    = along,
+			chord    = math.lerp(wing.root_chord, wing.tip_chord, middle),
+			width    = wing.length / f64(wing.strips),
+			section  = section,
+			side     = side,
+		}
+		strip.area = strip.chord * strip.width
+
+		for surface in wing.surfaces {
+			if surface.control == .None || middle < surface.from || middle > surface.to { continue }
+			strip.control      = surface.control
+			strip.surface_up   = surface.up
+			strip.surface_down = surface.down
+			surface_effect(&strip, surface.chord)
+		}
+		model.strips[model.strip_count] = strip
+		model.strip_count += 1
+	}
+}
+
+/*
+What a control surface does, from "thin airfoil theory" for a bent plate. A small one has a surprisingly large effect,
+because it also changes the air over the part in front of it: 20% of the chord does half as much as turning all of it.
+
+Real ones do about 3/4 of that, as air leaks through the gap and doesn't follow the bend completely.
+*/
+@(private="file")
+surface_effect :: proc(strip: ^Strip, chord: f64) {
+	REALITY :: 0.75
+	hinge := math.acos(2 * chord - 1)
+	strip.surface_lift   = REALITY * (1 - (hinge - math.sin(hinge)) / math.PI)
+	strip.surface_moment = -REALITY * 0.5 * math.sin(hinge) * (1 - math.cos(hinge))
+	strip.surface_drag   = 1.7 * math.pow(chord, 1.38) // measured, for simple flaps
+}

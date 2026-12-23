@@ -14,6 +14,12 @@ KNOTS :: 3600.0 / 1852.0 // per m/s
 FEET  :: 1 / 0.3048      // per m
 
 @(rodata)
+METHOD_NAMES := [flight.Method]string{
+	.Simple         = "Simple (before)",
+	.Blade_Elements = "Blade elements (step 1)",
+}
+
+@(rodata)
 FORCE_COLORS := [Force][3]f32{
 	.Lift   = {0.10, 0.90, 0.15},
 	.Drag   = {1.00, 0.10, 0.05},
@@ -25,37 +31,69 @@ Force :: enum { Lift, Drag, Thrust, Weight }
 
 Force_View :: struct {
 	visible: bool,
+	strips:  bool,
 	size:    f64, // m, how long the arrow of the plane's weight on the ground is. The others are to scale.
 }
 
-plane_forces :: proc(sim: Simulation, plane: flight.State) -> [Force][3]f64 {
-	f := flight.forces(plane, sim.params, sim.controls, environment_at(plane))
+STALL_WARNING :: 0.2 // how much of the wing has to be stalled to mention it
+
+plane_forces :: proc(f: flight.Forces) -> [Force][3]f64 {
 	return {.Lift = f.lift, .Drag = f.drag, .Thrust = f.thrust, .Weight = f.weight}
 }
 
-// All forces act on the center of mass for now, as the flight model doesn't calculate how they turn the plane.
-draw_forces :: proc(lines: ^debug_draw.State, view: Force_View, sim: Simulation, plane: flight.State) {
-	if !view.visible { return }
-	meters_per_newton := view.size / (sim.params.mass * 9.81)
-	for force, name in plane_forces(sim, plane) {
-		debug_draw.arrow(lines, plane.position, force * meters_per_newton, FORCE_COLORS[name], 4)
+draw_forces :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation, plane: flight.State) {
+	if !view.visible && !view.strips { return }
+	f := flight.forces(plane, &sim.model, sim.controls, environment_at(plane))
+	weight := sim.model.mass * flight.GRAVITY
+
+	// All together, as if they acted on the center of mass.
+	if view.visible {
+		for force, name in plane_forces(f) {
+			debug_draw.arrow(lines, plane.position, force * view.size / weight, FORCE_COLORS[name], 4)
+		}
+		debug_draw.point(lines, plane.position, {1, 1, 1})
 	}
-	debug_draw.point(lines, plane.position, {1, 1, 1})
+
+	if view.strips && sim.method != .Simple {
+		to_world :: proc(plane: flight.State, v: [3]f64) -> [3]f64 {
+			return linalg.quaternion256_mul_vector3(plane.orientation, v)
+		}
+		// By how hard the air pushes on each m². A quarter of `size` is what the wing needs to carry the plane.
+		meters_per_pascal := view.size / 4 * sim.model.wing_area / weight
+		for strip, i in sim.model.strips[:sim.model.strip_count] {
+			s        := f.strips[i]
+			position := plane.position + to_world(plane, strip.position)
+			front    := to_world(plane, strip.forward) * strip.chord * 0.25
+			half     := to_world(plane, strip.along) * strip.width / 2
+			color    := linalg.lerp([3]f32{0.1, 0.8, 0.2}, [3]f32{1, 0.05, 0.02}, f32(s.stall))
+			debug_draw.quad(lines, {position + front - half, position + front + half, position - front * 3 + half, position - front * 3 - half}, color, width = 1.5)
+			debug_draw.arrow(lines, position, to_world(plane, s.lift + s.drag) / strip.area * meters_per_pascal, color)
+		}
+	}
+}
+
+// Where the origin of the plane's design is now. The simulation moves its center of mass.
+plane_origin :: proc(model: flight.Model, plane: flight.State) -> [3]f64 {
+	return plane.position - linalg.quaternion256_mul_vector3(plane.orientation, model.center)
 }
 
 // Shows what the plane is doing, and changes how it flies while flying. Drag a slider, or shift + click to type.
 flight_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view: ^Force_View) {
 	ctx := &ui.ctx
+	f := flight.forces(sim.current, &sim.model, sim.controls, environment_at(sim.current))
+	weight := sim.model.mass * flight.GRAVITY
 
 	// The window ends together with this block, so everything in it must be inside.
 	if mu.window(ctx, "Flight", {20, 20, 340, 670}, {.NO_CLOSE}) {
 		mu.layout_row(ctx, {-1})
 		mu.checkbox(ctx, "Stop the plane", &sim.stopped) // to look around with the free camera (C)
+		method := sim.method
+		if debug_ui.dropdown(ui, "Flight model", &method, METHOD_NAMES) { simulation_set_method(sim, method) }
 
 		if .ACTIVE in mu.header(ctx, "State", {.EXPANDED}) {
 			state := sim.current
 			r := flight.readings(state, environment_at(state).air)
-			stalled := abs(r.angle_of_attack) > sim.params.stall_angle
+			felt := linalg.dot(f.lift + f.drag + f.thrust, linalg.quaternion256_mul_vector3(state.orientation, [3]f64{0, 0, 1}))
 			altitude     := earth.height(state.position)
 			above_ground := altitude - ground_height(ground, state.position)
 			climb        := linalg.dot(state.velocity, earth.axes(state.position).up)
@@ -64,48 +102,72 @@ flight_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, vie
 			debug_ui.value(ui, "Altitude",        "%.0f m (%.0f ft)", altitude, altitude * FEET)
 			debug_ui.value(ui, "Above ground",    "%.0f m (%.0f ft)", above_ground, above_ground * FEET)
 			debug_ui.value(ui, "Climb",           "%+.1f m/s (%+.0f ft/min)", climb, climb * FEET * 60)
-			debug_ui.value(ui, "Angle of attack", "%.1f deg%s", math.to_degrees(r.angle_of_attack), "  STALL" if stalled else "")
+			debug_ui.value(ui, "Angle of attack", "%.1f deg%s", math.to_degrees(r.angle_of_attack), "  STALL" if f.stall > STALL_WARNING else "")
 			debug_ui.value(ui, "Sideslip",        "%.1f deg", math.to_degrees(r.sideslip))
+			debug_ui.value(ui, "G force",         "%.1f", felt / weight)
 			debug_ui.value(ui, "Throttle",        "%.0f %%", sim.controls.throttle * 100)
+			debug_ui.value(ui, "Trim",            "%+.0f %%", sim.controls.trim * 100)
 		}
 
 		if .ACTIVE in mu.header(ctx, "Forces", {.EXPANDED}) {
 			mu.checkbox(ctx, "Show arrows", &view.visible)
+			mu.checkbox(ctx, "Show strips of the wings", &view.strips)
 			debug_ui.slider(ui, "Arrow size", &view.size, 1, 30, "%.0f m")
-			for force, name in plane_forces(sim^, sim.current) {
+			for force, name in plane_forces(f) {
 				mu.layout_row(ctx, {12, debug_ui.NAME_WIDTH - 12 - ctx.style.spacing, -1})
 				mu.draw_rect(ctx, mu.layout_next(ctx), ui_color(FORCE_COLORS[name]))
 				mu.label(ctx, fmt.tprint(name))
 				newtons := linalg.length(force)
-				mu.label(ctx, fmt.tprintf("%.0f N (%.2f x weight)", newtons, newtons / (sim.params.mass * 9.81)))
+				mu.label(ctx, fmt.tprintf("%.0f N (%.2f x weight)", newtons, newtons / weight))
 			}
 			mu.layout_row(ctx, {-1})
 		}
 
-		// Limits stay away from 0 where the simulation divides by the value.
-		p := &sim.params
-		if .ACTIVE in mu.header(ctx, "Params", {.EXPANDED}) {
-			debug_ui.slider(ui, "Mass",            &p.mass,                 300,  3000,    "%.0f kg")
-			debug_ui.slider(ui, "Wing area",       &p.wing_area,            4,    40,      "%.1f m2")
-			debug_ui.slider(ui, "Lift slope",      &p.lift_slope,           1,    8,       "%.2f")
-			debug_ui.slider(ui, "Stall angle",     &p.stall_angle,          0.05, 0.6,     "%.3f rad")
-			debug_ui.slider(ui, "Zero lift drag",  &p.zero_lift_drag,       0,    0.2,     "%.3f")
-			debug_ui.slider(ui, "Max power",       &p.max_power,            0,    500_000, "%.0f W")
-			debug_ui.slider(ui, "Max thrust",      &p.max_static_thrust,    0,    15_000,  "%.0f N")
+		if .ACTIVE in mu.header(ctx, "Design", {.EXPANDED}) { design_section(ui, sim) }
+	}
+}
 
-			debug_ui.slider(ui, "Pitch rate",      &p.max_pitch_rate,       0,    3,       "%.2f rad/s")
-			debug_ui.slider(ui, "Roll rate",       &p.max_roll_rate,        0,    6,       "%.2f rad/s")
-			debug_ui.slider(ui, "Yaw rate",        &p.max_yaw_rate,         0,    2,       "%.2f rad/s")
-			debug_ui.slider(ui, "Pitch stability", &p.pitch_stability,      0,    10,      "%.1f")
-			debug_ui.slider(ui, "Yaw stability",   &p.yaw_stability,        0,    10,      "%.1f")
-			debug_ui.slider(ui, "Trim angle",      &p.trim_angle,           -0.1, 0.2,     "%.3f rad")
-			debug_ui.slider(ui, "Response time",   &p.rotation_response,    0.02, 1,       "%.2f s")
+// Changes the shape of the plane while flying. Limits stay away from 0 where the simulation divides by the value.
+@(private="file")
+design_section :: proc(ui: ^debug_ui.State, sim: ^Simulation) {
+	DEG :: math.DEG_PER_RAD
+	ctx := &ui.ctx
+	d   := &sim.design
 
-			if .SUBMIT in mu.button(ctx, "Reset") {
-				p^ = flight.CESSNA_172
-			}
+	if sim.method == .Simple { mu.label(ctx, "Ignored by this model, except engine and masses") }
+	for &wing in d.wings[:d.wing_count] {
+		// Closes together with this block.
+		if .ACTIVE in mu.treenode(ctx, wing.name) {
+			debug_ui.slider(ui, "Forward",    &wing.position.y, -8,   3,   "%.2f m")
+			debug_ui.slider(ui, "Up",         &wing.position.z, -1.5, 2,   "%.2f m")
+			debug_ui.slider(ui, "Length",     &wing.length,     0.3,  15,  "%.2f m")
+			debug_ui.slider(ui, "Root chord", &wing.root_chord, 0.1,  4,   "%.2f m")
+			debug_ui.slider(ui, "Tip chord",  &wing.tip_chord,  0.1,  4,   "%.2f m")
+			debug_ui.slider(ui, "Root angle", &wing.root_angle, -10,  10,  "%.1f deg", DEG)
+			debug_ui.slider(ui, "Tip angle",  &wing.tip_angle,  -10,  10,  "%.1f deg", DEG)
+			debug_ui.slider(ui, "Dihedral",   &wing.dihedral,   -20,  90,  "%.1f deg", DEG)
+			debug_ui.slider(ui, "Sweep",      &wing.sweep,      -30,  60,  "%.1f deg", DEG)
+			debug_ui.slider(ui, "Max lift",   &wing.profile.max_lift, 0.5, 3,   "%.2f")
+			debug_ui.slider(ui, "Drag",       &wing.profile.drag,     0,   0.1, "%.4f")
 		}
 	}
+	if .ACTIVE in mu.treenode(ctx, "Engine and body") {
+		debug_ui.slider(ui, "Max power",  &d.engine.max_power,         0, 500_000, "%.0f W")
+		debug_ui.slider(ui, "Max thrust", &d.engine.max_static_thrust, 0, 15_000,  "%.0f N")
+		debug_ui.slider(ui, "Front drag", &d.body.drag_area.y,         0, 3,       "%.2f m2")
+		debug_ui.slider(ui, "Side drag",  &d.body.drag_area.x,         0, 10,      "%.2f m2")
+	}
+	if .ACTIVE in mu.treenode(ctx, "Masses") {
+		for &m in d.masses[:d.mass_count] {
+			mu.label(ctx, m.name)
+			debug_ui.slider(ui, "    Mass",    &m.mass,       1,  1000, "%.0f kg")
+			debug_ui.slider(ui, "    Forward", &m.position.y, -6, 4,    "%.2f m")
+		}
+	}
+	mu.layout_row(ctx, {-1})
+	if .SUBMIT in mu.button(ctx, "Reset") { d^ = flight.CESSNA_172 }
+
+	simulation_redesign(sim) // cheap enough to do it always
 }
 
 // microui's colors are as they look on a screen, and ours are amounts of light.

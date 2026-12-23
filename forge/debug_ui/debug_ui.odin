@@ -18,6 +18,7 @@ Always call begin and end, also when there is nothing to show.
 */
 package debug_ui
 
+import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
 import "core:log"
@@ -165,24 +166,60 @@ bar :: proc(ui: ^State, value, low, high: f64) {
 
 /*
 A row with a name and a slider: debug_ui.slider(ui, "Mass", &params.mass, 500, 2000)
-Shift + click to type a number. Unlike mu.slider, it works with f64.
+Shift + click to type a number. Unlike mu.slider, it works with f64. With `scale` it shows another unit than that of
+the value, and `low` and `high` are in that one too: math.DEG_PER_RAD to show radians as degrees.
 
 microui recognizes a slider by the address of its value. Ours always has the same one, as microui only sees
 a copy in f32, so we add the address of the real value.
 */
-slider :: proc(ui: ^State, name: string, value: ^f64, low, high: f64, format := "%.3f") -> (result: mu.Result_Set) {
+slider :: proc(ui: ^State, name: string, value: ^f64, low, high: f64, format := "%.3f", scale := 1.0) -> (result: mu.Result_Set) {
 	mu.layout_row(&ui.ctx, {NAME_WIDTH, -1})
 	mu.label(&ui.ctx, name)
 
 	mu.push_id(&ui.ctx, uintptr(value))
 	defer mu.pop_id(&ui.ctx)
 
-	ui.slider_value = f32(value^)
+	ui.slider_value = f32(value^ * scale)
 	result = mu.slider(&ui.ctx, &ui.slider_value, f32(low), f32(high), 0, format)
 	if .CHANGE in result {
-		value^ = f64(ui.slider_value) // only then, or it would lose precision just by being shown
+		value^ = f64(ui.slider_value) / scale // only then, or it would lose precision just by being shown
 	}
 	mu.layout_row(&ui.ctx, {-1})
+	return
+}
+
+/*
+A row with a name and a button that opens a list to choose from. Returns true when something else was chosen:
+debug_ui.dropdown(ui, "Quality", &quality, [Quality]string{.Low = "Low", .High = "High"})
+*/
+dropdown :: proc(ui: ^State, name: string, value: ^$E, options: [E]string) -> (changed: bool) where intrinsics.type_is_enum(E) {
+	ctx := &ui.ctx
+	mu.push_id(ctx, name)
+	defer mu.pop_id(ctx)
+
+	mu.layout_row(ctx, {NAME_WIDTH, -1})
+	mu.label(ctx, name)
+	clicked := .SUBMIT in mu.button(ctx, options[value^], opt = {})
+	button  := ctx.last_rect
+	icon    := mu.Rect{button.x + button.w - button.h, button.y, button.h, button.h}
+	mu.draw_icon(ctx, .EXPANDED, icon, ctx.style.colors[.TEXT])
+	mu.layout_row(ctx, {-1})
+
+	if clicked {
+		mu.open_popup(ctx, "options")
+		// microui opens it at the mouse, but a list belongs below its button.
+		mu.get_container(ctx, "options").rect = {button.x, button.y + button.h, button.w, 1}
+	}
+	if mu.popup(ctx, "options") {
+		mu.layout_row(ctx, {button.w - 2 * ctx.style.padding})
+		for option, e in options {
+			if .SUBMIT in mu.button(ctx, option, opt = {}) {
+				changed = e != value^
+				value^  = e
+				mu.get_current_container(ctx).open = false
+			}
+		}
+	}
 	return
 }
 

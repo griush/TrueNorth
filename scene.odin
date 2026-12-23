@@ -6,7 +6,6 @@ import "core:math/linalg"
 import "core:mem"
 import "core:slice"
 import "earth"
-import "flight"
 import "forge:gpu"
 import "terrain"
 
@@ -25,19 +24,19 @@ BOXES := [?]Box{
 	{{-900, 5000, 0}, {200, 200, 1000}, {0.55, 0.55, 0.60}},
 }
 
-// Placeholder until we can load real models. In the plane's own axes: x = right, y = forward, z = up.
+// Placeholder until we can load real models. In the axes of flight.CESSNA_172: x = right, y = forward, z = up.
 AIRCRAFT_PARTS := [?]Box{
-	{{ 0.0,  0.6, -0.70}, { 1.1, 3.4, 1.40}, {0.90, 0.90, 0.92}}, // cabin
-	{{ 0.0,  2.8, -0.60}, { 0.9, 1.2, 0.85}, {0.75, 0.10, 0.10}}, // engine
-	{{ 0.0, -2.9, -0.25}, { 0.5, 3.8, 0.60}, {0.90, 0.90, 0.92}}, // tail boom
-	{{ 0.0,  0.8,  0.70}, {11.0, 1.5, 0.16}, {0.90, 0.90, 0.92}}, // wing
-	{{-5.2,  0.8,  0.69}, { 0.6, 1.5, 0.18}, {0.80, 0.10, 0.10}}, // left wing tip, red like its light
-	{{ 5.2,  0.8,  0.69}, { 0.6, 1.5, 0.18}, {0.10, 0.60, 0.15}}, // right wing tip, green
-	{{ 0.0, -4.4,  0.10}, { 3.4, 0.9, 0.10}, {0.90, 0.90, 0.92}}, // horizontal tail
-	{{ 0.0, -4.4,  0.20}, { 0.1, 1.0, 1.40}, {0.75, 0.10, 0.10}}, // vertical tail
-	{{ 0.0,  2.4, -1.30}, { 0.2, 0.4, 0.70}, {0.15, 0.15, 0.15}}, // nose wheel
-	{{-1.2,  0.2, -1.30}, { 0.2, 0.4, 0.60}, {0.15, 0.15, 0.15}}, // left wheel
-	{{ 1.2,  0.2, -1.30}, { 0.2, 0.4, 0.60}, {0.15, 0.15, 0.15}}, // right wheel
+	{{ 0.0, -0.20, -0.75}, { 1.1, 3.2, 1.50}, {0.90, 0.90, 0.92}}, // cabin
+	{{ 0.0,  1.90, -0.60}, { 0.9, 1.0, 0.85}, {0.75, 0.10, 0.10}}, // engine
+	{{ 0.0, -3.60, -0.30}, { 0.5, 3.6, 0.55}, {0.90, 0.90, 0.92}}, // tail boom
+	{{ 0.0, -0.32,  0.72}, {11.0, 1.5, 0.16}, {0.90, 0.90, 0.92}}, // wing
+	{{-5.2, -0.32,  0.71}, { 0.6, 1.5, 0.18}, {0.80, 0.10, 0.10}}, // left wing tip, red like its light
+	{{ 5.2, -0.32,  0.71}, { 0.6, 1.5, 0.18}, {0.10, 0.60, 0.15}}, // right wing tip, green
+	{{ 0.0, -4.80,  0.05}, { 3.4, 1.0, 0.10}, {0.90, 0.90, 0.92}}, // horizontal tail
+	{{ 0.0, -5.15,  0.20}, { 0.1, 1.1, 1.55}, {0.75, 0.10, 0.10}}, // vertical tail
+	{{ 0.0,  1.40, -1.30}, { 0.2, 0.4, 0.70}, {0.15, 0.15, 0.15}}, // nose wheel
+	{{-1.2, -0.45, -1.30}, { 0.2, 0.4, 0.60}, {0.15, 0.15, 0.15}}, // left wheel
+	{{ 1.2, -0.45, -1.30}, { 0.2, 0.4, 0.60}, {0.15, 0.15, 0.15}}, // right wheel
 }
 
 // Structs from here to `Scene` must match those with the same names in shaders/.
@@ -187,7 +186,7 @@ scene_create :: proc(device: ^gpu.Device, color_format: gpu.Format) -> (scene: S
 	return
 }
 
-scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Camera, plane: flight.State, now: astronomy.Time) -> gpu.Error {
+scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Camera, plane_position: [3]f64, plane_orientation: quaternion256, now: astronomy.Time) -> gpu.Error {
 	// The depth target must be as large as the window.
 	if scene.depth_size != frame.size {
 		if scene.depth != {} {
@@ -228,7 +227,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Cam
 		base += axes.up * ground_height(ground, base)
 		draw_boxes(cmd, &box_constants, BOXES[:], base - camera.position, earth.orientation(axes))
 	}
-	draw_boxes(cmd, &box_constants, AIRCRAFT_PARTS[:], plane.position - camera.position, plane.orientation)
+	draw_boxes(cmd, &box_constants, AIRCRAFT_PARTS[:], plane_position - camera.position, plane_orientation)
 
 	gpu.cmd_time(cmd, "Terrain")
 	ground_draw(ground, cmd, frame_address, camera, f64(frame.size.x) / f64(frame.size.y))

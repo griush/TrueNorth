@@ -4,7 +4,11 @@ import "core:math"
 import "core:math/linalg"
 import "core:testing"
 
-@(private="file") P  :: CESSNA_172
+// A simple wing, not that of any plane.
+@(private="file") P :: Section{
+	lift_slope = 5.0, zero_lift_angle = -0.06, stall_angle = 15 * math.RAD_PER_DEG,
+	zero_lift_drag = 0.031, aspect_ratio = 7.45, span_efficiency = 0.8,
+}
 @(private="file") DT :: 1.0 / 120
 @(private="file") DEG :: math.RAD_PER_DEG
 
@@ -21,10 +25,11 @@ readings_for :: proc(velocity: [3]f64) -> Readings {
 // In a flat world, where up is z.
 @(private="file")
 fly :: proc(state: ^State, controls: Controls, seconds: f64, wind: [3]f64 = 0) {
+	model := model_make(CESSNA_172)
 	for _ in 0..<int(seconds / DT) {
 		environment := Environment{gravity = {0, 0, -9.80665}, air = standard_air(state.position.z)}
 		environment.air.velocity = wind
-		step(state, P, controls, environment, DT)
+		step(state, &model, controls, environment, DT)
 	}
 }
 
@@ -101,12 +106,17 @@ stalling_costs_a_lot_of_drag :: proc(t: ^testing.T) {
 	testing.expect(t, drag_coefficient(P, 90 * DEG, lift_coefficient(P, 90 * DEG)) > 1.5, "a plate in the wind should have even more")
 }
 
-// ---- aerodynamic_force
+// ---- strip_force
+
+@(private="file")
+flat_strip :: proc() -> Strip {
+	return {forward = {0, 1, 0}, along = {1, 0, 0}, normal = {0, 0, 1}, chord = 1.5, width = 10.8, area = 16.2, section = P, side = 1}
+}
 
 @(test)
 force_in_level_flight :: proc(t: ^testing.T) {
-	lift_force, drag_force := aerodynamic_force(P, readings_for({0, 60, 0}), 1.225)
-	force := lift_force + drag_force
+	f := strip_force(flat_strip(), {0, 60, 0}, 0, 1.225)
+	force := f.lift + f.drag
 	near(t, force.x,     0, 0.001, "sideways force")
 	near(t, force.y, -1276,    15, "forward force (drag)")
 	near(t, force.z, 10716,    30, "upward force (lift)")
@@ -115,49 +125,135 @@ force_in_level_flight :: proc(t: ^testing.T) {
 @(test)
 lift_and_drag_have_the_right_directions :: proc(t: ^testing.T) {
 	// Sinking while pointing level: the air comes from below, so lift also pulls forward.
-	r := readings_for({0, 60, -8})
-	lift_force, drag_force := aerodynamic_force(P, r, 1.225)
-	force := lift_force + drag_force
-	lift := lift_coefficient(P, r.angle_of_attack)
-	pressure := 0.5 * 1.225 * r.airspeed * r.airspeed * P.wing_area
-	against := -linalg.dot(force, r.velocity) / r.airspeed
-	near(t, against, drag_coefficient(P, r.angle_of_attack, lift) * pressure, 1, "force against the velocity")
-	testing.expect(t, against > 0, "drag should slow the plane down")
-	testing.expect(t, force.y > 0, "lift should pull forward here, more than drag pulls back")
+	velocity := [3]f64{0, 60, -8}
+	f := strip_force(flat_strip(), velocity, 0, 1.225)
+	near(t, linalg.dot(f.lift, velocity), 0, 1e-6, "work done by lift")
+	testing.expect(t, linalg.dot(f.drag, velocity) < 0, "drag should slow the plane down")
+	testing.expect(t, (f.lift + f.drag).y > 0, "lift should pull forward here, more than drag pulls back")
+
+	// Air along the wing changes nothing.
+	sideways := strip_force(flat_strip(), velocity + {20, 0, 0}, 0, 1.225)
+	near(t, sideways.lift.z, f.lift.z, 1e-6, "lift with wind along the wing")
 }
 
 @(test)
 standing_still_is_fine :: proc(t: ^testing.T) {
-	lift_force, drag_force := aerodynamic_force(P, readings_for(0), 1.225)
-	force := lift_force + drag_force
-	testing.expectf(t, force == 0, "force without any movement is %v, but should be 0", force)
+	f := strip_force(flat_strip(), 0, 0.1, 1.225)
+	testing.expectf(t, f == {}, "force without any movement is %v, but should be 0", f)
 }
 
-// ---- All together: does it fly like a Cessna?
+// ---- model_make
 
 @(test)
-glides_as_far_as_a_real_one :: proc(t: ^testing.T) {
-	// The handbook says 9 m forward for every 1 m down, with the engine off.
-	state := state_make({0, 0, 2000}, 1, 60)
-	fly(&state, {}, 60)
-	start := state.position
-	fly(&state, {}, 60)
-	near(t, (state.position.y - start.y) / (start.z - state.position.z), 9, 1.5, "glide ratio")
+weight_is_where_it_should_be :: proc(t: ^testing.T) {
+	model := model_make(CESSNA_172)
+	near(t, model.mass,        1111, 0.1,  "mass")
+	near(t, model.wing_area,   16.2, 0.1,  "wing area")
+	near(t, model.center.x,    0,    1e-9, "center of mass to the side")
+	// Published for a plane of 1043 kg, by Roskam.
+	near(t, model.inertia[0, 0], 1825, 450, "inertia of pitch")
+	near(t, model.inertia[1, 1], 1285, 300, "inertia of roll")
+	near(t, model.inertia[2, 2], 2667, 450, "inertia of yaw")
+	identity := model.inertia * model.inverse_inertia
+	near(t, identity[1, 1], 1, 1e-9, "inertia times its inverse")
+	near(t, identity[1, 2], 0, 1e-9, "inertia times its inverse")
 }
 
 @(test)
-cruises_without_help :: proc(t: ^testing.T) {
-	state := state_make({0, 0, 1000}, 1, 60)
-	fly(&state, {throttle = 0.75}, 120)
-	near(t, linalg.length(state.velocity), 62, 6, "speed after 2 minutes")
-	testing.expectf(t, abs(state.velocity.z) < 4, "it should fly roughly level, but goes %.1f m/s vertically", state.velocity.z)
+both_sides_are_the_same :: proc(t: ^testing.T) {
+	model := model_make(CESSNA_172)
+	state := state_make(0, 1, 60)
+	f := forces(state, &model, {throttle = 1, trim = 0.1}, {air = standard_air(0)})
+	near(t, f.torque.y, 0, 1e-6, "rolling torque")
+	near(t, f.torque.z, 0, 1e-6, "yawing torque")
+	near(t, f.lift.x,   0, 1e-6, "sideways lift")
+}
+
+// ---- All together: does it fly like a Cessna? Only the shape is given, so these say how good the model is.
+
+@(private="file")
+level :: proc(t: ^testing.T, model: ^Model, airspeed: f64, loc := #caller_location) -> (State, Controls) {
+	l, ok := level_flight(model, airspeed, standard_air(1000))
+	testing.expect(t, ok, "it should be able to fly level", loc = loc)
+	state := state_make({0, 0, 1000}, 1, airspeed)
+	state.orientation = linalg.quaternion_angle_axis_f64(l.angle, {1, 0, 0})
+	return state, {throttle = l.throttle, trim = l.trim}
+}
+
+@(test)
+performance_matches_the_handbook :: proc(t: ^testing.T) {
+	model  := model_make(CESSNA_172)
+	air    := standard_air(0)
+	weight := model.mass * GRAVITY
+
+	slowest, fastest: f64 = 0, 0
+	for airspeed := 20.0; airspeed < 90; airspeed += 0.25 {
+		l, ok := level_flight(&model, airspeed, air)
+		if !ok || l.throttle > 1 { continue }
+		if slowest == 0 { slowest = airspeed }
+		fastest = airspeed
+	}
+	near(t, slowest, 26.7, 1.5, "stall speed")       // 53 kt at 1157 kg
+	near(t, fastest, 64.8, 3,   "highest speed")     // 126 kt
+
+	climb, _ := level_flight(&model, 38, air) // 74 kt
+	near(t, (1 - climb.throttle) * thrust(model.engine, 1, 38, air.density) * 38 / weight, 3.9, 0.8, "climb rate") // 730 ft/min
+}
+
+@(test)
+holds_its_height_without_help :: proc(t: ^testing.T) {
+	model := model_make(CESSNA_172)
+	state, controls := level(t, &model, 55)
+	fly(&state, controls, 60)
+	near(t, state.position.z, 1000, 20, "height after a minute")
+	near(t, linalg.length(state.velocity), 55, 2, "speed after a minute")
+}
+
+@(test)
+returns_to_its_angle_after_a_pull :: proc(t: ^testing.T) {
+	model := model_make(CESSNA_172)
+	state, controls := level(t, &model, 55)
+	before := readings(state, {}).angle_of_attack
+	pull := controls
+	pull.pitch = 0.3
+	fly(&state, pull, 0.5)
+	testing.expect(t, readings(state, {}).angle_of_attack > before + 1 * DEG, "pulling should raise the angle of attack")
+	fly(&state, controls, 3)
+	near(t, readings(state, {}).angle_of_attack / DEG, before / DEG, 1, "angle of attack after letting go")
+}
+
+@(test)
+rolls_as_fast_as_a_small_plane :: proc(t: ^testing.T) {
+	model := model_make(CESSNA_172)
+	state, controls := level(t, &model, 55)
+	controls.roll = 1
+	fly(&state, controls, 1)
+	rate := state.angular_velocity.y / DEG
+	testing.expectf(t, rate > 40 && rate < 100, "it rolls at %.0f degrees per second", rate)
+}
+
+@(test)
+pulling_all_the_way_stalls_it :: proc(t: ^testing.T) {
+	model := model_make(CESSNA_172)
+	state, controls := level(t, &model, 32)
+	controls.pitch, controls.throttle = 1, 0
+	most: f64
+	for _ in 0..<50 {
+		fly(&state, controls, 0.1)
+		most = max(most, forces(state, &model, controls, {air = standard_air(1000)}).stall)
+	}
+	testing.expectf(t, most > 0.5, "only %.0f%% of the wing stalled", most * 100)
+	for c in state.position { testing.expect(t, abs(c) < 1e5, "it should not explode") }
 }
 
 @(test)
 banking_turns_the_plane :: proc(t: ^testing.T) {
-	state := state_make({0, 0, 1000}, 1, 60)
-	fly(&state, {roll = 1, throttle = 0.75}, 0.6)
-	fly(&state, {throttle = 0.75}, 5)
+	model := model_make(CESSNA_172)
+	state, controls := level(t, &model, 60)
+	banked := controls
+	banked.roll = 0.5
+	fly(&state, banked, 0.7)
+	fly(&state, controls, 5)
 	testing.expectf(t, state.velocity.x > 10, "after banking right it should fly to the right, but goes %.1f m/s that way", state.velocity.x)
 }
 
@@ -172,4 +268,36 @@ wind_carries_the_plane_along :: proc(t: ^testing.T) {
 	near(t, windy.position.x - still.position.x, 15 * 20, 0.2, "drift")
 	near(t, windy.position.z - still.position.z, 0,       0.2, "height difference")
 	testing.expect(t, windy.position.y > 500, "it should have flown somewhere")
+}
+
+@(test)
+survives_any_stick_movement :: proc(t: ^testing.T) {
+	state := state_make({0, 0, 3000}, 1, 60)
+	for i in 0..<240 {
+		// Full deflections that change every quarter of a second, in all combinations.
+		controls := Controls{pitch = f64(i % 3) - 1, roll = f64(i / 3 % 3) - 1, yaw = f64(i / 9 % 3) - 1, throttle = f64(i / 27 % 2)}
+		fly(&state, controls, 0.25)
+		speed, spin := linalg.length(state.velocity), linalg.length(state.angular_velocity)
+		// Also false if they are not numbers.
+		if !testing.expectf(t, speed < 150 && spin < 15, "after %d quarters of a second: %.0f m/s, turning at %.1f rad/s", i, speed, spin) { return }
+	}
+}
+
+// ---- The simple model
+
+@(test)
+every_method_can_fly_level :: proc(t: ^testing.T) {
+	for method in Method {
+		model := model_make(CESSNA_172, method)
+		air   := standard_air(1000)
+		level, ok := level_flight(&model, 60, air)
+		testing.expectf(t, ok && level.throttle < 1, "%v can't fly level at 60 m/s: %v", method, level)
+
+		state := state_make({0, 0, 1000}, 1, 60)
+		state.orientation = linalg.quaternion_angle_axis_f64(level.angle, {1, 0, 0})
+		for _ in 0..<int(10 / DT) {
+			step(&state, &model, {trim = level.trim, throttle = level.throttle}, {gravity = {0, 0, -GRAVITY}, air = air}, DT)
+		}
+		testing.expectf(t, abs(state.position.z - 1000) < 2, "%v ended at %.1f m instead of 1000 m", method, state.position.z)
+	}
 }
