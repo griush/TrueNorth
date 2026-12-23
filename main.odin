@@ -101,6 +101,10 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 	}
 	force_view := Force_View{size = 8}
 
+	plane_look := new(Plane_Mesh) // too large for the stack
+	defer free(plane_look)
+	propeller_angle: f64
+
 	panels: bit_set[Panel] // that are open
 	performance: Performance
 	waited: f64 // how long the CPU did nothing in the last frame, because of the screen or the GPU
@@ -207,7 +211,12 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			continue
 		}
 		ground_update(&ground, camera, plane.position)
-		scene_draw(&scene, &ground, frame, camera, plane_origin(sim.model, plane), plane.orientation, sim.time) or_return
+
+		// Just something that looks right, until the engine really turns it.
+		propeller_speed := math.lerp(700.0, 2600.0, sim.controls.throttle) / 60 * math.TAU // rad/s
+		propeller_angle  = math.mod(propeller_angle + propeller_speed * dt, math.TAU)
+		plane_mesh(plane_look, &sim.design, sim.controls, propeller_angle, propeller_speed)
+		scene_draw(&scene, &ground, frame, camera, plane_look, plane_origin(sim.model, plane), plane.orientation, sim.time) or_return
 		gpu.cmd_time(frame.cmd, "Lines")
 		draw_forces(lines, force_view, &sim, plane)
 		debug_draw.draw(lines, frame, scene.depth, camera_matrix(camera, f64(frame.size.x) / f64(frame.size.y)), camera.position)

@@ -24,21 +24,6 @@ BOXES := [?]Box{
 	{{-900, 5000, 0}, {200, 200, 1000}, {0.55, 0.55, 0.60}},
 }
 
-// Placeholder until we can load real models. In the axes of flight.CESSNA_172: x = right, y = forward, z = up.
-AIRCRAFT_PARTS := [?]Box{
-	{{ 0.0, -0.20, -0.75}, { 1.1, 3.2, 1.50}, {0.90, 0.90, 0.92}}, // cabin
-	{{ 0.0,  1.90, -0.60}, { 0.9, 1.0, 0.85}, {0.75, 0.10, 0.10}}, // engine
-	{{ 0.0, -3.60, -0.30}, { 0.5, 3.6, 0.55}, {0.90, 0.90, 0.92}}, // tail boom
-	{{ 0.0, -0.32,  0.72}, {11.0, 1.5, 0.16}, {0.90, 0.90, 0.92}}, // wing
-	{{-5.2, -0.32,  0.71}, { 0.6, 1.5, 0.18}, {0.80, 0.10, 0.10}}, // left wing tip, red like its light
-	{{ 5.2, -0.32,  0.71}, { 0.6, 1.5, 0.18}, {0.10, 0.60, 0.15}}, // right wing tip, green
-	{{ 0.0, -4.80,  0.05}, { 3.4, 1.0, 0.10}, {0.90, 0.90, 0.92}}, // horizontal tail
-	{{ 0.0, -5.15,  0.20}, { 0.1, 1.1, 1.55}, {0.75, 0.10, 0.10}}, // vertical tail
-	{{ 0.0,  1.40, -1.30}, { 0.2, 0.4, 0.70}, {0.15, 0.15, 0.15}}, // nose wheel
-	{{-1.2, -0.45, -1.30}, { 0.2, 0.4, 0.60}, {0.15, 0.15, 0.15}}, // left wheel
-	{{ 1.2, -0.45, -1.30}, { 0.2, 0.4, 0.60}, {0.15, 0.15, 0.15}}, // right wheel
-}
-
 // Structs from here to `Scene` must match those with the same names in shaders/.
 Box_Vertex :: struct {
 	position: [3]f32,
@@ -52,6 +37,13 @@ Box_Constants :: struct {
 	position: [3]f32, // relative to the camera
 	size:     [3]f32,
 	color:    [3]f32,
+}
+
+Plane_Constants :: struct {
+	frame:    gpu.Address,
+	vertices: gpu.Address,
+	rotation: [4]f32, // quaternion: x, y, z, w
+	position: [3]f32, // relative to the camera
 }
 
 Sky_Constants :: struct {
@@ -121,6 +113,8 @@ WORLD_COLORS := #load("assets/world_colors.bin")
 Scene :: struct {
 	device:         ^gpu.Device,
 	box_pipeline:   gpu.Pipeline,
+	plane_pipeline: gpu.Pipeline,
+	propeller_pipeline: gpu.Pipeline, // the same, but transparent
 	sky_pipeline: gpu.Pipeline,
 	stars_pipeline: gpu.Pipeline,
 	box_vertices:   gpu.Buffer,
@@ -129,6 +123,7 @@ Scene :: struct {
 	colors:         gpu.Texture, // WORLD_COLORS
 	// One for each frame that can be in flight, as the GPU may still be reading the previous one.
 	frame_constants: [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
+	plane_vertices:  [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
 	depth:          gpu.Texture,
 	depth_size:     [2]int,
 }
@@ -148,6 +143,13 @@ scene_create :: proc(device: ^gpu.Device, color_format: gpu.Format) -> (scene: S
 	desc.shader        = #load("build/shaders/box.spv", []u32)
 	desc.depth_compare = .Greater // reversed-Z: greater is nearer
 	scene.box_pipeline = gpu.pipeline_create(device, desc) or_return
+
+	desc.shader          = #load("build/shaders/plane.spv", []u32)
+	scene.plane_pipeline = gpu.pipeline_create(device, desc) or_return
+	desc.blend           = .Alpha
+	desc.depth_write     = false
+	scene.propeller_pipeline = gpu.pipeline_create(device, desc) or_return
+	desc.blend           = .None
 
 	desc.shader          = #load("build/shaders/sky.spv", []u32)
 	desc.depth_compare   = .Equal // it has depth 0, the clear value, so only pixels where nothing was drawn
@@ -183,10 +185,13 @@ scene_create :: proc(device: ^gpu.Device, color_format: gpu.Format) -> (scene: S
 	for &buffer in scene.frame_constants {
 		buffer = gpu.buffer_create(device, size_of(Frame_Constants)) or_return
 	}
+	for &buffer in scene.plane_vertices {
+		buffer = gpu.buffer_create(device, size_of(Plane_Mesh{}.vertices)) or_return
+	}
 	return
 }
 
-scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Camera, plane_position: [3]f64, plane_orientation: quaternion256, now: astronomy.Time) -> gpu.Error {
+scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Camera, plane: ^Plane_Mesh, plane_position: [3]f64, plane_orientation: quaternion256, now: astronomy.Time) -> gpu.Error {
 	// The depth target must be as large as the window.
 	if scene.depth_size != frame.size {
 		if scene.depth != {} {
@@ -207,6 +212,8 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Cam
 
 	cmd := frame.cmd
 	gpu.cmd_time(cmd, "Uploads")
+	plane_buffer := scene.plane_vertices[frame.index]
+	copy(gpu.buffer_bytes(scene.device, plane_buffer), slice.to_bytes(plane.vertices[:plane.count]))
 	ground_upload(ground, frame)
 
 	gpu.cmd_time(cmd, "Boxes")
@@ -227,7 +234,18 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Cam
 		base += axes.up * ground_height(ground, base)
 		draw_boxes(cmd, &box_constants, BOXES[:], base - camera.position, earth.orientation(axes))
 	}
-	draw_boxes(cmd, &box_constants, AIRCRAFT_PARTS[:], plane_position - camera.position, plane_orientation)
+
+	gpu.cmd_time(cmd, "Plane")
+	q := plane_orientation
+	plane_constants := Plane_Constants{
+		frame    = frame_address,
+		vertices = gpu.buffer_address(scene.device, plane_buffer),
+		rotation = {f32(q.x), f32(q.y), f32(q.z), f32(q.w)},
+		position = vec3_f32(plane_position - camera.position),
+	}
+	gpu.cmd_set_pipeline(cmd, scene.plane_pipeline)
+	gpu.cmd_push_constants(cmd, &plane_constants)
+	gpu.cmd_draw(cmd, plane.solid)
 
 	gpu.cmd_time(cmd, "Terrain")
 	ground_draw(ground, cmd, frame_address, camera, f64(frame.size.x) / f64(frame.size.y))
@@ -246,6 +264,13 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Cam
 	gpu.cmd_set_pipeline(cmd, scene.stars_pipeline)
 	gpu.cmd_push_constants(cmd, &stars_constants)
 	gpu.cmd_draw(cmd, len(STARS) * 6)
+
+	// What is transparent comes last, as it mixes with what is behind it.
+	gpu.cmd_time(cmd, "Propeller")
+	plane_constants.vertices += gpu.Address(plane.solid * size_of(Plane_Vertex))
+	gpu.cmd_set_pipeline(cmd, scene.propeller_pipeline)
+	gpu.cmd_push_constants(cmd, &plane_constants)
+	gpu.cmd_draw(cmd, plane.count - plane.solid)
 
 	gpu.cmd_end_rendering(cmd)
 	return nil

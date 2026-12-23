@@ -86,7 +86,7 @@ forces :: proc(state: State, model: ^Model, controls: Controls, environment: Env
 			if speed > 1 { downwash = 4 * lift / (math.PI * air.density * speed * model.wing_span * model.wing_span) }
 		}
 		if strip.position.y < model.strips[0].position.y { velocity += downwash }
-		s := strip_force(strip, velocity, surface_angle(strip, controls), air.density)
+		s := strip_force(strip, velocity, surface_angle(strip.surface, strip.side, controls), air.density)
 		f.strips[i] = s
 		lift += s.lift
 		drag += s.drag
@@ -119,18 +119,17 @@ velocity_through_air :: proc(state: State, part: [3]f64, environment: Environmen
 	return
 }
 
-// The angle of its control surface, positive if the back goes down.
-@(private)
-surface_angle :: proc(strip: Strip, controls: Controls) -> f64 {
+// Positive if its back goes down. `side` is 1 for the right wing, and -1 for the left one.
+surface_angle :: proc(surface: Control_Surface, side: f64, controls: Controls) -> f64 {
 	amount: f64
-	switch strip.control {
+	switch surface.control {
 	case .None:     return 0
 	case .Elevator: amount = -(controls.pitch + controls.trim)
-	case .Aileron:  amount = -controls.roll * strip.side
+	case .Aileron:  amount = -controls.roll * side
 	case .Rudder:   amount = controls.yaw // "down" is right for a vertical wing
 	}
 	amount = clamp(amount, -1, 1)
-	return amount * (strip.surface_down if amount > 0 else strip.surface_up)
+	return amount * (surface.down if amount > 0 else surface.up)
 }
 
 // Advances the simulation by `dt`. Always use the same small `dt`, or planes fly differently on every computer.

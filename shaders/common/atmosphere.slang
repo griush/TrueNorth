@@ -29,7 +29,7 @@ static const float3 RAYLEIGH = float3(5.8, 13.5, 33.1) * 1e-6; // scattered per 
 static const float  MIE      = 4e-6;
 static const float3 OZONE    = float3(0.65, 1.88, 0.085) * 1e-6; // absorbed per meter, at 25 km
 
-static const float  PI       = 3.14159265;
+public static const float PI       = 3.14159265;
 static const float3 SUNLIGHT = float3(20); // above the atmosphere. Chosen with `tonemap` to look good.
 
 public float3 stretch(float3 direction) {

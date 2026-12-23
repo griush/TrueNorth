@@ -27,6 +27,7 @@ MAX_WINGS    :: 8
 MAX_MASSES   :: 16
 MAX_SURFACES :: 2 // per wing
 MAX_STRIPS   :: 96
+MAX_BODY_SECTIONS :: 16
 
 /*
 Positions along the front of a wing are where its lift acts: a quarter of the way from the front edge to the back,
@@ -73,13 +74,29 @@ Body :: struct {
 	position:  [3]f64,
 	// m², for wind from each side: area * drag coefficient. It's that of a plate which would have as much drag.
 	drag_area: [3]f64,
+
+	// Its shape, from front to back. Only to look at for now: it doesn't change the drag.
+	sections:      [MAX_BODY_SECTIONS]Body_Section,
+	section_count: int,
 }
+
+// A slice through the body. The body goes in a straight line from each to the next one.
+Body_Section :: struct {
+	y:                 f64, // m, forward
+	bottom, belt, top: f64, // m, up. It's widest at the belt, and windows start there.
+	width:             f64, // m
+	roundness:         f64, // 2 is an ellipse, and higher is more like a box
+	windows:           Windows, // between this section and the next
+}
+
+Windows :: enum { None, Sides, All }
 
 Engine :: struct {
 	position:             [3]f64, // of the propeller, which pulls forward
 	max_power:            f64, // W, at sea level
 	max_static_thrust:    f64, // N, standing still
 	propeller_efficiency: f64, // 0 to 1, how much of the power ends up pushing the plane
+	propeller_radius:     f64, // m. Only to look at for now.
 }
 
 // Something heavy, spread evenly over a box.
@@ -117,9 +134,8 @@ Strip :: struct {
 	chord, width, area:      f64,
 	section:                 Section,
 
-	control:                 Control,
+	surface:                 Control_Surface,
 	side:                    f64, // 1 is right or in the middle, and -1 is left
-	surface_up, surface_down: f64,
 	// What moving the control surface by one radian does, except for the last.
 	surface_lift:            f64, // as if the whole strip had turned by this much
 	surface_moment:          f64,
@@ -178,20 +194,15 @@ add_strips :: proc(model: ^Model, wing: Wing, side: f64) {
 	aspect := span * span / (halves * wing.length * (wing.root_chord + wing.tip_chord) / 2)
 	section := section_make(wing.profile, aspect, wing.span_efficiency)
 
-	outward := [3]f64{math.cos(wing.dihedral) * side, 0, math.sin(wing.dihedral)}
-	upward  := linalg.cross(outward, [3]f64{0, 1, 0}) * side
-	along   := outward - {0, math.tan(wing.sweep), 0}
-
 	for i in 0..<wing.strips {
 		if model.strip_count == MAX_STRIPS { return }
 		middle := (f64(i) + 0.5) / f64(wing.strips)
-		sin, cos := math.sincos(math.lerp(wing.root_angle, wing.tip_angle, middle))
-
-		strip := Strip{
-			position = wing.position * {side if wing.mirrored else 1, 1, 1} + along * middle * wing.length - model.center,
-			forward  = [3]f64{0, 1, 0} * cos + upward * sin,
-			normal   = upward * cos - [3]f64{0, 1, 0} * sin,
-			along    = along,
+		axes   := wing_axes(wing, middle, side)
+		strip  := Strip{
+			position = wing_point(wing, middle, side) - model.center,
+			forward  = axes.forward,
+			normal   = axes.normal,
+			along    = axes.along,
 			chord    = math.lerp(wing.root_chord, wing.tip_chord, middle),
 			width    = wing.length / f64(wing.strips),
 			section  = section,
@@ -199,16 +210,41 @@ add_strips :: proc(model: ^Model, wing: Wing, side: f64) {
 		}
 		strip.area = strip.chord * strip.width
 
-		for surface in wing.surfaces {
-			if surface.control == .None || middle < surface.from || middle > surface.to { continue }
-			strip.control      = surface.control
-			strip.surface_up   = surface.up
-			strip.surface_down = surface.down
-			surface_effect(&strip, surface.chord)
-		}
+		strip.surface = surface_at(wing, i)
+		if strip.surface.control != .None { surface_effect(&strip, strip.surface.chord) }
 		model.strips[model.strip_count] = strip
 		model.strip_count += 1
 	}
+}
+
+// Where a wing is, `t` of the way from its root (0) to its tip (1), a quarter of the chord behind its front.
+wing_point :: proc(wing: Wing, t, side: f64) -> [3]f64 {
+	return wing.position * {side if wing.mirrored else 1, 1, 1} + wing_axes(wing, t, side).along * t * wing.length
+}
+
+Wing_Axes :: struct {
+	forward, normal: [3]f64, // to its front, and where its lift points
+	along:           [3]f64, // to its tip. Longer than 1 if the wing is swept.
+}
+
+wing_axes :: proc(wing: Wing, t, side: f64) -> (axes: Wing_Axes) {
+	FORWARD :: [3]f64{0, 1, 0}
+	outward  := [3]f64{math.cos(wing.dihedral) * side, 0, math.sin(wing.dihedral)}
+	upward   := linalg.cross(outward, FORWARD) * side
+	sin, cos := math.sincos(math.lerp(wing.root_angle, wing.tip_angle, t))
+	axes.forward = FORWARD * cos + upward * sin
+	axes.normal  = upward * cos - FORWARD * sin
+	axes.along   = outward - FORWARD * math.tan(wing.sweep)
+	return
+}
+
+// The control surface on one of the wing's strips, if any.
+surface_at :: proc(wing: Wing, strip: int) -> (found: Control_Surface) {
+	middle := (f64(strip) + 0.5) / f64(wing.strips)
+	for surface in wing.surfaces {
+		if surface.control != .None && middle >= surface.from && middle <= surface.to { found = surface }
+	}
+	return
 }
 
 /*

@@ -60,8 +60,21 @@ CESSNA_172 := Design{
 		},
 	},
 
-	body   = {position = {0, 0.1, -0.2}, drag_area = {2.5, 0.36, 4}},
-	engine = {position = {0, 2.4, -0.1}, max_power = 134_000, max_static_thrust = 2200, propeller_efficiency = 0.8}, // 180 hp
+	body   = {position = {0, 0.1, -0.2}, drag_area = {2.5, 0.36, 4}, section_count = 11, sections = {
+		//     y      bottom   belt   top   width  roundness
+		0  = { 2.32, -0.32, -0.10,  0.10,  0.55, 2.2, .None},
+		1  = { 2.15, -0.52, -0.10,  0.17,  0.85, 2.6, .None},
+		2  = { 1.60, -0.68, -0.05,  0.20,  1.02, 3.0, .None},
+		3  = { 1.05, -0.74,  0.05,  0.23,  1.08, 3.5, .All}, // windshield
+		4  = { 0.42, -0.76,  0.08,  0.80,  1.10, 4.5, .Sides},
+		5  = {-0.38, -0.76,  0.08,  0.80,  1.10, 4.5, .None},
+		6  = {-0.46, -0.76,  0.08,  0.80,  1.10, 4.5, .Sides},
+		7  = {-1.10, -0.72,  0.10,  0.78,  1.02, 4.0, .None},
+		8  = {-1.18, -0.70,  0.10,  0.77,  1.00, 4.0, .All}, // rear window
+		9  = {-1.95, -0.55,  0.12,  0.32,  0.80, 3.0, .None},
+		10 = {-5.25, -0.06,  0.10,  0.24,  0.12, 2.2, .None},
+	}},
+	engine = {position = {0, 2.4, -0.1}, max_power = 134_000, max_static_thrust = 2200, propeller_efficiency = 0.8, propeller_radius = 0.97}, // 180 hp
 
 	mass_count = 9,
 	masses = {
