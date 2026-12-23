@@ -214,3 +214,14 @@ mistakes_in_profiles_are_explained :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, len(test.input.profiles), 2)
 }
+
+// Each system has its own numbers for some devices.
+@(test)
+parts_of_this_system :: proc(t: ^testing.T) {
+	input := create([Test_Action]Kind{.Roll = .Axis, .Throttle = .Lever, .Fire = .Button})
+	defer destroy(input)
+	error := profile_add(input, "[device]\nid = 1234:0001\n[parts]\na = button_0\n[parts linux]\na = button_1\n[parts windows]\na = button_2\n")
+	testing.expect_value(t, error, "")
+	testing.expect_value(t, len(input.profiles[0].parts), 1)
+	testing.expect_value(t, input.profiles[0].parts[0].part.index, 2 when ODIN_OS == .Windows else 1)
+}

@@ -1,14 +1,16 @@
 # fsim
 
-An open source flight simulator, written in Odin. Linux only for now.
+An open source flight simulator, written in Odin. For Linux and Windows.
 
-Needs [Odin](https://odin-lang.org), [slangc](https://github.com/shader-slang/slang), GLFW and a GPU with Vulkan 1.3.
+Needs [Odin](https://odin-lang.org), [slangc](https://github.com/shader-slang/slang), GLFW (on Windows it comes with Odin) and a GPU with Vulkan 1.3.
 
 ```sh
 ./build.sh run           # build and run
 ./build.sh release run   # the same, optimized
 ./build.sh test          # run the tests
 ```
+
+On Windows, use `build.bat` instead of `./build.sh`, with the same words after it. Odin also needs Microsoft's C++ build tools there.
 
 ## Terrain
 

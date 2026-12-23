@@ -106,9 +106,11 @@ Device_Desc :: struct {
 Native_Window :: union {
 	Wayland_Window,
 	Xlib_Window,
+	Win32_Window,
 }
 Wayland_Window :: struct { display, surface: rawptr }
 Xlib_Window    :: struct { display: rawptr, window: uint }
+Win32_Window   :: struct { instance, window: rawptr }
 
 Swapchain_Desc :: struct {
 	window: Native_Window,

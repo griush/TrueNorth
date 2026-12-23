@@ -1,4 +1,4 @@
-#+build linux
+#+build linux, windows
 package gpu
 
 /*
@@ -162,6 +162,13 @@ _create_surface :: proc(d: ^_Device, s: ^_Swapchain, window: Native_Window) -> E
 			dpy    = (^vk.XlibDisplay)(w.display),
 			window = vk.XlibWindow(w.window),
 		}, nil, &s.surface))
+	case Win32_Window:
+		if .Win32 not_in d.surface_exts { return .Unsupported_Window }
+		return _check(vk.CreateWin32SurfaceKHR(d.instance, &vk.Win32SurfaceCreateInfoKHR{
+			sType     = .WIN32_SURFACE_CREATE_INFO_KHR,
+			hinstance = vk.HINSTANCE(w.instance),
+			hwnd      = vk.HWND(w.window),
+		}, nil, &s.surface))
 	}
 	return .Unsupported_Window
 }
@@ -202,7 +209,7 @@ _recreate :: proc(swapchain: ^Swapchain) -> (created: bool, err: Error) {
 	capabilities: vk.SurfaceCapabilitiesKHR
 	_check(vk.GetPhysicalDeviceSurfaceCapabilitiesKHR(d.physical, s.surface, &capabilities)) or_return
 
-	// On X11 the window dictates the size. On Wayland it's the other way around, marked with max(u32).
+	// On X11 and Windows the window dictates the size. On Wayland it's the other way around, marked with max(u32).
 	extent := capabilities.currentExtent
 	if extent.width == max(u32) {
 		lo, hi := capabilities.minImageExtent, capabilities.maxImageExtent

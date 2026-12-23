@@ -263,6 +263,7 @@ gpu_window :: proc(window: ^platform.Window) -> gpu.Native_Window {
 	switch w in platform.native_window(window) {
 	case platform.Wayland_Window: return gpu.Wayland_Window{w.display, w.surface}
 	case platform.Xlib_Window:    return gpu.Xlib_Window{w.display, w.window}
+	case platform.Win32_Window:   return gpu.Win32_Window{w.instance, w.window}
 	}
 	fmt.panicf("unsupported windowing system")
 }

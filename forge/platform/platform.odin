@@ -148,6 +148,7 @@ without platform knowing which renderer (or graphics API) is used.
 Native_Window :: union {
 	Wayland_Window,
 	Xlib_Window,
+	Win32_Window,
 }
 
 Wayland_Window :: struct {
@@ -158,6 +159,11 @@ Wayland_Window :: struct {
 Xlib_Window :: struct {
 	display: rawptr, // Display *
 	window:  uint,
+}
+
+Win32_Window :: struct {
+	instance: rawptr, // HINSTANCE, the program
+	window:   rawptr, // HWND
 }
 
 @(require_results)

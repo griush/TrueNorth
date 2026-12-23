@@ -1,4 +1,4 @@
-#+build linux
+#+build linux, windows
 package platform
 
 import "base:runtime"
@@ -37,6 +37,8 @@ _window_create :: proc(window: ^Window, title: string, size: [2]int) -> Error {
 
 	// By default GLFW creates an OpenGL context. We only want the window.
 	glfw.WindowHint(glfw.CLIENT_API, glfw.NO_API)
+	// On Windows sizes are in pixels, so on high density screens the window would be small.
+	when ODIN_OS == .Windows { glfw.WindowHint(glfw.SCALE_TO_MONITOR, true) }
 
 	handle := glfw.CreateWindow(c.int(size.x), c.int(size.y), ctitle, nil, nil)
 	if handle == nil {
@@ -124,6 +126,9 @@ _device_numbers :: proc(guid: string) -> (maker, product: u16) {
 		high := strconv.parse_uint(guid[at + 2:][:2], 16) or_else 0
 		return u16(high << 8 | low)
 	}
+	// Windows has a separate way ("XInput") for gamepads like those of the Xbox, which doesn't say what they are. They all have
+	// the same buttons, so call them an Xbox 360 controller. This is "xinput" in hexadecimal.
+	if strings.has_prefix(guid, "78696e707574") { return 0x045e, 0x028e }
 	return number(guid, 8), number(guid, 16)
 }
 
@@ -150,21 +155,15 @@ _clipboard_set :: proc(window: ^Window, text: string) {
 
 @(private="file")
 _pixel_scale :: proc(handle: glfw.WindowHandle) -> [2]f64 {
-	pixels_x, pixels_y := glfw.GetFramebufferSize(handle)
-	units_x, units_y   := glfw.GetWindowSize(handle)
+	units_x, units_y := glfw.GetWindowSize(handle)
 	if units_x <= 0 || units_y <= 0 { return 1 } // minimized
-	return {f64(pixels_x) / f64(units_x), f64(pixels_y) / f64(units_y)}
-}
-
-@(private)
-_native_window :: proc(window: ^Window) -> Native_Window {
-	switch glfw.GetPlatform() {
-	case glfw.PLATFORM_WAYLAND:
-		return Wayland_Window{glfw.GetWaylandDisplay(), glfw.GetWaylandWindow(window.backend.handle)}
-	case glfw.PLATFORM_X11:
-		return Xlib_Window{glfw.GetX11Display(), uint(glfw.GetX11Window(window.backend.handle))}
+	when ODIN_OS == .Windows {
+		// There, GLFW's units are always pixels. How large things should be is another number.
+		scale_x, scale_y := glfw.GetWindowContentScale(handle)
+		return {f64(scale_x), f64(scale_y)}
 	}
-	return nil
+	pixels_x, pixels_y := glfw.GetFramebufferSize(handle)
+	return {f64(pixels_x) / f64(units_x), f64(pixels_y) / f64(units_y)}
 }
 
 @(private="file")
@@ -220,7 +219,10 @@ _on_mouse_button :: proc "c" (handle: glfw.WindowHandle, button, action, mods: c
 _on_mouse_move :: proc "c" (handle: glfw.WindowHandle, x, y: f64) {
 	window := _window_from_handle(handle)
 	context = window.ctx
-	_push_event(window, Event_Mouse_Move{{x, y}})
+	position := [2]f64{x, y}
+	// While captured it isn't a place on the screen, but how far the mouse went. That has nothing to do with the screen.
+	when ODIN_OS == .Windows { if !window.mouse_captured { position /= window.pixel_scale } }
+	_push_event(window, Event_Mouse_Move{position})
 }
 
 @(private="file")

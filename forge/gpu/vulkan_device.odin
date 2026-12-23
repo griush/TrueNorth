@@ -1,4 +1,4 @@
-#+build linux
+#+build linux, windows
 package gpu
 
 // Finding the Vulkan driver, choosing a graphics card, and reporting mistakes.
@@ -39,7 +39,7 @@ _Device :: struct {
 }
 
 @(private)
-_Surface_Extension :: enum { Wayland, Xlib }
+_Surface_Extension :: enum { Wayland, Xlib, Win32 }
 
 @(private="file")
 VALIDATION_LAYER :: "VK_LAYER_KHRONOS_validation"
@@ -110,7 +110,8 @@ _device_wait_idle :: proc(device: ^Device) {
 // Loaded at runtime rather than linked, so that without Vulkan we can report an error instead of not starting.
 @(private="file")
 _load_vulkan :: proc(device: ^Device) -> Error {
-	library, loaded := dynlib.load_library("libvulkan.so.1")
+	LIBRARY :: "vulkan-1.dll" when ODIN_OS == .Windows else "libvulkan.so.1"
+	library, loaded := dynlib.load_library(LIBRARY)
 	if !loaded {
 		log.error("Vulkan is not installed:", dynlib.last_error())
 		return .Backend_Unavailable
@@ -157,6 +158,10 @@ _create_instance :: proc(device: ^Device, desc: Device_Desc) -> Error {
 	if _has_extension(available, vk.KHR_XLIB_SURFACE_EXTENSION_NAME) {
 		append(&extensions, vk.KHR_XLIB_SURFACE_EXTENSION_NAME)
 		d.surface_exts += {.Xlib}
+	}
+	if _has_extension(available, vk.KHR_WIN32_SURFACE_EXTENSION_NAME) {
+		append(&extensions, vk.KHR_WIN32_SURFACE_EXTENSION_NAME)
+		d.surface_exts += {.Win32}
 	}
 
 	// Vulkan itself does not check for mistakes. A "layer" sits between us and the driver, and does.

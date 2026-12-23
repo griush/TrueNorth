@@ -20,6 +20,9 @@ Everything about one type of device. As a file:
 	l2     = axis_2 one_sided   # rests at one end, instead of in the middle
 	south  = button_0
 
+	[parts windows]             # Only there, instead of those above. Systems don't agree on the numbers of some devices.
+	south  = button_1
+
 	[bindings]                  # An action can have several.
 	Pitch    = left_y inverted deadzone 0.05 curve 1.5
 	Yaw      = r2 - l2          # one part for each direction
@@ -109,8 +112,10 @@ profile_add :: proc(input: ^State, text: string) -> (error: string) {
 		switch section {
 		case "[device]":   problem = _parse_device(&profile, name, rest)
 		case "[parts]":    problem = _parse_part(&profile, name, rest)
+		case "[parts windows]": when ODIN_OS == .Windows { problem = _parse_part(&profile, name, rest) }
+		case "[parts linux]":   when ODIN_OS == .Linux   { problem = _parse_part(&profile, name, rest) }
 		case "[bindings]": problem = _parse_binding(input, &profile, name, rest)
-		case:              problem = "expected [device], [parts] or [bindings] before this"
+		case:              problem = "expected [device], [parts], [parts windows], [parts linux] or [bindings] before this"
 		}
 		if problem != "" { return fmt.tprintf("line %d: %s", number, problem) }
 	}
@@ -258,6 +263,12 @@ _parse_part :: proc(profile: ^Profile, name, rest: string) -> (problem: string) 
 		case "inverted":  part.inverted  = true
 		case "one_sided": part.one_sided = true
 		case:             return fmt.tprintf("`%s` is not `inverted` or `one_sided`", word)
+		}
+	}
+	for &known in profile.parts {
+		if known.name == name {
+			known.part = part
+			return
 		}
 	}
 	append(&profile.parts, Named_Part{strings.clone(name, profile.bindings.allocator), part})
