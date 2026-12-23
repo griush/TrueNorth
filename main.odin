@@ -27,6 +27,16 @@ PANEL_KEYS := [Panel]platform.Key{
 	.Graphics    = .F5,
 }
 
+// For keyboards where some of those keys do something else.
+@(rodata)
+PANEL_NUMBERS := [Panel]platform.Key{
+	.Flight      = .Num_1,
+	.World       = .Num_2,
+	.Performance = .Num_3,
+	.Controls    = .Num_4,
+	.Graphics    = .Num_5,
+}
+
 main :: proc() {
 	context.logger = log.create_console_logger(.Debug when ODIN_DEBUG else .Info)
 	defer log.destroy_console_logger(context.logger)
@@ -144,7 +154,8 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		}
 
 		for key, panel in PANEL_KEYS {
-			if !binding && platform.key_pressed(window, key) { panels ~= {panel} }
+			number := !debug_ui.wants_keyboard(ui) && platform.key_pressed(window, PANEL_NUMBERS[panel])
+			if !binding && (number || platform.key_pressed(window, key)) { panels ~= {panel} }
 		}
 
 		_ = debug_ui.begin(ui, window)
