@@ -3,6 +3,7 @@ Makes region files for fsim: real terrain for a part of the world. See `USAGE`.
 */
 package terrain_tool
 
+import "../../airports"
 import "../../earth"
 import "../../terrain"
 import "core:fmt"
@@ -15,7 +16,7 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 
-USAGE :: `Makes terrain for fsim from Copernicus heights and ESA WorldCover ground cover, which it downloads.
+USAGE :: `Makes terrain for fsim from Copernicus heights, ESA WorldCover ground cover and OpenStreetMap runways, which it downloads.
 
 	terrain <south> <west> <north> <east> <file> [level]
 		Makes a region file. The area is in degrees. Each level more is twice as detailed and up to 4 times as
@@ -24,6 +25,9 @@ USAGE :: `Makes terrain for fsim from Copernicus heights and ESA WorldCover grou
 
 	terrain world
 		Makes assets/world.terrain and world_colors.bin, the coarse Earth that is built into the game.
+
+	terrain airports
+		Makes assets/airports.txt, the list of all airports that is built into the game.
 
 	terrain info <file> [<latitude> <longitude>]
 		Shows what is in a region file, and the height and ground cover of a place.
@@ -43,6 +47,9 @@ main :: proc() {
 		ok = info(args[1], args[2:])
 	case len(args) == 1 && args[0] == "world":
 		ok = generate_world()
+		if !ok { os.exit(1) }
+	case len(args) == 1 && args[0] == "airports":
+		ok = generate_world_airports()
 		if !ok { os.exit(1) }
 	case len(args) == 5 || len(args) == 6:
 		area: [4]f64
@@ -103,9 +110,12 @@ generate :: proc(area: terrain.Area, path: string, level: u8) -> (ok: bool) {
 	defer delete(tiles)
 
 	// These stay in memory until the program ends.
-	source := Region_Source{{new([180][360]Square)}, {new([60][120]Cover_Square)}}
+	source := Region_Source{{new([180][360]Square)}, {new([60][120]Cover_Square)}, nil}
+	list := osm_airports(area) or_return // first, as it's quick and may fail
 	load(source.heights, area, level) or_return
 	cover_load(source.cover, area, level) or_return
+
+	source.runways = runways_fit(source.heights, list)
 
 	return write_region(path, {
 		min_level     = MIN_LEVEL,
@@ -116,12 +126,13 @@ generate :: proc(area: terrain.Area, path: string, level: u8) -> (ok: bool) {
 		height_scale  = 0.1875,
 		height_zero   = .EGM2008,
 		area          = area,
-	}, tiles, NOTICE + "\n" + COVER_NOTICE, &source, region_tile, start)
+	}, tiles, NOTICE + "\n" + COVER_NOTICE + "\n" + OSM_NOTICE, &source, region_tile, start, airports_by_tile(list, min(level, terrain.AIRPORTS_LEVEL)))
 }
 
 Region_Source :: struct {
 	heights: Source,
 	cover:   Cover_Source,
+	runways: []airports.Shape,
 }
 
 Tile_Layers :: struct {
@@ -133,6 +144,7 @@ Tile_Layers :: struct {
 region_tile :: proc(source: ^Region_Source, header: terrain.Header, tile: terrain.Tile, out: ^Tile_Layers) -> (has_data: bool) {
 	tile_heights(&source.heights, header, tile, &out.heights) or_return
 	out.has_cover = tile_cover(source.cover, tile, &out.cover)
+	runways_into_tile(source.runways, header, tile, out)
 	return true
 }
 
@@ -140,7 +152,7 @@ region_tile :: proc(source: ^Region_Source, header: terrain.Header, tile: terrai
 write_region :: proc(
 	path: string, header: terrain.Header, tiles: []terrain.Tile, notice: string, source: ^$Source_Type,
 	make_tile: proc(source: ^Source_Type, header: terrain.Header, tile: terrain.Tile, out: ^Tile_Layers) -> bool,
-	start: time.Tick,
+	start: time.Tick, texts: map[terrain.Tile]string = nil, // the Airports layer
 ) -> (ok: bool) {
 	fmt.printfln("Making %d tiles...", len(tiles))
 	Job :: struct {
@@ -180,6 +192,9 @@ write_region :: proc(
 		job.done += 1
 		if job.done % 500 == 0 { fmt.printfln("  %d", job.done) }
 	})
+	for tile, text in texts {
+		if job.err == nil { job.err = terrain.writer_add(&job.writer, tile, .Airports, transmute([]u8)text) }
+	}
 	if job.err == nil { job.err = terrain.writer_finish(&job.writer, notice) }
 	if job.err != nil {
 		fmt.eprintfln("cannot write %s: %v", path, job.err)
@@ -316,6 +331,18 @@ info :: proc(path: string, place: []string) -> (ok: bool) {
 			}
 			fmt.printfln("Level %2d: a height every %6.0f m, %5d tiles, %6.1f MB, ground cover %6.1f MB", level,
 				terrain.level_spacing(u8(level)), count, f64(size[.Heights]) / 1e6, f64(size[.Cover]) / 1e6)
+		}
+		for tile, parts in region.tiles {
+			if parts[.Airports].size == 0 { continue }
+			text, _ := terrain.region_read_airports(region, tile)
+			for a in airports.parse(text) {
+				fmt.printf("%s %s:", a.code, a.name)
+				for r in a.runways {
+					low, high, _ := slice.min_max(r.heights)
+					fmt.printf(" %s/%s %.0f x %.0f m %v at %.0f to %.0f m.", r.ends[0].name, r.ends[1].name, airports.runway_length(r), r.width, r.surface, low, high)
+				}
+				fmt.println()
+			}
 		}
 		fmt.println(region.notice)
 		return true

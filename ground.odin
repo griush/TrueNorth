@@ -26,6 +26,7 @@ Ground :: struct {
 	pipeline: gpu.Pipeline,
 	indices:  gpu.Buffer,
 	regions:  [dynamic]terrain.Region, // the first is the whole Earth
+	airports: Airports,
 
 	// Memory for a fixed number of tiles. When it's full, the one that was not needed for longest makes room.
 	slots:    []Slot,
@@ -130,6 +131,7 @@ ground_create :: proc(ground: ^Ground, device: ^gpu.Device, color_format: gpu.Fo
 	for &buffer in ground.uploads {
 		buffer = gpu.buffer_create(device, UPLOADS_PER_FRAME * size_of(Terrain_Tile)) or_return
 	}
+	airports_create(&ground.airports, ground, color_format) or_return
 	ground.slots = make([]Slot, SLOTS)
 	ground.tiles = make([]Terrain_Tile, SLOTS)
 
@@ -150,6 +152,7 @@ ground_destroy :: proc(ground: ^Ground) {
 		thread.join(t)
 		thread.destroy(t)
 	}
+	airports_destroy(&ground.airports)
 	for &region in ground.regions { terrain.region_close(&region) }
 	delete(ground.regions)
 	delete(ground.slots)
@@ -300,10 +303,19 @@ ground_request :: proc(ground: ^Ground, tile: terrain.Tile) -> (index: int, read
 	return index, false
 }
 
-// Height of the ground above the sea at this place, from the most detailed tile in memory. Not ok if there is
-// none: then it's the open sea, or not loaded yet.
+// Height of the ground above the sea at this place, also on runways.
 @(require_results)
 ground_height :: proc(ground: ^Ground, position: [3]f64) -> (height: f64, ok: bool) #optional_ok {
+	runway, on_it, near := runway_height(&ground.airports, position)
+	if on_it { return runway, true } // whatever the terrain says, which may still be a coarse version
+	height, ok = terrain_height(ground, position)
+	if near { height, ok = max(height, runway) if ok else runway, true }
+	return
+}
+
+// From the most detailed tile in memory. Not ok if there is none: then it's the open sea, or not loaded yet.
+@(private="file")
+terrain_height :: proc(ground: ^Ground, position: [3]f64) -> (height: f64, ok: bool) #optional_ok {
 	location := earth.location(position)
 	for level := i32(terrain.MAX_LEVEL); level >= 0; level -= 1 {
 		tile, sample := terrain.tile_at(location, u8(level))

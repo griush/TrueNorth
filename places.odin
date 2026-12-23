@@ -15,15 +15,14 @@ Place :: struct {
 	on_ground: bool, // standing, whatever the height says
 }
 
-BARCELONA :: Place{"Barcelona airport", 41.2971, 2.0785, 1000, 337, true, false} // La Seu is straight ahead
-LA_SEU    :: Place{"La Seu d'Urgell",   42.3386, 1.4092, 1500, 200, true, false}
+BARCELONA :: Place{"Barcelona airport", 41.2971, 2.0785, 1000, 337, false, false} // La Seu is straight ahead
+LA_SEU    :: Place{"La Seu d'Urgell",   42.3386, 1.4092, 1500, 200, false, false}
 GEIRANGER     :: Place{"Geirangerfjord",     62.1150,    6.9500, 1300,  95, false, false}
 SAN_FRANCISCO :: Place{"San Francisco",      37.7900, -122.5400,  700,  80, false, false} // towards the Golden Gate
 NEW_YORK      :: Place{"New York",           40.6350,  -74.0450,  700,  20, false, false} // towards Manhattan
 
 // Buttons in the world panel.
 PLACES := [?]Place{
-	{"Barcelona, on the ground", 41.2971, 2.0785, 0, 66, false, true}, // the direction of its runways
 	BARCELONA,
 	LA_SEU,
 	GEIRANGER,

@@ -312,6 +312,7 @@ _create_logical :: proc(device: ^Device) -> Error {
 
 	features.v13.dynamicRendering      = true
 	features.v13.synchronization2      = true
+	features.v13.shaderDemoteToHelperInvocation = true // `discard` in shaders. Every Vulkan 1.3 driver has it.
 
 	priority: f32 = 1
 	extensions := []cstring{vk.KHR_SWAPCHAIN_EXTENSION_NAME}

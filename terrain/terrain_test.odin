@@ -103,6 +103,7 @@ write_and_read_region :: proc(t: ^testing.T) {
 	testing.expect_value(t, open_err, nil)
 	testing.expect_value(t, writer_add(&writer, tile, .Heights, compressed), nil)
 	testing.expect_value(t, writer_add(&writer, tile, .Cover, cover_compressed), nil)
+	testing.expect_value(t, writer_add(&writer, tile, .Airports, transmute([]u8)string("an airport")), nil)
 	testing.expect_value(t, writer_finish(&writer, "from a test"), nil)
 	defer os.remove(PATH)
 
@@ -114,6 +115,9 @@ write_and_read_region :: proc(t: ^testing.T) {
 	testing.expect(t, region_has_cover(region, tile) && !region_has_cover(region, {}))
 	testing.expect_value(t, region_read_cover(region, tile, cover_after), nil)
 	testing.expect(t, cover_before^ == cover_after^)
+	text, text_err := region_read_airports(region, tile, context.temp_allocator)
+	testing.expect_value(t, text_err, nil)
+	testing.expect_value(t, text, "an airport")
 	testing.expect_value(t, region_read_tile(region, {}, after), Region_Error.No_Such_Tile)
 	testing.expect(t, abs(sample_to_height(region.header, height_to_sample(region.header, 3143.1)) - 3143.1) < 0.101)
 	region_close(&region)

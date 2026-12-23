@@ -192,7 +192,6 @@ ground_blend_with_world :: proc(ground: ^Ground, header: terrain.Header, tile: t
 
 // How far a place is from the nearest edge of the regions, in meters. 0 if it's not in any. Where two regions touch,
 // there is no edge.
-@(private="file")
 ground_edge_distance :: proc(ground: ^Ground, place: earth.Location) -> f64 {
 	METERS :: 111_200 // per degree
 	here  := [2]f64{math.to_degrees(place.longitude), math.to_degrees(place.latitude)}

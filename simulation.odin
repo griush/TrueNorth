@@ -27,6 +27,7 @@ Simulation :: struct {
 	stopped:           bool, // the plane hangs still in the air, while time goes on
 	start:             Place,
 	starts:            int, // how many times we jumped to `start`, for those who need to notice
+	parked:            bool, // with the brakes on, until there is some power
 	placing:           f64, // s, how long the plane still sticks to the ground after starting there
 }
 
@@ -34,7 +35,8 @@ STEP :: 1.0 / 120 // s
 
 START_AIRSPEED :: 60
 MIN_START_HEIGHT :: 100 // m, above the ground
-PLACING_TIME :: 2.0 // s, for the detailed terrain to load, which may be higher or lower than what was there before
+PARKED_THROTTLE :: 0.1
+PLACING_TIME :: 1.0 // s after loading, for the detailed terrain to load, which may be higher or lower than what was there before
 
 simulation_create :: proc(design: flight.Design, place: Place) -> (sim: Simulation) {
 	sim.design = design
@@ -72,11 +74,13 @@ simulation_teleport :: proc(sim: ^Simulation, place: Place) {
 		sim.current  = flight.state_make(place_position(place), place_orientation(place), 0)
 		sim.controls = {}
 		sim.placing  = PLACING_TIME
+		sim.parked   = true
 		flight.settle(&sim.current, &sim.model, sim.controls, environment_at(sim.current, nil))
 		sim.previous = sim.current
 		return
 	}
 	sim.placing  = 0
+	sim.parked   = false
 	sim.current  = flight.state_make(place_position(place), place_orientation(place), START_AIRSPEED)
 	level, ok   := flight.level_flight(&sim.model, START_AIRSPEED, flight.standard_air(place.height))
 	if !ok { level = {throttle = 0.75} }
@@ -97,6 +101,9 @@ simulation_advance :: proc(sim: ^Simulation, ground: ^Ground, dt: f64) {
 		return
 	}
 
+	if sim.controls.throttle > PARKED_THROTTLE { sim.parked = false }
+	if sim.parked { sim.controls.brake = 1 }
+
 	// After a long pause, slow down time rather than trying to catch up, which could take even longer.
 	sim.unspent += min(dt, 0.25)
 	for sim.unspent >= STEP {
@@ -104,7 +111,7 @@ simulation_advance :: proc(sim: ^Simulation, ground: ^Ground, dt: f64) {
 		sim.time    += STEP
 		sim.previous = sim.current
 		if sim.placing > 0 {
-			sim.placing -= STEP
+			sim.placing -= STEP if ground.loading == 0 else STEP * 0.1 // or wait longer, but not forever
 			simulation_put_on_ground(sim, ground)
 			continue
 		}

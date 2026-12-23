@@ -250,6 +250,9 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Cam
 	gpu.cmd_time(cmd, "Terrain")
 	ground_draw(ground, cmd, frame_address, camera, f64(frame.size.x) / f64(frame.size.y))
 
+	gpu.cmd_time(cmd, "Runways")
+	airports_draw(&ground.airports, cmd, frame_address, camera)
+
 	gpu.cmd_time(cmd, "Sky")
 	sky_constants := Sky_Constants{frame = frame_address}
 	gpu.cmd_set_pipeline(cmd, scene.sky_pipeline)

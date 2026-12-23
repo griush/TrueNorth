@@ -20,6 +20,8 @@ build/terrain 40.5 0.1 42.9 3.4 data/catalonia.terrain   # south west north east
 build/terrain info data/catalonia.terrain
 ```
 
-Heights come from [Copernicus](https://registry.opendata.aws/copernicus-dem/), and what is on the ground (forest, fields, towns, water...) from [ESA WorldCover](https://esa-worldcover.org). Downloads stay in `data/cache`: about 530 MB for Catalonia.
+Heights come from [Copernicus](https://registry.opendata.aws/copernicus-dem/), and what is on the ground (forest, fields, towns, water...) from [ESA WorldCover](https://esa-worldcover.org). Runways come from [OpenStreetMap](https://www.openstreetmap.org/copyright), © OpenStreetMap contributors, under the Open Database License. If you share a `.terrain` file, that license also applies to the airports in it. Downloads stay in `data/cache`: about 530 MB for Catalonia.
 
 The whole Earth is built into the game, with little detail (`build/terrain world` makes it again, and needs `unzip`). Its colors come from [NASA's Blue Marble](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/). For real detail, it loads every `.terrain` file in `data/`. Run it from this directory.
+
+The list of all airports is also built in. It comes from [OurAirports](https://ourairports.com/data/), and `build/terrain airports` makes it again. Runways are only visible where there is detailed terrain.

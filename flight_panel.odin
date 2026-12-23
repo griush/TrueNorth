@@ -148,7 +148,7 @@ flight_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, vie
 	weight := sim.model.mass * flight.GRAVITY
 
 	// The window ends together with this block, so everything in it must be inside.
-	if mu.window(ctx, "Flight", {20, 20, 340, 705}, {.NO_CLOSE}) {
+	if mu.window(ctx, "Flight", {20, 20, 340, 730}, {.NO_CLOSE}) {
 		mu.layout_row(ctx, {-1})
 		mu.checkbox(ctx, "Stop the plane", &sim.stopped) // to look around with the free camera (C)
 		method := sim.method
@@ -173,6 +173,7 @@ flight_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, vie
 			debug_ui.value(ui, "Propeller",       "%.0f rpm", state.propeller_speed * 60 / math.TAU)
 			debug_ui.value(ui, "Trim",            "%+.0f %%", sim.controls.trim * 100)
 			debug_ui.value(ui, "Flaps",           "%.0f %%", state.surfaces.flaps * 100)
+			debug_ui.value(ui, "Brakes",          "%s", "until 10 % throttle" if sim.parked else "on" if state.surfaces.brake > 0 else "off")
 		}
 
 		if .ACTIVE in mu.header(ctx, "Forces", {.EXPANDED}) {
