@@ -80,7 +80,11 @@ run :: proc() -> (ok: bool) {
 }
 
 draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
-	device := gpu.device_create({app_name = "fsim", validation = ODIN_DEBUG}) or_return
+	device := gpu.device_create({
+		app_name   = "fsim",
+		required   = {.Compressed_Textures, .Sharp_Textures}, // the colors of the Earth, and the waves
+		validation = ODIN_DEBUG,
+	}) or_return
 	defer gpu.device_destroy(device)
 	log.info("Using", device.name)
 
