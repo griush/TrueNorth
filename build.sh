@@ -7,10 +7,10 @@ cd "$(dirname "$0")"
 
 if [ "${1:-}" = test ]; then
 	mkdir -p build
-	for package in flight earth astronomy terrain airports forge/input; do
+	for package in flight earth astronomy terrain airports; do
 		odin test $package -collection:forge=forge -out:"build/$(basename $package)_test" -vet -strict-style
 	done
-	exit
+	exec forge/build.sh test
 fi
 
 if [ "${1:-}" = terrain ]; then
@@ -42,9 +42,7 @@ mkdir -p build/shaders
 for shader in shaders/*.slang; do
 	compile_shader "$shader" "build/shaders/$(basename "$shader" .slang).spv"
 done
-# Next to its source, so that games can use the package without knowing about this.
-compile_shader forge/debug_ui/debug_ui.slang forge/debug_ui/debug_ui.spv
-compile_shader forge/debug_draw/debug_draw.slang forge/debug_draw/debug_draw.spv
+forge/build.sh # has shaders too
 
 odin build . -collection:forge=forge -out:build/fsim -vet -strict-style $flags
 

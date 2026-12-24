@@ -4,6 +4,14 @@ An open source flight simulator, written in Odin. For Linux and Windows.
 
 Needs [Odin](https://odin-lang.org), [slangc](https://github.com/shader-slang/slang), GLFW (on Windows it comes with Odin) and a GPU with Vulkan 1.3.
 
+The engine, [Forge](https://github.com/griush/forge), is a git submodule in `forge/`. Get it with:
+
+```sh
+git submodule update --init   # after cloning, and whenever `git pull` brings a newer one
+```
+
+Then:
+
 ```sh
 ./build.sh run           # build and run
 ./build.sh release run   # the same, optimized

@@ -8,10 +8,11 @@ cd /d "%~dp0"
 if not exist build\shaders mkdir build\shaders
 
 if "%~1"=="test" (
-	for %%p in (flight earth astronomy terrain airports forge/input) do (
+	for %%p in (flight earth astronomy terrain airports) do (
 		odin test %%p -collection:forge=forge -out:build/%%~np_test.exe -vet -strict-style || exit /b 1
 	)
-	exit /b 0
+	call forge\build.bat test
+	exit /b
 )
 
 if "%~1"=="terrain" (
@@ -39,9 +40,7 @@ for %%s in (shaders\*.slang) do (
 	call :compile_shader %%s build\shaders\%%~ns.spv
 	if errorlevel 1 exit /b 1
 )
-call :compile_shader forge\debug_ui\debug_ui.slang forge\debug_ui\debug_ui.spv
-if errorlevel 1 exit /b 1
-call :compile_shader forge\debug_draw\debug_draw.slang forge\debug_draw\debug_draw.spv
+call forge\build.bat
 if errorlevel 1 exit /b 1
 
 odin build . -collection:forge=forge -out:build/fsim.exe -vet -strict-style %flags% || exit /b 1
