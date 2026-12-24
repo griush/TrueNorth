@@ -137,7 +137,8 @@ test_thermals_and_clouds :: proc(t: ^testing.T) {
 	w := NORMAL
 	w.clouds.base = 2500
 	testing.expect(t, strongest(w, 2200) > 0.2, "thermals go up to the cumulus")
-	testing.expect(t, strongest(w, 2600) == 0, "and not further")
+	testing.expect(t, strongest(w, 2900) > strongest(w, 2300), "it goes up faster inside of them")
+	testing.expect(t, strongest(w, 2500 + w.clouds.thickness) == 0, "and not further than their top")
 
 	gray := NORMAL
 	gray.clouds = {kind = .Stratus, cover = 1, base = 1500, thickness = 800}

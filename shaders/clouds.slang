@@ -34,7 +34,10 @@ struct Cloud_Constants {
 [shader("vertex")]
 Screen_Varyings vertex_main(uint index : SV_VulkanVertexID) { return screen_vertex(index); }
 
-static const float FAR = 1e6; // m, for the sky
+static const float FAR = 1e9; // m, for the sky
+
+// For mixing distances. The sky would spoil the average, but from space clouds really are far away.
+float not_too_far(Frame_Constants *f, float distance) { return min(distance, max(200000, f->height * 4)); }
 
 float3 view_through(Frame_Constants *f, float2 uv) {
 	return f->forward + f->right * (uv.x * 2 - 1) + f->up * (1 - uv.y * 2);
@@ -66,12 +69,12 @@ float phase(float angle, float g) { // Henyey and Greenstein: how much light goe
 
 // How much water there is on the way to the light, in units of how much it dims.
 float water_towards(Clouds *c, float2 place, float height, float3 light, float blur) {
-	const float STEPS[6] = { 20, 45, 90, 170, 330, 650 };
+	const float STEPS[7] = { 18, 40, 80, 160, 320, 640, 1600 };
 	float sum = 0, from = 0;
-	for (int i = 0; i < 6; i++) {
+	for (int i = 0; i < 7; i++) {
 		float  t  = from + STEPS[i] / 2;
 		float2 at = place + light.xy * t;
-		sum  += cloud_density(c, at, height + light.z * t, cloud_map(c, at), max(blur, STEPS[i] / 2), false) * STEPS[i];
+		sum  += cloud_density(c, at, height + light.z * t, cloud_map(c, at), max(blur, STEPS[i] / 2), i < 2 && blur < 12) * STEPS[i];
 		from += STEPS[i];
 	}
 	return sum * EXTINCTION;
@@ -82,11 +85,11 @@ In a cloud, light goes from drop to drop hundreds of times. That is why they are
 a trick by Magnus Wrenninge comes close: add up a few versions of the light, each weaker, reaching deeper and more equal in all directions.
 */
 float scattered(float water, float angle) {
-	float sum = 0, strength = 1.25, reach = 1, forwards = 1;
+	float sum = 0, strength = 1.9, reach = 1, forwards = 1;
 	for (int i = 0; i < 4; i++) {
 		sum += strength * exp(-water * reach) * lerp(phase(angle, 0.8 * forwards), phase(angle, -0.25 * forwards), 0.35);
-		strength *= 0.62;
-		reach    *= 0.28;
+		strength *= 0.58;
+		reach    *= 0.3;
 		forwards *= 0.5;
 	}
 	return sum;
@@ -106,6 +109,42 @@ float high_clouds(Clouds *c, float2 place, float blur) {
 	float threads = shape_noise(c, float3(s / 3, 900), max(mipmap - 1, 0)) * 0.6 + shape_noise(c, float3(s / 0.9, 3100), mipmap) * 0.4;
 	float amount  = saturate((large * 0.75 + threads * 0.65 - lerp(1.0, 0.45, c->high)) * 2.2);
 	return amount * amount * 0.9;
+}
+
+struct Planet_View {
+	float3 light;
+	float  left, distance;
+};
+
+// The clouds of the whole planet: only a layer, as from so high they are flat.
+Planet_View planet_seen(Frame_Constants *f, float3 direction, float behind) {
+	Planet_View result = { 0, 1, 0 };
+	const float LAYER = 4000; // m
+	// The same space as the air uses, where the Earth is a perfect sphere.
+	float3 stretched = stretch(direction);
+	float  scale     = length(stretched);
+	stretched /= scale;
+	float  b    = f->stretched_radius * dot(stretched, f->stretched_up);
+	float  c    = (f->stretched_height - LAYER) * (f->stretched_radius + RADIUS + LAYER);
+	float  root = b * b - c;
+	if (root <= 0 || b >= 0 || c <= 0) return result;
+	float  t = -b - sqrt(root);
+	if (t / scale > behind * 1.001 + 100) return result;
+
+	float3 at     = normalize(f->stretched_up * f->stretched_radius + stretched * t);
+	float  blur   = t / scale * 0.0025;
+	float2 clouds = planet_clouds(f, at, blur);
+	clouds.x *= smoothstep(0, 0.08, sqrt(root) / (RADIUS + LAYER)); // so that the edge of the planet stays smooth
+	if (clouds.x <= 0) return result;
+	// Sides that look at the Sun are brighter. Most visible where it's low.
+	float slope  = dot(at, f->sun_direction);
+	float relief = clouds.y - planet_clouds(f, normalize(at + f->sun_direction * 0.0035), blur).y;
+	float bright = saturate(slope + 0.02) * (1 + clamp(relief * 2.5, -0.5, 0.5) * (1 - 0.6 * saturate(slope)));
+	float3 white = (sunlight_at(f, LAYER, slope) * bright + skylight_at(f, LAYER, at)) * (0.72 / PI);
+	result.left     = 1 - clouds.x * 0.94;
+	result.light    = white * (1 - result.left);
+	result.distance = t / scale;
+	return result;
 }
 
 struct March {
@@ -221,12 +260,20 @@ March march_fragment(Screen_Varyings input) {
 		left      *= passes;
 	}
 
+	float visible = clouds_visible(f);
+	if (visible < 1) {
+		Planet_View planet = planet_seen(f, direction, behind);
+		light      = lerp(planet.light, light, visible);
+		left       = lerp(planet.left, left, visible);
+		distances  = lerp(planet.distance * (1 - planet.left), distances, visible);
+		weights    = lerp(1 - planet.left, weights, visible);
+	}
+
 	if (weights > 0) {
 		float away = distances / weights;
 		// The air in front of it. It's already in what is behind, so only add it for our part.
 		Air air = air_until(f, direction * max(away, 1));
-		float visible = clouds_visible(f);
-		result.light       = float4((light * air.transmitted + air.light * (1 - left)) * visible, lerp(1, left, visible));
+		result.light       = float4(light * air.transmitted + air.light * (1 - left), left);
 		result.distances.x = away;
 	}
 	return result;
@@ -259,7 +306,7 @@ March gather_fragment(Screen_Varyings input) {
 			float2 from   = float2(at * 2 + int2(constants.turn) - pixel);
 			float  weight = exp(-dot(from, from) * 0.5) * alike(d.y, behind);
 			sum     += light * weight;
-			away    += min(d.x, 200000) * weight;
+			away    += not_too_far(f, d.x) * weight;
 			weights += weight;
 			mean    += light / 9;
 			square  += light * light / 9;
@@ -291,7 +338,7 @@ March gather_fragment(Screen_Varyings input) {
 	float speed = length((uv - input.uv) * constants.size); // pixels
 	if (is_new) keep *= 0.86; else keep = lerp(keep, 1, 0.5 * valid) * lerp(1, 0.8, saturate(speed / 8 - 0.1));
 	result.light       = lerp(now, before, saturate(keep));
-	result.distances.x = lerp(away, min(d.x, 200000), saturate(keep) * 0.5);
+	result.distances.x = lerp(away, not_too_far(f, d.x), saturate(keep) * 0.5);
 	return result;
 }
 

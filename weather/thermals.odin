@@ -37,7 +37,8 @@ thermal_layer :: proc(w: Weather, s: Surroundings) -> (top, speed: f64) {
 thermal_in :: proc(w: Weather, s: Surroundings, square: [2]int) -> (t: Thermal) {
 	top, speed := thermal_layer(w, s)
 	part := s.above / top
-	if speed <= 0 || part >= 0.9 || part < 0 { return }
+	carries := w.clouds.kind == .Cumulus && w.clouds.cover > 0
+	if speed <= 0 || part < 0 || !carries && part >= 0.9 { return }
 
 	random :: proc(square: [2]int, seed: int) -> f64 {
 		h := u32(square.x) * 0x8DA6B343 + u32(square.y) * 0xD8163841 + u32(seed) * 0xCB1AB31F
@@ -52,9 +53,19 @@ thermal_in :: proc(w: Weather, s: Surroundings, square: [2]int) -> (t: Thermal) 
 	middle     := [2]f64{0.2 + 0.6 * random(square, life + 2), 0.2 + 0.6 * random(square, life + 3)}
 	t.center    = ([2]f64{f64(square.x), f64(square.y)} + middle) * THERMAL_SPACING + w.drift
 
+	left := max(1 - 1.1 * part, 0) // of its speed
+	if carries {
+		// When water condenses it gives its heat back to the air, so inside of the cloud it goes up even faster, until close to its top.
+		AT_BASE :: 0.4
+		left    = max(left, AT_BASE)
+		inside := (s.above - 0.9 * top) / max(w.clouds.thickness * t.strength, 1) // 0 at the bottom, 1 at the top
+		if inside >= 1 { return }
+		if inside > 0  { left = AT_BASE * (1 + 2 * inside * w.clouds.thickness / 1000) * (1 - inside * inside) }
+		part = min(part, 0.9)
+	}
 	narrow   := math.pow(part, 1.0 / 3) // wider and faster on the way up
 	t.radius  = max(0.102 * narrow * (1 - 0.25 * part) * top, 10)
-	t.speed   = 2.5 * speed * narrow * max(1 - 1.1 * part, 0) * t.strength
+	t.speed   = 2.5 * speed * narrow * left * t.strength
 	return
 }
 

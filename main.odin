@@ -281,7 +281,11 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			graphics          = graphics,
 			dt                = dt,
 			jumped            = jumped,
-			clouds            = {sim.weather, air_map_place(sim.air_map, earth.axes(sim.air_map.position), camera.position)},
+			clouds            = {
+				weather = sim.weather,
+				place   = air_map_place(sim.air_map, earth.axes(sim.air_map.position), camera.position),
+				planet  = nil if sim.weather_by_hand else &sim.planet,
+			},
 		}) or_return
 		gpu.cmd_time(frame.cmd, "Lines")
 		draw_forces(lines, force_view, &sim, &ground, plane)

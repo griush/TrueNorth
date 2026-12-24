@@ -31,7 +31,7 @@ float thermal_random(int2 square, int seed) {
 	return ((h ^ (h >> 15)) & 0xFFFFFF) / 16777216.0;
 }
 
-float2 cumulus(Clouds *c, float2 from, float patches) {
+float2 cumulus(Clouds *c, float2 from, float patches, float cover) {
 	float2 p      = c->in_square + from;
 	int2   square = int2(floor(p / THERMAL_SPACING));
 	float  middle = 0, tall = 0, sum = 1e-4;
@@ -45,7 +45,7 @@ float2 cumulus(Clouds *c, float2 from, float patches) {
 			float strength = sin(frac(now) * PI) * (0.4 + 0.6 * thermal_random(id, life + 1));
 			float2 center  = (float2(s) + 0.2 + 0.6 * float2(thermal_random(id, life + 2), thermal_random(id, life + 3))) * THERMAL_SPACING;
 
-			float radius = 1550 * sqrt(c->cover) * (0.35 + 0.85 * strength) * patches * smoothstep(0, 0.15, strength);
+			float radius = 1550 * sqrt(cover) * (0.35 + 0.85 * strength) * patches * smoothstep(0, 0.15, strength);
 			if (radius < 60) continue;
 			float2 away = (p - center) / radius;
 			float  here = 1 - dot(away, away);
@@ -57,8 +57,26 @@ float2 cumulus(Clouds *c, float2 from, float patches) {
 		}
 	}
 	// With a lot of clouds, the space between them fills up as well.
-	float between = saturate((c->cover - 0.65) / 0.35);
+	float between = saturate((cover - 0.65) / 0.35);
 	return float2(max(middle, between), lerp(tall / sum, 0.8, between));
+}
+
+// Mixes the 4 closest cells.
+Cloud_Cell weather_at(Clouds *c, float2 place) {
+	float2 p    = place / (CLOUD_WRAP / CLOUD_CELLS) - 0.5;
+	int2   low  = int2(floor(p));
+	float2 part = smoothstep(0, 1, p - low);
+	Cloud_Cell sum = {};
+	for (int i = 0; i < 4; i++) {
+		int2  o      = int2(i & 1, i >> 1), at = (low + o) & (CLOUD_CELLS - 1);
+		float weight = (o.x == 1 ? part.x : 1 - part.x) * (o.y == 1 ? part.y : 1 - part.y);
+		Cloud_Cell cell = c->cells[at.y * CLOUD_CELLS + at.x];
+		sum.cover     += cell.cover     * weight;
+		sum.thickness += cell.thickness * weight;
+		sum.layered   += cell.layered   * weight;
+		sum.flat      += cell.flat      * weight;
+	}
+	return sum;
 }
 
 [shader("fragment")]
@@ -70,24 +88,19 @@ float4 map_fragment(Screen_Varyings input) : SV_Target {
 	// Large areas with more or with less, so that not the whole world is the same.
 	float large = shape_noise(c, float3(place / 8, 700), 0) * 0.6 + shape_noise(c, float3(place / 16, 2900), 0) * 0.4;
 	float small = shape_noise(c, float3(place / 2.5, 1500), 0) * 0.65 + shape_noise(c, float3(place, 3500), 0) * 0.35;
-	float2 result;
-	switch (c->kind) {
-	case STRATOCUMULUS: {
+	Cloud_Cell here = weather_at(c, place);
+	float2 result = cumulus(c, from, lerp(0.55, 1.45, smoothstep(0.35, 0.75, large)), here.cover);
+	if (here.flat > 0) {
 		// Flat rolls, close together.
-		float amount = small * 0.75 + large * 0.35 - lerp(0.85, 0.12, c->cover);
-		result = float2(saturate(amount * 3), 0.55 + 0.45 * saturate(amount * 2));
-		break;
+		float amount = small * 0.75 + large * 0.35 - lerp(0.85, 0.12, here.cover);
+		result = lerp(result, float2(saturate(amount * 3), 0.55 + 0.45 * saturate(amount * 2)), here.flat);
 	}
-	case STRATUS: {
+	if (here.layered > 0) {
 		// One gray layer, with holes only when there is little of it.
-		float amount = large * 0.8 + small * 0.3 - lerp(0.75, -0.6, c->cover);
-		result = float2(saturate(amount * 1.6), 0.7 + 0.3 * small);
-		break;
+		float amount = large * 0.8 + small * 0.3 - lerp(0.75, -0.6, here.cover);
+		result = lerp(result, float2(saturate(amount * 1.6), 0.7 + 0.3 * small), here.layered);
 	}
-	default:
-		result = cumulus(c, from, lerp(0.55, 1.45, smoothstep(0.35, 0.75, large)));
-		break;
-	}
+	result.y *= here.thickness / c->thickness;
 	float end = smoothstep(CLOUD_REACH, CLOUD_REACH * 0.5, length(from));
 	return float4(result.x * end, result.y, 0, 1);
 }

@@ -26,7 +26,9 @@ Simulation :: struct {
 	previous, current: flight.State,
 	unspent:           f64,   // time that has passed but is too short for a step, in seconds
 	time:              astronomy.Time, // decides where the Sun, Moon and stars are
+	planet:            weather.Planet, // before `weather`, as after that this name is the field
 	weather:           weather.Weather,
+	weather_by_hand:   bool, // the player chose it. Otherwise it's that of the planet, where the plane is.
 	air_map:           Air_Map,
 	stopped:           bool,  // the plane hangs still in the air, while time goes on
 	start:             Place,
@@ -65,6 +67,7 @@ simulation_teleport :: proc(sim: ^Simulation, place: Place) {
 	sim.starts  += 1
 	sim.unspent  = 0
 	sim.air_map  = {position = place_position(place)}
+	simulation_weather(sim)
 	if place.on_ground {
 		sim.current  = flight.state_make(place_position(place), place_orientation(place), 0)
 		sim.controls = {}
@@ -92,7 +95,16 @@ simulation_restart :: proc(sim: ^Simulation) {
 	simulation_teleport(sim, sim.start)
 }
 
+// Brings the weather up to date with the time and the place. It changes slowly, so once per frame is more than enough.
+simulation_weather :: proc(sim: ^Simulation) {
+	sim.planet = weather.planet_make(f64(sim.time))
+	if sim.weather_by_hand { return }
+	at := earth.location(sim.air_map.position)
+	weather.conditions_apply(&sim.weather, weather.conditions_at(&sim.planet, weather.direction(at.latitude, at.longitude)), at.latitude < 0)
+}
+
 simulation_advance :: proc(sim: ^Simulation, ground: ^Ground, dt: f64) {
+	simulation_weather(sim)
 	if sim.stopped {
 		sim.time += astronomy.Time(dt)
 		weather.advance(&sim.weather, sim.current.position.z < 0, dt)

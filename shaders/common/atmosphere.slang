@@ -163,7 +163,11 @@ public struct Line_Of_Sight {
 			// Without this, air below a gray sky would shine as if the Sun was there. And it gives beams between clouds.
 			float2 under = under_clouds(frame, h);
 			around    = around * under.x + sunlight * (max(s, 0) * under.y);
-			sunlight *= cloud_shadow(frame, direction * (t / scale));
+			// More than one place, or thin beams would fall between them.
+			const int PLACES = 3;
+			float lit = 0;
+			for (int j = 0; j < PLACES; j++) { lit += cloud_shadow(frame, direction * (lerp(from, to, (j + 0.5) / PLACES) / scale)); }
+			sunlight *= lit / PLACES;
 		}
 		around += (around + sunlight * max(s, 0)) * GROUND_REFLECTS;
 		if (shadows) {

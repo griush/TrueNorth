@@ -2,6 +2,7 @@ module cloud_field;
 
 import frame;
 import bindless;
+import numbers;
 
 /*
 Clouds are a field in space: for every point there is a number that says how much water is there. It comes from two things:
@@ -13,11 +14,11 @@ Everything is measured in meters on a map that moves along with the wind, so the
 meters, and so does everything in it. See clouds.odin.
 */
 
-public static const uint STRATOCUMULUS = 1, STRATUS = 2; // and 0 is cumulus. Must match weather.Cloud_Kind.
-
 public static const float CLOUD_WRAP   = 409600; // m, also the size of the map
 public static const float SHADOW_WIDTH = 40960;  // m, of the map of shadows
 public static const float CLOUD_REACH  = 195000; // m. Further away there are none, as the map ends.
+public static const int   CLOUD_CELLS  = 32;     // on each side of the map
+public static const int2  PLANET_SIZE  = int2(256, 128);
 static const float SHAPE  = 3200; // m, after which the noise repeats. The large one,
 static const float DETAIL = 400;  // and the small one.
 
@@ -54,7 +55,7 @@ public float cloud_density(Clouds *c, float2 place, float height, float2 map, fl
 
 	// A dome: less wide the higher we are. The bottom is flat, as that is the height where water starts to condense.
 	float part  = above / tall;
-	float body  = map.x - pow(part, 1.7);
+	float body  = map.x - pow(part, 1.7) - 0.8 * pow(part, 8); // the last one so that no top is cut off
 	float3 at   = float3(place, height * 1.1 - c->rising);
 	body += (shape_noise(c, at, log2(max(blur / 25, 1))) - 0.68) * c->rough;
 	if (body <= 0) return 0;
@@ -70,6 +71,36 @@ public float cloud_density(Clouds *c, float2 place, float height, float2 map, fl
 
 // Seen from space, the map would be a small square on a large planet. So the higher the camera is, the less there is of the clouds.
 public float clouds_visible(Frame_Constants *f) { return 1 - smoothstep(20000, 45000, f->height); }
+
+// ---- The whole planet, for when we are so high that the map above is only a small part of what we see
+
+// From the center of the Earth to a place that is `relative` to the camera. Length 1.
+public float3 planet_direction(Frame_Constants *f, float3 relative) {
+	return normalize(f->local_up * (EARTH_RADIUS + f->height) + relative);
+}
+
+float4 planet_cell(Clouds *c, int2 at) {
+	uint v = c->planet[clamp(at.y, 0, PLANET_SIZE.y - 1) * PLANET_SIZE.x + (at.x & (PLANET_SIZE.x - 1))];
+	return float4(v & 255, (v >> 8) & 255, (v >> 16) & 255, v >> 24) / 255;
+}
+
+// x: how solid the clouds are there, 0 to 1. y: how high they get, for shading. `blur` is the size of what we can see, in m.
+public float2 planet_clouds(Frame_Constants *f, float3 at, float blur) {
+	Clouds *c = f->clouds;
+	float2 p    = float2(atan2(at.y, at.x) / (2 * PI) + 0.5, acos(clamp(at.z, -1, 1)) / PI) * PLANET_SIZE - 0.5;
+	int2   low  = int2(floor(p));
+	float2 part = p - low;
+	float4 here = lerp(lerp(planet_cell(c, low), planet_cell(c, low + int2(1, 0)), part.x),
+	                   lerp(planet_cell(c, low + int2(0, 1)), planet_cell(c, low + 1), part.x), part.y);
+	// The weather only knows areas of 150 km. Noise makes the rest: large swirls that bend the smaller ones.
+	float3 q    = at * EARTH_RADIUS;
+	float4 mipmaps = max(log2(max(blur, 1) / (float4(900, 260, 60, 14) * SHAPE / 128)), 0);
+	float  bend  = shape_noise(c, q / 900, mipmaps.x);
+	float  bumps = bend * 0.3 + shape_noise(c, q / 260 + bend * 900, mipmaps.y) * 0.3 + shape_noise(c, q / 60 + bend * 1500, mipmaps.z) * 0.25
+	             + shape_noise(c, q / 14 + bend * 4000, mipmaps.w) * 0.15;
+	float  dense = (here.x - 0.42) * 0.9 + (bumps - 0.64) * lerp(2.2, 1.2, here.y);
+	return float2(smoothstep(-0.05, 0.3, dense) * lerp(0.85, 1, here.y), dense + here.z * 0.5);
+}
 
 /*
 Which part of the sunlight gets through the clouds to a place, 0 to 1. The first map (`shadow`) says that for places at the bottom of
@@ -93,7 +124,8 @@ public float cloud_shadow(Frame_Constants *f, float3 relative) {
 	if (near < 1) light += (1 - near) * (1 - 0.95 * smoothstep(0.1, 0.6, cloud_map(c, place).x));
 
 	float inside = saturate((height - c->base) / c->thickness);
-	return lerp(1, lerp(light, 1, inside), low * clouds_visible(f));
+	light = lerp(1, lerp(light, 1, inside), low * clouds_visible(f));
+	return clouds_visible(f) < 1 ? light * lerp(1, 1 - 0.75 * planet_clouds(f, planet_direction(f, relative), length(relative) * 0.002).x, 1 - clouds_visible(f)) : light;
 }
 
 /*

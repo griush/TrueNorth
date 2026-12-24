@@ -127,10 +127,11 @@ air_at :: proc(w: Weather, s: Surroundings) -> (air: Air) {
 	WHIRLS :: 0.4
 	strength := turbulence_strength(w, s.above)
 	strength += WHIRLS * w.gusts * max(-air.hills.z, 0)
+	air.thermal = thermal_at(w, s, s.place.xy)
+	strength += 0.3 * abs(air.thermal) // rising air is rough, most of all in a cloud
 	moved := s.place - {w.drift.x, w.drift.y, 0}
 	air.gust, air.change = turbulence(moved, s.above, strength)
 
-	air.thermal = thermal_at(w, s, s.place.xy)
 	air.velocity = air.wind + air.hills + air.gust + {0, 0, air.thermal}
 
 	// The other parts change slowly, so just look a bit further.

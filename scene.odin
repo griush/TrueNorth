@@ -240,9 +240,10 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, view: Scene
 	}
 
 	gpu.cmd_time(cmd, "Clouds")
-	constants.haze   = f32(haze(view.clouds.weather.visibility))
+	from_space      := math.smoothstep(10_000.0, 45_000.0, earth.height(camera.position)) // there we see the air of half a planet, not just ours
+	constants.haze   = f32(math.lerp(haze(view.clouds.weather.visibility), 1, from_space))
 	constants.clouds = clouds_prepare(&scene.clouds, frame, view.clouds, camera, view.jumped)
-	clouds_draw_maps(&scene.clouds, frame, view.clouds.weather.clouds, frame_address, view.jumped)
+	clouds_draw_maps(&scene.clouds, frame, frame_address)
 
 	gpu.cmd_time(cmd, "Shadows")
 	sun := linalg.normalize(astronomy.sun_position(view.time) - camera.position)
@@ -292,7 +293,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, view: Scene
 	gpu.cmd_end_rendering(cmd)
 
 	gpu.cmd_time(cmd, "Clouds")
-	clouds_draw(&scene.clouds, frame, view.clouds.weather.clouds, scene.picture.image, scene.depth, frame_address, constants.camera)
+	clouds_draw(&scene.clouds, frame, scene.picture.image, scene.depth, frame_address, constants.camera)
 
 	// What is transparent comes last, as it mixes with what is behind it.
 	gpu.cmd_time(cmd, "Propeller")

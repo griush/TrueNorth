@@ -10,6 +10,7 @@ import "core:strings"
 import "earth"
 import "forge:gpu"
 import "terrain"
+import "weather"
 
 /*
 All airports of the world, to start from. Those in detailed terrain also have runways that you can see and land on: the
@@ -211,7 +212,18 @@ runway_place :: proc(airport: Airport_Entry, runway, end: int) -> Place {
 	}
 }
 
-// Any end of any runway with detail that is long enough for a small plane. Not `ok` if there is none, as nobody generated any terrain.
+// Pilots take off against the wind: that is speed for free.
+@(private="file")
+runway_into_wind :: proc(airport: Airport_Entry, runway: int) -> Place {
+	place  := runway_place(airport, runway, 0)
+	planet := weather.planet_make(f64(noon_today(place)))
+	w: weather.Weather
+	at := earth.location_degrees(place.latitude, place.longitude, 0)
+	weather.conditions_apply(&w, weather.conditions_at(&planet, weather.direction(at.latitude, at.longitude)), at.latitude < 0)
+	return place if math.cos(math.to_radians(w.wind_from - place.heading)) > 0 else runway_place(airport, runway, 1)
+}
+
+// Any runway with detail that is long enough for a small plane. Not `ok` if there is none, as nobody generated any terrain.
 runway_random :: proc(a: ^Airports) -> (place: Place, ok: bool) {
 	MIN_LENGTH :: 500 // m
 	seen := 0
@@ -222,7 +234,7 @@ runway_random :: proc(a: ^Airports) -> (place: Place, ok: bool) {
 			// The second one replaces the first one half of the time, the third one a third of the time, and so on. That
 			// gives all of them the same chance, without counting them first.
 			seen += 1
-			if rand.int_max(seen) == 0 { place = runway_place(airport, i, rand.int_max(2)) }
+			if rand.int_max(seen) == 0 { place = runway_into_wind(airport, i) }
 		}
 	}
 	return place, seen > 0

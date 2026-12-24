@@ -58,14 +58,23 @@ public struct Sea {
 	public float2 wind;        // direction where it blows to, east and north
 };
 
+// The weather in one square of the map. Must match clouds.odin.
+public struct Cloud_Cell {
+	public float cover;
+	public float thickness; // m
+	public float layered;   // how much of it is stratus,
+	public float flat;      // and how much of the rest stratocumulus instead of cumulus
+};
+
 // Where the clouds are, explained in cloud_field.slang. Must match Clouds_Data in clouds.odin.
 public struct Clouds {
 	public float4x4 last_camera; // Frame_Constants.camera of the last frame
+	public Cloud_Cell *cells;    // CLOUD_CELLS² of them, that repeat like the map
+	public uint   *planet;       // PLANET_SIZE, from the north pole to the south pole: cover, layered, thickness and thin ones, 8 bits each
 	public float2 place;      // of the camera on the map
 	public int2   square;     // the same, as a square of the grid of thermals
 	public float2 in_square;  // and meters in that one
 	public float  lives;      // how long the weather exists, in lives of a thermal
-	public uint   kind;
 	public float  cover;      // 0 to 1
 	public float  base;       // m above the sea
 	public float  thickness;  // m, of the tallest

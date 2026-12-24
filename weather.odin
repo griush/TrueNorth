@@ -170,19 +170,23 @@ CLOUD_NAMES := [weather.Cloud_Kind]string{.Cumulus = "Cumulus", .Stratocumulus =
 weather_sections :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view: ^Weather_View) {
 	ctx := &ui.ctx
 	w   := &sim.weather
+	before := w^
+	// Whoever moves a slider wants to choose, so from then on it's by hand.
+	defer if w^ != before { sim.weather_by_hand = true }
 	if .ACTIVE in mu.header(ctx, "Weather", {.EXPANDED}) {
+		from_planet := !sim.weather_by_hand
+		if .CHANGE in mu.checkbox(ctx, "Weather of the planet", &from_planet) { sim.weather_by_hand = !from_planet }
 		debug_ui.slider(ui, "Wind",        &w.wind,        0,   30,  "%.1f m/s")
 		debug_ui.slider(ui, "Wind from",   &w.wind_from,   0,   360, "%.0f deg")
 		debug_ui.slider(ui, "Turbulence",  &w.gusts,       0,   3,   "%.2f x")
 		debug_ui.slider(ui, "Over hills",  &w.hills,       0,   2,   "%.2f x")
 		debug_ui.slider(ui, "Thermals",    &w.thermals,    0,   3,   "%.2f x")
 		debug_ui.slider(ui, "Temperature", &w.temperature, -40, 50,  "%.0f C")
-		debug_ui.slider(ui, "Pressure",    &w.pressure,    950, 1050, "%.0f hPa", 0.01)
+		debug_ui.slider(ui, "Pressure",    &w.pressure,    930, 1060, "%.0f hPa", 0.01)
 		mu.layout_row(ctx, {165, -1})
 		normal := .SUBMIT in mu.button(ctx, "Back to normal")
 		calm   := .SUBMIT in mu.button(ctx, "Calm and clear")
 		if normal || calm {
-			before := w^
 			w^ = weather.NORMAL if normal else weather.CALM
 			w.drift, w.age = before.drift, before.age
 		}
