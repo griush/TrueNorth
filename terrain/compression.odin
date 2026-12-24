@@ -24,3 +24,21 @@ _decompress :: proc(compressed: []u8, size: int, allocator: runtime.Allocator) -
 	if len(out) != size { return nil, .Corrupt }
 	return out[:], nil
 }
+
+// The first byte of a block looks more like the first of the next than like its own second. So compression works better with all first bytes
+// together, then all second ones, and so on. Bytes after the last whole block stay where they are.
+@(private, require_results)
+_split_blocks :: proc(bytes: []u8, block: int, allocator: runtime.Allocator) -> (split: []u8, err: runtime.Allocator_Error) {
+	split = make([]u8, len(bytes), allocator) or_return
+	count := len(bytes) / block
+	for i in 0..<count * block { split[i % block * count + i / block] = bytes[i] }
+	copy(split[count * block:], bytes[count * block:])
+	return
+}
+
+@(private)
+_join_blocks :: proc(split, bytes: []u8, block: int) {
+	count := len(bytes) / block
+	for i in 0..<count * block { bytes[i] = split[i % block * count + i / block] }
+	copy(bytes[count * block:], split[count * block:])
+}

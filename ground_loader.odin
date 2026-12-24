@@ -16,11 +16,11 @@ import "terrain"
 // Where ground.odin gets its tiles from: finding the region files, and reading tiles on other threads.
 
 // A height every 5 km. Made by `build/terrain world`.
-WORLD := #load("assets/world.terrain")
+WORLD := #load("assets/earth/world.terrain")
 
 ground_open_regions :: proc(ground: ^Ground) {
 	world, world_err := terrain.region_open_memory(WORLD)
-	assert(world_err == nil, "assets/world.terrain is broken")
+	assert(world_err == nil, "assets/earth/world.terrain is broken")
 	append(&ground.regions, world)
 
 	for folder in folders.terrain() {
@@ -34,6 +34,9 @@ ground_open_regions :: proc(ground: ^Ground) {
 				continue
 			}
 			log.infof("Terrain: %s, %d tiles", file.name, len(region.tiles))
+			if region.header.version < terrain.VERSION {
+				log.warnf("%s is from an older version and lacks details, such as real colors. `terrain update %s` makes it again.", file.name, file.name)
+			}
 			append(&ground.regions, region)
 		}
 	}
@@ -51,7 +54,7 @@ ground_loader :: proc(ground: ^Ground) {
 		}
 
 		slot := &ground.slots[index]
-		if err := ground_load(ground, slot, &ground.tiles[index]); err != nil {
+		if err := ground_load(ground, slot, &ground.tiles[index], &ground.images[index], colors_corner(index)); err != nil {
 			log.errorf("Cannot load terrain tile %v: %v", slot.tile, err)
 			intrinsics.atomic_store(&slot.state, .Failed)
 		} else {
@@ -62,11 +65,12 @@ ground_loader :: proc(ground: ^Ground) {
 }
 
 @(private="file")
-ground_load :: proc(ground: ^Ground, slot: ^Slot, out: ^Terrain_Tile) -> terrain.Error {
+ground_load :: proc(ground: ^Ground, slot: ^Slot, out: ^Terrain_Tile, colors: ^terrain.Tile_Colors, colors_corner: [2]int) -> terrain.Error {
 	// Large tiles can be in several regions, each with another part of them.
 	header: terrain.Header
 	parts := 0
 	mem.zero_item(&out.cover) // .Unknown
+	out.colors = -1
 	for region in ground.regions {
 		if slot.tile not_in region.tiles { continue }
 		if parts == 0 {
@@ -87,6 +91,18 @@ ground_load :: proc(ground: ^Ground, slot: ^Slot, out: ^Terrain_Tile) -> terrain
 		}
 		parts += 1
 
+		if terrain.region_has(region, slot.tile, .Colors) {
+			other := new(terrain.Tile_Colors, context.temp_allocator)
+			terrain.region_read_colors(region, slot.tile, other) or_return
+			if out.colors.x < 0 {
+				colors^    = other^
+				out.colors = {f32(colors_corner.x), f32(colors_corner.y)}
+			} else {
+				// Fill in the blocks that the others know nothing about, which are all 0.
+				blocks := slice.reinterpret([]u64, colors[:])
+				for block, i in slice.reinterpret([]u64, other[:]) { if blocks[i] == 0 { blocks[i] = block } }
+			}
+		}
 		if !terrain.region_has(region, slot.tile, .Cover) { continue }
 		cover := new(terrain.Cover_Map, context.temp_allocator)
 		terrain.region_read_cover(region, slot.tile, cover) or_return

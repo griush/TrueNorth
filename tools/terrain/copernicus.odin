@@ -61,13 +61,17 @@ square_name :: proc(row, column: int, spacing: int) -> string {
 		"N" if south >= 0 else "S", abs(south), "E" if west >= 0 else "W", abs(west))
 }
 
-// Downloads to a file, unless we already have it. Needs the program `curl`, for its encryption.
-download :: proc(url, path: string) -> (ok: bool) {
+// Downloads to a file, unless we already have it. With `bytes`, only the first part. Needs the program `curl`, for its encryption.
+// The file gets the date that the server says it's from.
+download :: proc(url, path: string, bytes := 0) -> (ok: bool) {
 	if os.exists(path) { return true }
 	make_folder_for(path) or_return
 	unfinished := fmt.tprintf("%s.unfinished", path)
 	state, _, message, err := os.process_exec(
-		{command = {"curl", "--fail", "--silent", "--show-error", "--location", "--retry", "3", "--output", unfinished, url}},
+		{command = {
+			"curl", "--fail", "--silent", "--show-error", "--location", "--retry", "3", "--remote-time",
+			"--range", fmt.tprintf("0-%d", bytes - 1) if bytes > 0 else "0-", "--output", unfinished, url,
+		}},
 		context.temp_allocator,
 	)
 	if err != nil || state.exit_code != 0 {
@@ -147,6 +151,7 @@ Tiff_Tag :: struct { count, value: int }
 Tiff_Kind :: enum {
 	Floats, // f32, with "predictor 3": numbers split in their 4 bytes, and only differences between bytes
 	Bytes,
+	Colors, // 4 times u16 for each pixel, with "predictor 2": only differences between pixels
 }
 
 tiff_number :: proc(file: []u8, at, size: int) -> (value: int, ok: bool) {
@@ -155,10 +160,15 @@ tiff_number :: proc(file: []u8, at, size: int) -> (value: int, ok: bool) {
 	return value, true
 }
 
-// Fails if the file is not as expected.
-tiff_open :: proc(file: []u8, width, height, block_size: int, kind: Tiff_Kind) -> (tiff: Tiff, ok: bool) {
+// Skips the first images, as a file can have smaller versions after the largest. Fails if the file is not as expected.
+tiff_open :: proc(file: []u8, width, height, block_size: int, kind: Tiff_Kind, skip := 0) -> (tiff: Tiff, ok: bool) {
 	if len(file) < 8 || string(file[:4]) != "II*\x00" { return }
 	directory := tiff_number(file, 4, 4) or_return
+	for _ in 0..<skip {
+		count    := tiff_number(file, directory, 2) or_return
+		directory = tiff_number(file, directory + 2 + count * 12, 4) or_return
+		if directory == 0 { return }
+	}
 	tags: map[int]Tiff_Tag
 	defer delete(tags)
 	for i in 0..<(tiff_number(file, directory, 2) or_return) {
@@ -170,22 +180,28 @@ tiff_open :: proc(file: []u8, width, height, block_size: int, kind: Tiff_Kind) -
 		}
 	}
 
-	// By number: size, bits, compression, numbers per pixel, predictor, block size, and what kind of numbers.
-	floats := kind == .Floats
-	expected := [?][2]int{
-		{256, width}, {257, height}, {258, 32 if floats else 8}, {259, 8}, {277, 1}, {317, 3 if floats else 1},
-		{322, block_size}, {323, block_size}, {339, 3 if floats else 1},
+	// By number: size, compression, numbers per pixel, predictor and block size.
+	predictor := [Tiff_Kind]int{.Floats = 3, .Bytes = 1, .Colors = 2}
+	expected  := [?][2]int{
+		{256, width}, {257, height}, {259, 8}, {277, 4 if kind == .Colors else 1}, {317, predictor[kind]}, {322, block_size}, {323, block_size},
 	}
 	for e in expected {
 		if tags[e[0]].value != e[1] { return }
 	}
+	// Bits, and what kind of numbers. With several numbers per pixel, these are lists for which the tag only says where they are.
+	switch kind {
+	case .Floats: if tags[258].value != 32 || tags[339].value != 3 { return }
+	case .Bytes:  if tags[258].value != 8  || tags[339].value != 1 { return }
+	case .Colors: if (tiff_number(file, tags[258].value, 2) or_return) != 16 { return }
+	}
 
+	bytes := [Tiff_Kind]int{.Floats = 4, .Bytes = 1, .Colors = 8}
 	tiff = {
 		file        = file,
 		size        = {width, height},
 		across      = {(width + block_size - 1) / block_size, (height + block_size - 1) / block_size},
 		block_size  = block_size,
-		block_bytes = block_size * block_size * (4 if floats else 1),
+		block_bytes = block_size * block_size * bytes[kind],
 		offsets     = tags[324],
 		sizes       = tags[325],
 	}

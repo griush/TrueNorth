@@ -14,7 +14,7 @@ import "core:time"
 The colors of the land, from NASA's Blue Marble: photos by the Terra satellite, put together without clouds, one
 image for each month of 2004. The game draws its own snow and sea, so we take those out.
 */
-COLORS_FILE   :: "assets/world_colors.bin"
+COLORS_FILE   :: "assets/earth/world_colors.bin"
 COLORS_CACHE  :: "blue-marble"
 COLORS_SERVER :: "https://assets.science.nasa.gov/content/dam/science/esd/eo/images/bmng/bmng-base"
 MONTHS        := [12]string{
@@ -199,49 +199,54 @@ one of two mixes of them. So we look for the line through the colors of a block 
 append_bc1 :: proc(output: ^[dynamic]u8, colors: [][3]f32, size: [2]int) {
 	for top := 0; top < size.y; top += 4 {
 		for left := 0; left < size.x; left += 4 {
-			block: [16][3]f32
-			middle: [3]f32
-			for &color, i in block {
-				x, y := min(left + i % 4, size.x - 1), min(top + i / 4, size.y - 1)
-				for channel, c in colors[y * size.x + x] { color[c] = from_linear(channel) }
-				middle += color / 16
-			}
-
-			// Which way do the colors differ most? Multiplying a direction by this matrix a few times finds it.
-			spread: matrix[3, 3]f32
-			for color in block { spread += linalg.outer_product(color - middle, color - middle) }
-			direction := [3]f32{0.3, 0.6, 0.1}
-			for _ in 0..<8 {
-				direction = spread * direction
-				length   := linalg.length(direction)
-				if length < 1e-12 { break }
-				direction /= length
-			}
-			low, high: f32
-			for color in block {
-				t := linalg.dot(color - middle, direction)
-				low, high = min(low, t), max(high, t)
-			}
-
-			a, b := to_565(middle + direction * high), to_565(middle + direction * low)
-			if a < b { a, b = b, a } // this order means "two mixes", the other "one mix, and black"
-			palette := [4][3]f32{0 = from_565(a), 1 = from_565(b)}
-			palette[2] = (palette[0] * 2 + palette[1]) / 3
-			palette[3] = (palette[0] + palette[1] * 2) / 3
-			choices: u32
-			if a != b {
-				for color, i in block {
-					best, best_distance := 0, math.INF_F32
-					for option, o in palette {
-						if d := linalg.length2(option - color); d < best_distance { best, best_distance = o, d }
-					}
-					choices |= u32(best) << uint(i * 2)
-				}
-			}
-			append(output, u8(a), u8(a >> 8), u8(b), u8(b >> 8))
-			append(output, u8(choices), u8(choices >> 8), u8(choices >> 16), u8(choices >> 24))
+			append_bc1_block(output, colors, size, {left, top})
 		}
 	}
+}
+
+append_bc1_block :: proc(output: ^[dynamic]u8, colors: [][3]f32, size, corner: [2]int) {
+	left, top := corner.x, corner.y
+	block: [16][3]f32
+	middle: [3]f32
+	for &color, i in block {
+		x, y := min(left + i % 4, size.x - 1), min(top + i / 4, size.y - 1)
+		for channel, c in colors[y * size.x + x] { color[c] = from_linear(channel) }
+		middle += color / 16
+	}
+
+	// Which way do the colors differ most? Multiplying a direction by this matrix a few times finds it.
+	spread: matrix[3, 3]f32
+	for color in block { spread += linalg.outer_product(color - middle, color - middle) }
+	direction := [3]f32{0.3, 0.6, 0.1}
+	for _ in 0..<8 {
+		direction = spread * direction
+		length   := linalg.length(direction)
+		if length < 1e-12 { break }
+		direction /= length
+	}
+	low, high: f32
+	for color in block {
+		t := linalg.dot(color - middle, direction)
+		low, high = min(low, t), max(high, t)
+	}
+
+	a, b := to_565(middle + direction * high), to_565(middle + direction * low)
+	if a < b { a, b = b, a } // this order means "two mixes", the other "one mix, and black"
+	palette := [4][3]f32{0 = from_565(a), 1 = from_565(b)}
+	palette[2] = (palette[0] * 2 + palette[1]) / 3
+	palette[3] = (palette[0] + palette[1] * 2) / 3
+	choices: u32
+	if a != b {
+		for color, i in block {
+			best, best_distance := 0, math.INF_F32
+			for option, o in palette {
+				if d := linalg.length2(option - color); d < best_distance { best, best_distance = o, d }
+			}
+			choices |= u32(best) << uint(i * 2)
+		}
+	}
+	append(output, u8(a), u8(a >> 8), u8(b), u8(b >> 8))
+	append(output, u8(choices), u8(choices >> 8), u8(choices >> 16), u8(choices >> 24))
 }
 
 // 5 bits of red, 6 of green, 5 of blue.

@@ -34,3 +34,33 @@ world_colors_compress :: proc(blocks: []u8, allocator := context.allocator) -> (
 world_colors_decompress :: proc(compressed: []u8, allocator := context.allocator) -> (blocks: []u8, err: Error) {
 	return _decompress(compressed, world_colors_bytes(), allocator)
 }
+
+/*
+The colors of a tile in a region, from satellites too, but with a pixel for every height. Pixel (0, 0) is sample (-1, -1). The size is a whole
+number of blocks, so there are two more than needed on the other side.
+
+The game has its own materials for forests, fields and so on, and only lets these colors change them a little, over large areas. A photo of
+the ground looks like a photo, and not like the ground. So for that, tiles up to SOFT_COLORS_LEVEL are enough. More detailed ones only have
+colors when there are towns, as those have streets and roofs that we know nothing else about.
+
+They are how much light the ground reflects, times TILE_COLORS_SCALE: land is darker than you'd think, and this uses more of the few
+steps that BC1 has. Blocks without data, such as the sea, are all 0, which is black.
+*/
+Tile_Colors :: [TILE_COLORS_SIZE * TILE_COLORS_SIZE / 2]u8
+
+TILE_COLORS_SIZE  :: SAMPLES + 3
+TILE_COLORS_SCALE :: 2
+SOFT_COLORS_LEVEL :: 9 // 76 m for a pixel
+
+@(require_results)
+tile_colors_compress :: proc(colors: ^Tile_Colors, allocator := context.allocator) -> (compressed: []u8, err: Error) {
+	split := _split_blocks(colors[:], 8, context.temp_allocator) or_return
+	return _compress(split, allocator)
+}
+
+@(require_results)
+tile_colors_decompress :: proc(compressed: []u8, colors: ^Tile_Colors) -> Error {
+	split := _decompress(compressed, len(Tile_Colors), context.temp_allocator) or_return
+	_join_blocks(split, colors[:], 8)
+	return nil
+}

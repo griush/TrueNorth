@@ -13,7 +13,7 @@ The whole Earth with little detail, which is built into the game. Regions fill i
 Heights are from ETOPO 2022, by NOAA: land, ice and sea floor, one for every arcminute, or 1.9 km. It doesn't
 say what is sea, as some land is lower than that. So coastlines come from Natural Earth, a map of the world.
 */
-WORLD_FILE      :: "assets/world.terrain"
+WORLD_FILE      :: "assets/earth/world.terrain"
 WORLD_MAX_LEVEL :: terrain.WORLD_MAX_LEVEL
 WORLD_HEIGHTS   :: "etopo-2022/ETOPO_2022_v1_60s_N90W180_surface.tif"
 WORLD_COASTS    :: "natural-earth/ne_10m_land.zip"

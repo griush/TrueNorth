@@ -96,6 +96,9 @@ Frame_Constants :: struct {
 	snow:             gpu.Address,
 	snow_shift:       f32,
 	noise:            u32,
+	tile_colors:      u32,
+	materials:        gpu.Address,
+	tint:             f32,
 }
 
 // Of a full Moon, compared to the Sun.
@@ -111,13 +114,13 @@ NOISE_PERIOD :: 131072.0 // m
 NOISE_SIZE   :: 128
 
 // Every star visible to the naked eye. Made by tools/stars.
-STARS := #load("assets/stars.bin", []Star)
+STARS := #load("assets/sky/stars.bin", []Star)
 
 // The land from space, in a single image. Made by `build/terrain world`.
-WORLD_COLORS := #load("assets/world_colors.bin")
+WORLD_COLORS := #load("assets/earth/world_colors.bin")
 
 // The colors of the Moon, from photos by the Lunar Reconnaissance Orbiter. By NASA's Scientific Visualization Studio.
-MOON := #load("assets/moon.jpg")
+MOON := #load("assets/sky/moon.jpg")
 
 Scene :: struct {
 	device:             ^gpu.Device,
@@ -130,6 +133,7 @@ Scene :: struct {
 	colors:             gpu.Texture, // WORLD_COLORS
 	moon:               gpu.Texture, // MOON
 	noise:              gpu.Texture, // random numbers
+	materials:          gpu.Buffer,  // Ground_Material
 	// One for each frame that can be in flight, as the GPU may still be reading the previous one.
 	frame_constants:    [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
 	plane_vertices:     [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
@@ -182,7 +186,7 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format) -> (scene: 
 	scene.sunlight = gpu.buffer_create_from(device, tables) or_return
 
 	blocks, colors_err := terrain.world_colors_decompress(WORLD_COLORS)
-	assert(colors_err == nil, "assets/world_colors.bin is broken")
+	assert(colors_err == nil, "assets/earth/world_colors.bin is broken")
 	defer delete(blocks)
 	scene.colors = gpu.texture_create(device, {
 		size    = terrain.WORLD_COLORS_SIZE,
@@ -194,6 +198,7 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format) -> (scene: 
 	scene.moon = moon_create(device) or_return
 
 	scene.noise = noise_create(device) or_return
+	scene.materials = materials_create(device) or_return
 	shadows_create(&scene.shadows, device) or_return
 	sea_create(&scene.sea, device) or_return
 	air_create(&scene.air, device) or_return
@@ -262,6 +267,9 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	constants.moon_map = gpu.texture_index(scene.device, scene.moon)
 	constants.noise    = gpu.texture_index(scene.device, scene.noise)
 	constants.colors   = gpu.texture_index(scene.device, scene.colors)
+	constants.tile_colors = gpu.texture_index(scene.device, ground.colors)
+	constants.materials   = gpu.buffer_address(scene.device, scene.materials)
+	constants.tint        = f32(view.graphics.tint)
 	buffer        := scene.frame_constants[frame.index]
 	frame_address := gpu.buffer_address(scene.device, buffer)
 
@@ -444,7 +452,7 @@ noise_create :: proc(device: ^gpu.Device) -> (gpu.Texture, gpu.Error) {
 moon_create :: proc(device: ^gpu.Device) -> (texture: gpu.Texture, err: gpu.Error) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	image, image_err := jpeg.load_from_bytes(MOON, {.alpha_add_if_missing}, context.temp_allocator)
-	assert(image_err == nil && image.channels == 4, "assets/moon.jpg is broken")
+	assert(image_err == nil && image.channels == 4, "assets/sky/moon.jpg is broken")
 
 	// The Moon is so small in the sky that it needs mipmaps: each pixel is the average of 4 in the one before.
 	pixels := make([dynamic][4]u8, context.temp_allocator)

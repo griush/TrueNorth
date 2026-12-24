@@ -23,9 +23,9 @@ The sea is exactly at height 0, and land never is, as some land is lower than th
 */
 
 MAGIC   :: [4]u8{'F', 'S', 'T', 'R'}
-VERSION :: 4 // increase with every change of the format
+VERSION :: 5 // increase with every change of the format
 
-// Version 1 only had heights, version 2 had no airports, and version 3 no shore. They are the same otherwise.
+// Version 1 only had heights, version 2 had no airports, version 3 no shore, and version 4 no colors. They are the same otherwise.
 OLDEST_VERSION :: 1
 
 Header :: struct #packed {
@@ -41,7 +41,7 @@ Header :: struct #packed {
 	entry_count:   u32,
 	index_offset:  u64, // bytes from the start of the file
 	notice_size:   u32, // bytes, right after the index
-	_:             u32,
+	osm_time:      u32, // how new its data from OpenStreetMap is, in seconds since 1970. 0 if we don't know.
 	area:          Area,
 }
 
@@ -62,6 +62,7 @@ Layer :: enum u8 {
 	Cover,
 	Airports, // text, see package airports. Only the tile with the middle of the airport has it, at AIRPORTS_LEVEL.
 	Shore,    // see shore.odin
+	Colors,   // see Tile_Colors
 }
 
 // Tiles of 78 km, or the most detailed ones if the region has none like that.
@@ -218,6 +219,12 @@ region_read_cover :: proc(region: Region, tile: Tile, cover: ^Cover_Map) -> Erro
 region_read_shore :: proc(region: Region, tile: Tile, shore: ^Shore) -> Error {
 	compressed := _region_read_layer(region, tile, .Shore) or_return
 	return shore_decompress(compressed, shore)
+}
+
+@(require_results)
+region_read_colors :: proc(region: Region, tile: Tile, colors: ^Tile_Colors) -> Error {
+	compressed := _region_read_layer(region, tile, .Colors) or_return
+	return tile_colors_decompress(compressed, colors)
 }
 
 @(require_results)

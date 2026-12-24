@@ -32,36 +32,112 @@ Osm_Element :: struct {
 	geometry: []struct { lat, lon: f64 },
 }
 
-// Downloads with a query, unless we already have the answer.
-osm_download :: proc(filter, path: string, area: terrain.Area) -> (elements: []Osm_Element, ok: bool) {
-	if !os.exists(path) {
-		make_folder_for(path) or_return
-		query := fmt.tprintf("data=[out:json][timeout:60];%s(%v,%v,%v,%v);out tags geom;", filter, area.south, area.west, area.north, area.east)
-		unfinished := fmt.tprintf("%s.unfinished", path)
-		TRIES :: 6
-		for try in 0..<TRIES {
-			state, _, message, err := os.process_exec({command = {
-				"curl", "--fail", "--silent", "--show-error", "--max-time", "60", "--user-agent", "terrain-generator/1.0",
-				"--data-urlencode", query, "--output", unfinished, OVERPASS[try % len(OVERPASS)],
-			}}, context.temp_allocator)
-			if err == nil && state.exit_code == 0 { break }
-			if try == TRIES - 1 || err != nil {
-				fmt.eprintfln("cannot download from OpenStreetMap, as its servers are often busy. Try again later. %s %v", strings.trim_space(string(message)), err)
-				return
-			}
-			fmt.println("  a server is busy, trying another...")
-			time.sleep(5 * time.Second)
-		}
-		if os.rename(unfinished, path) != nil { return }
+Osm_Answer :: struct {
+	elements: []Osm_Element,
+	remark:   string,
+	osm3s:    struct { timestamp_osm_base: string }, // it has all changes that people made until then
+}
+
+COASTLINES :: `way["natural"="coastline"]`
+RUNWAYS    :: `way["aeroway"="runway"]`
+AERODROMES :: `nwr["aeroway"="aerodrome"]`
+
+osm_again:  bool // download everything again, also what we have
+osm_oldest: u32  // of all answers that we used, see Header.osm_time
+
+osm_path :: proc(name: string, area: terrain.Area) -> string {
+	return cached(fmt.tprintf(OSM_CACHE + "/%s_%v_%v_%v_%v.json", name, area.south, area.west, area.north, area.east))
+}
+
+// Downloads what is in the area, unless we already have it.
+osm_download :: proc(filter, name: string, area: terrain.Area) -> (elements: []Osm_Element, ok: bool) {
+	path := osm_path(name, area)
+	if osm_again || !os.exists(path) {
+		osm_ask(fmt.tprintf("[out:json][timeout:60];%s(%v,%v,%v,%v);out tags geom;", filter, area.south, area.west, area.north, area.east), path) or_return
 	}
+	answer := osm_read(path) or_return
+	from   := osm_time(answer)
+	osm_oldest = min(osm_oldest, from) if osm_oldest > 0 else from
+	return answer.elements, true
+}
+
+@(private="file")
+osm_ask :: proc(query, path: string, seconds := 60) -> (ok: bool) {
+	make_folder_for(path) or_return
+	unfinished := fmt.tprintf("%s.unfinished", path)
+	TRIES :: 6
+	for try in 0..<TRIES {
+		state, _, message, err := os.process_exec({command = {
+			"curl", "--fail", "--silent", "--show-error", "--max-time", fmt.tprint(seconds), "--user-agent", "terrain-generator/1.0",
+			"--data-urlencode", fmt.tprintf("data=%s", query), "--output", unfinished, OVERPASS[try % len(OVERPASS)],
+		}}, context.temp_allocator)
+		if err == nil && state.exit_code == 0 { break }
+		if try == TRIES - 1 || err != nil {
+			fmt.eprintfln("cannot download from OpenStreetMap, as its servers are often busy. Try again later. %s %v", strings.trim_space(string(message)), err)
+			return
+		}
+		fmt.println("  a server is busy, trying another...")
+		time.sleep(5 * time.Second)
+	}
+	// It can also say in the answer itself that it was too busy. Then keep what we had.
+	osm_read(unfinished) or_return
+	return os.rename(unfinished, path) == nil
+}
+
+@(private="file")
+osm_read :: proc(path: string) -> (answer: Osm_Answer, ok: bool) {
 	file, err := os.read_entire_file(path, context.allocator)
 	if err != nil { return }
-	answer: struct { elements: []Osm_Element, remark: string }
 	if json.unmarshal(file, &answer) != nil || strings.contains(answer.remark, "error") {
 		print_broken(path)
 		return
 	}
-	return answer.elements, true
+	return answer, true
+}
+
+@(private="file")
+osm_time :: proc(answer: Osm_Answer) -> u32 {
+	date, _ := time.rfc3339_to_time_utc(answer.osm3s.timestamp_osm_base)
+	return u32(max(time.time_to_unix(date), 0))
+}
+
+osm_date :: proc(seconds: u32) -> string {
+	if seconds == 0 { return "an unknown date" }
+	year, month, day := time.date(time.unix(i64(seconds), 0))
+	return fmt.tprintf("%d-%02d-%02d", year, int(month), day)
+}
+
+/*
+Did somebody change anything that we use in this area, since `from`? OpenStreetMap as a whole changes every second, so its date alone
+says nothing. This only asks how many changes there are, which is a lot less to download than the data itself.
+*/
+osm_has_changed :: proc(area: terrain.Area, from: u32) -> (changed, ok: bool) {
+	if from == 0 { return true, true }
+	date, _ := time.time_to_rfc3339(time.unix(i64(from), 0), 0, false, context.temp_allocator)
+	path    := cached(OSM_CACHE + "/changes.json")
+	defer os.remove(path)
+
+	Layer :: struct { filter, name, title: string }
+	for layer in ([]Layer{{COASTLINES, "coast", "coastlines"}, {RUNWAYS, "runways", "runways"}, {AERODROMES, "airports", "airports"}}) {
+		// A line doesn't count as changed when somebody only moves its points, so look at those too.
+		osm_ask(fmt.tprintf(
+			`[out:json][timeout:60];%s(%v,%v,%v,%v)->.all;(nwr.all(newer:"%s");node(w.all)(newer:"%s"););out count;.all out count;`,
+			layer.filter, area.south, area.west, area.north, area.east, date, date,
+		), path, 15) or_return // the answer takes less than a second, or never comes
+		answer := osm_read(path) or_return
+		if len(answer.elements) != 2 { return }
+		new_ones := strconv.parse_int(answer.elements[0].tags["total"]) or_return
+		total    := strconv.parse_int(answer.elements[1].tags["total"]) or_return
+
+		// What was deleted isn't in the answer. But then there are fewer than in our download, if we still have it.
+		deleted := 0
+		if os.exists(osm_path(layer.name, area)) {
+			if before, read := osm_read(osm_path(layer.name, area)); read && osm_time(before) == from { deleted = max(len(before.elements) - total, 0) }
+		}
+		fmt.printfln("  %s: %d changes", layer.title, new_ones + deleted)
+		if new_ones + deleted > 0 { changed = true }
+	}
+	return changed, true
 }
 
 // A straight piece of runway. In degrees: longitude, latitude.
@@ -78,9 +154,8 @@ Piece :: struct {
 // Everything here stays in memory until the program ends.
 osm_airports :: proc(area: terrain.Area) -> (list: []airports.Airport, ok: bool) {
 	fmt.println("Getting airports...")
-	name := fmt.tprintf("%v_%v_%v_%v", area.south, area.west, area.north, area.east)
-	ways   := osm_download(`way["aeroway"="runway"]`,      cached(fmt.tprintf(OSM_CACHE + "/runways_%s.json", name)),  area) or_return
-	places := osm_download(`nwr["aeroway"="aerodrome"]`,   cached(fmt.tprintf(OSM_CACHE + "/airports_%s.json", name)), area) or_return
+	ways   := osm_download(RUNWAYS,    "runways",  area) or_return
+	places := osm_download(AERODROMES, "airports", area) or_return
 	known  := our_airports() or_return // by others, to fill in what is missing
 
 	pieces: [dynamic]Piece

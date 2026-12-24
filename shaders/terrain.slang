@@ -6,8 +6,10 @@ import exposure;
 import atmosphere;
 import sea;
 import ground_color;
+import ground_material;
 import noise;
 import waves;
+import bindless;
 
 // As in terrain/tile.odin.
 static const int QUADS   = 256;
@@ -32,6 +34,7 @@ struct Terrain_Tile {
 	float  height_scale;
 	float  skirt;         // meters
 	float  spacing;       // meters between heights
+	float2 colors;        // the corner of its colors in the texture `tile_colors`, in pixels. Negative if it has none.
 	float  detail[POINTS * POINTS]; // from 0 at the edge of a region to 1 well inside it
 	uint   heights[(STRIDE * STRIDE + 1) / 2]; // two u16 in each
 	uint   cover[(COVER_STRIDE * COVER_STRIDE + 3) / 4]; // four u8 in each, see terrain/cover.odin
@@ -45,6 +48,10 @@ struct Terrain_Constants {
 	float            switch_distance; // closer than this, `parent` is replaced by this tile and its 3 neighbors
 	Terrain_Tile    *parent;
 	int2             corner; // of this tile in the parent, in our quads
+	int2             origin; // where this tile starts, in quads of 19 m. See UNIT_LEVEL in ground.odin.
+	float            quad;   // how many of those each of our quads is
+	float            soft_scale;
+	float2           soft_colors; // where the soft colors of this tile start in `tile_colors`, as in Terrain_Tile
 };
 [[vk::push_constant]] ConstantBuffer<Terrain_Constants> constants;
 
@@ -57,6 +64,9 @@ struct Varyings {
 	float2 at       : AT;       // in the tile, from 0 to QUADS
 	float  detail   : DETAIL;
 	float  shore    : SHORE;    // meters to the coast, negative in the sea
+	float3 axis_x   : AXIS_X;   // where `at` goes, level with the ground
+	float3 axis_y   : AXIS_Y;
+	float  change   : CHANGE;   // from 0 to 1, how much it looks like the parent
 };
 
 uint sample(Terrain_Tile *tile, int2 at) {
@@ -144,6 +154,8 @@ Varyings terrain_vertex(uint index, bool below_water) {
 	// Those are straight lines between the points. Without this, light would show the cells on large, curved tiles.
 	step_x -= up * dot(step_x, up);
 	step_y -= up * dot(step_y, up);
+	output.axis_x = step_x / tile->spacing;
+	output.axis_y = step_y / tile->spacing;
 	float2 slope;
 	slope.x = (height_or(tile, at + int2(1, 0), height) - height_or(tile, at - int2(1, 0), height)) / 2;
 	slope.y = (height_or(tile, at + int2(0, 1), height) - height_or(tile, at - int2(0, 1), height)) / 2;
@@ -174,6 +186,7 @@ Varyings terrain_vertex(uint index, bool below_water) {
 	output.at       = at;
 	output.detail   = lerp(lerp(tile->detail[i], tile->detail[i + 1], t.x), lerp(tile->detail[i + POINTS], tile->detail[i + POINTS + 1], t.x), t.y);
 	output.shore    = shore;
+	output.change   = change;
 	return output;
 }
 
@@ -186,14 +199,37 @@ uint cover_type(int2 at) {
 	return (constants.tile->cover[i / 4] >> (i % 4 * 8)) & 0xFF;
 }
 
+// The color that satellites see, at a place in the texture with those of all tiles. See Tile_Colors in terrain/colors.odin.
+float3 tile_color(Frame_Constants *f, float2 at) {
+	const float2 SIZE = 260 * 32; // as in ground.odin
+	return sample_texture_mipmap(f->tile_colors, Sampler.Linear_Clamp, (at + BORDER + 0.5) / SIZE, 0).rgb / 2;
+}
+
+// Without details, but everywhere in a region. `far` is that of the land around it.
+float3 soft_color(Frame_Constants *f, Varyings input, float3 far) {
+	if (constants.soft_colors.x < 0) return far;
+	float3 color = tile_color(f, constants.soft_colors + input.at * constants.soft_scale);
+	return lerp(far, color, input.detail * saturate(dot(color, 1) * 200)); // black means that there is no data
+}
+
+// With details, but only around towns. Elsewhere it's `soft`.
+float3 real_color(Frame_Constants *f, Varyings input, float3 soft) {
+	Terrain_Tile *tile = constants.tile, *parent = constants.parent;
+	if (tile->colors.x < 0) return soft;
+	float3 color = tile_color(f, tile->colors + input.at);
+	if (input.change > 0) {
+		color = lerp(color, parent->colors.x >= 0 ? tile_color(f, parent->colors + (input.at + constants.corner) / 2) : soft, input.change);
+	}
+	return lerp(soft, color, input.detail * saturate(dot(color, 1) * 200));
+}
+
 /*
 What is on the ground here: the 4 closest points, and how much each counts.
 
 Points are 10 m apart or more, and up close you would see squares. So we look up a place that is a few meters off, by
 an amount that changes smoothly: borders between types become wavy, like in nature.
 
-From far away a pixel covers many points, and picking the closest would flicker. There we take 4 spread over the pixel,
-and leave more and more to the satellite, which has the average color.
+From far away a pixel covers many points, and picking the closest would flicker. There we take 4 spread over the pixel.
 */
 Ground_Cover cover_at(Frame_Constants *f, Varyings input, float2 dx, float2 dy) {
 	float2 wave = float2(ground_noise(f, input.relative, 32), ground_noise(f, input.relative + float3(911, 353, 677), 32));
@@ -203,7 +239,7 @@ Ground_Cover cover_at(Frame_Constants *f, Varyings input, float2 dx, float2 dy) 
 	float2 t    = p - a;
 
 	Ground_Cover cover;
-	cover.detail = input.detail * (1 - 0.8 * smoothstep(3, 16, size));
+	cover.detail = input.detail;
 	if (size > 1) {
 		cover.types   = uint4(
 			cover_type(int2(round(p + dx * 0.375 + dy * 0.125))), cover_type(int2(round(p - dx * 0.125 + dy * 0.375))),
@@ -237,6 +273,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 	float3 surface = input.relative * (through > 0 ? min(through, 1) : 1);
 	float2 place   = water_place(f, surface);
 	float2 place_x = ddx(place), place_y = ddy(place);
+	float  height_x = ddx(input.height), height_y = ddy(input.height);
 	float  pixel   = min(length(place_x), length(place_y));
 
 	if (!is_sea) {
@@ -249,13 +286,31 @@ float4 fragment_main(Varyings input) : SV_Target {
 
 		Ground_Cover cover = cover_at(f, input, dx, dy);
 		float water  = 0;
-		float3 color = ground_color(f, input.relative, satellite_color(f, point), snow_line(f, point), cover, input.height, slope, shade, normalize(input.up).z, water);
+		float3 far   = satellite_color(f, point);
+		float3 soft  = soft_color(f, input, far);
+
+		Ground_Place on;
+		on.relative = input.relative;
+		on.origin   = constants.origin;
+		on.at       = input.at * constants.quad;
+		on.dx       = dx / 2 * constants.quad;
+		on.dy       = dy / 2 * constants.quad;
+		on.height   = input.height;
+		on.height_x = height_x;
+		on.height_y = height_y;
+		on.axis_x   = normalize(input.axis_x);
+		on.axis_y   = normalize(input.axis_y);
+		on.up       = normalize(input.up);
+		on.slope    = slope;
+		on.shade    = shade;
+		float3 color = ground_color(f, on, far, soft, real_color(f, input, soft), snow_line(f, point), cover, normal, water);
 
 		// Sand next to the sea, darker where waves make it wet. Not in harbors.
 		float town  = dot(cover.amounts, float4(cover.types == TOWN));
 		float beach = smoothstep(16, 5, input.shore) * smoothstep(4, 1.5, input.height) * (1 - smoothstep(0.15, 0.35, slope)) * input.detail * (1 - town);
 		if (beach > 0) {
-			color = lerp(color, sand() * lerp(WET, 1, smoothstep(1, 6, input.shore)), beach);
+			Ground_Sample s = sample_material(f, SAND, on.origin, on.at, on.dx, on.dy);
+			color = lerp(color, sand() * s.color * lerp(WET, 1, smoothstep(1, 6, input.shore)), beach);
 			water *= 1 - beach;
 		}
 		light = surface_light(f, color, input.relative, normal);

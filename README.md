@@ -2,12 +2,13 @@
 
 An open source flight simulator, written in Odin. For Linux and Windows.
 
-Needs [Odin](https://odin-lang.org), [slangc](https://github.com/shader-slang/slang), GLFW (on Windows it comes with Odin) and a GPU with Vulkan 1.3.
+Needs [Odin](https://odin-lang.org), [slangc](https://github.com/shader-slang/slang), [Git LFS](https://git-lfs.com) (for a large file), GLFW (on Windows it comes with Odin) and a GPU with Vulkan 1.3.
 
-The engine, [Forge](https://github.com/griush/forge), is a git submodule in `forge/`. Get it with:
+The engine, [Forge](https://github.com/griush/forge), is a git submodule in `forge/`. Get it and the large file with:
 
 ```sh
 git submodule update --init   # after cloning, and whenever `git pull` brings a newer one
+git lfs install && git lfs pull
 ```
 
 Then:
@@ -50,11 +51,15 @@ Detailed terrain is not in the repository: you generate the parts of the world y
 ./build.sh terrain       # build the generator
 build/terrain 40.5 0.1 42.9 3.4 catalonia.terrain   # south west north east, in degrees
 build/terrain info catalonia.terrain
+build/terrain check catalonia.terrain    # did anybody change OpenStreetMap there since then?
+build/terrain update catalonia.terrain   # if so, make it again. Also for files of an older version of the game.
 ```
 
-Heights come from [Copernicus](https://registry.opendata.aws/copernicus-dem/), and what is on the ground (forest, fields, towns, water...) from [ESA WorldCover](https://esa-worldcover.org). Coastlines and runways come from [OpenStreetMap](https://www.openstreetmap.org/copyright), © OpenStreetMap contributors, under the Open Database License. If you share a `.terrain` file, that license also applies to the coastlines and airports in it. The downloads are about 530 MB for Catalonia.
+Heights come from [Copernicus](https://registry.opendata.aws/copernicus-dem/), and what is on the ground (forest, fields, towns, water...) from [ESA WorldCover](https://esa-worldcover.org), as do the colors, which are [Sentinel-2 satellite images](https://registry.opendata.aws/esa-worldcover-vito-composites/). Coastlines and runways come from [OpenStreetMap](https://www.openstreetmap.org/copyright), © OpenStreetMap contributors, under the Open Database License. If you share a `.terrain` file, that license also applies to the coastlines and airports in it. The downloads are about 1.8 GB for Catalonia, of which 1.2 GB for the colors, and making it needs 6 GB of memory.
 
 The whole Earth is built into the game, with little detail (`build/terrain world` makes it again, and needs `unzip`). Its colors come from [NASA's Blue Marble](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/). For real detail, it loads every `.terrain` file in `data/terrain/`.
+
+Up close, the ground is made of materials from [Poly Haven](https://polyhaven.com) (CC0), which are built in too. The satellite only changes their colors a little, except in towns. `build/terrain materials` makes them again.
 
 The map of the Moon is from [NASA's CGI Moon Kit](https://svs.gsfc.nasa.gov/4720), by NASA's Scientific Visualization Studio.
 

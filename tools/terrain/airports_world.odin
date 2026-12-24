@@ -18,7 +18,7 @@ OUR_AIRPORTS   :: "https://davidmegginson.github.io/ourairports-data"
 AIRPORTS_CACHE :: "ourairports"
 
 generate_world_airports :: proc() -> (ok: bool) {
-	PATH :: "assets/airports.txt"
+	PATH :: "assets/earth/airports.txt"
 	list := our_airports() or_return
 	b := strings.builder_make()
 	runways := 0

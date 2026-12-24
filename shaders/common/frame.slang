@@ -95,6 +95,16 @@ public static const int3 AIR_GRID  = int3(240, 135, 32);
 public static const int2 AIR_TILES = int2(8, 4); // how its layers are next to each other in a texture
 public static const int2 SKY_SIZE  = int2(384, 192);
 
+// Must match Ground_Material in ground.odin.
+public struct Material {
+	public float3 average;    // color
+	public uint   color;      // textures
+	public uint   normal;
+	public float  repeats;    // for each quad of 19 m
+	public float  largest;    // see `sample_material`
+	public uint   _;
+};
+
 // What all shaders need to know about this frame. Must match Frame_Constants in scene.odin.
 // All positions are relative to the camera, and all directions are in Earth-fixed axes.
 public struct Frame_Constants {
@@ -159,6 +169,9 @@ public struct Frame_Constants {
 	public float   *snow;           // see snow_line in ground_color.slang
 	public float    snow_shift;     // m
 	public uint     noise;          // 3D texture, see noise.slang
+	public uint     tile_colors;    // texture with the colors of all tiles, see `tile_color` in terrain.slang
+	public Material *materials;     // see ground_material.slang
+	public float    tint;           // how much the satellite changes the color of materials, from 0 to 1
 };
 
 // For shaders that need nothing else.

@@ -36,7 +36,9 @@ Ground :: struct {
 	slots:    []Slot,
 	tiles:    []Terrain_Tile, // one for each slot
 	buffer:   gpu.Buffer,     // a copy of `tiles`, on the graphics card
-	uploads:  [gpu.FRAMES_IN_FLIGHT]gpu.Buffer, // room for UPLOADS_PER_FRAME tiles on their way there
+	images:   []terrain.Tile_Colors, // the colors of each slot
+	colors:   gpu.Texture,    // all of them next to each other, also on the graphics card
+	uploads:  [gpu.FRAMES_IN_FLIGHT]gpu.Buffer, // room for UPLOADS_PER_FRAME tiles on their way there, and then for their colors
 	loaded:   map[terrain.Tile]int, // which slot. Also those that are still loading.
 	loading:  int,
 	frame:    int,
@@ -49,8 +51,9 @@ Ground :: struct {
 	quit:     bool,
 }
 
-SLOTS             :: 1024 // 490 MB, both on the graphics card and in normal memory
-UPLOADS_PER_FRAME :: 8    // 3 MB
+SLOTS             :: 1024 // 520 MB, both on the graphics card and in normal memory
+UPLOADS_PER_FRAME :: 8    // 4 MB
+COLORS_ROW        :: 32   // how many slots next to each other in `Ground.colors`
 
 LOADER_THREADS :: 4
 MAX_LOADING    :: 32   // at a time. When the view changes, we don't want to wait for a long queue of old tiles.
@@ -94,6 +97,7 @@ Terrain_Tile :: struct {
 	height_scale:  f32,
 	skirt:         f32,
 	spacing:       f32,
+	colors:        [2]f32, // the corner of its part of `Ground.colors`, in pixels. Negative if it has none.
 	detail:        [TILE_POINTS * TILE_POINTS]f32,
 	heights:       terrain.Heights,
 	_:             u16, // the shader reads heights in pairs, and their number is odd
@@ -110,7 +114,15 @@ Terrain_Constants :: struct {
 	switch_distance: f32,
 	parent:          gpu.Address,
 	corner:          [2]i32,
+	origin:          [2]i32,
+	quad:            f32,
+	soft_scale:      f32,
+	soft_colors:     [2]f32,
 }
+
+// Where a tile starts for `terrain_constants`, in units of UNIT_LEVEL. It starts again after PERIOD of them, as f32 is not exact with large numbers.
+UNIT_LEVEL  :: 11
+UNIT_PERIOD :: 4096 // 78 km
 
 TILE_POINTS    :: 17
 QUADS_PER_CELL :: terrain.QUADS / (TILE_POINTS - 1)
@@ -148,11 +160,16 @@ ground_create :: proc(ground: ^Ground, device: ^gpu.Device) -> gpu.Error {
 
 	ground.buffer = gpu.buffer_create(device, SLOTS * size_of(Terrain_Tile), gpu_only = true) or_return
 	for &buffer in ground.uploads {
-		buffer = gpu.buffer_create(device, UPLOADS_PER_FRAME * size_of(Terrain_Tile)) or_return
+		buffer = gpu.buffer_create(device, UPLOADS_PER_FRAME * (size_of(Terrain_Tile) + size_of(terrain.Tile_Colors))) or_return
 	}
+	ground.colors = gpu.texture_create(device, {
+		size   = [2]int{COLORS_ROW, SLOTS / COLORS_ROW} * terrain.TILE_COLORS_SIZE,
+		format = .BC1_Srgb,
+	}) or_return
 	airports_create(&ground.airports, ground) or_return
 	ground.slots = make([]Slot, SLOTS)
 	ground.tiles = make([]Terrain_Tile, SLOTS)
+	ground.images = make([]terrain.Tile_Colors, SLOTS)
 
 	for &t in ground.threads {
 		t = thread.create_and_start_with_poly_data(ground, ground_loader, context)
@@ -176,6 +193,7 @@ ground_destroy :: proc(ground: ^Ground) {
 	delete(ground.regions)
 	delete(ground.slots)
 	delete(ground.tiles)
+	delete(ground.images)
 	delete(ground.loaded)
 	delete(ground.draws)
 	delete(ground.queue)
@@ -216,16 +234,27 @@ block_corner :: proc(block: int) -> [2]int {
 // Copies new tiles to the graphics card. Not all at once, as that would take longer than a frame.
 ground_upload :: proc(ground: ^Ground, frame: gpu.Frame) {
 	buffer := ground.uploads[frame.index]
-	room   := ([^]Terrain_Tile)(raw_data(gpu.buffer_bytes(ground.device, buffer)))[:UPLOADS_PER_FRAME]
+	bytes  := gpu.buffer_bytes(ground.device, buffer)
+	room   := ([^]Terrain_Tile)(raw_data(bytes))[:UPLOADS_PER_FRAME]
 	count  := 0
 	for &slot, i in ground.slots {
 		if intrinsics.atomic_load(&slot.state) != .Loaded { continue }
 		if count == len(room) { break }
 		mem.copy_non_overlapping(&room[count], &ground.tiles[i], size_of(Terrain_Tile))
 		gpu.cmd_copy_buffer(frame.cmd, buffer, count * size_of(Terrain_Tile), ground.buffer, i * size_of(Terrain_Tile), size_of(Terrain_Tile))
+		if ground.tiles[i].colors.x >= 0 {
+			offset := len(room) * size_of(Terrain_Tile) + count * size_of(terrain.Tile_Colors)
+			copy(bytes[offset:], ground.images[i][:])
+			gpu.cmd_copy_to_texture(frame.cmd, buffer, offset, ground.colors, colors_corner(i), terrain.TILE_COLORS_SIZE)
+		}
 		slot.state = .Ready
 		count += 1
 	}
+}
+
+// Where the colors of a slot are in `Ground.colors`, in pixels.
+colors_corner :: proc(slot: int) -> [2]int {
+	return [2]int{slot % COLORS_ROW, slot / COLORS_ROW} * terrain.TILE_COLORS_SIZE
 }
 
 /*
@@ -366,7 +395,28 @@ tile_address :: proc(ground: ^Ground, slot: int) -> gpu.Address {
 // For a tile that never changes into its parent. `center` is relative to the camera.
 @(private="file")
 terrain_constants :: proc(ground: ^Ground, frame: gpu.Address, slot: int, center: [3]f64) -> Terrain_Constants {
-	return {frame = frame, tile = tile_address(ground, slot), center = vec3_f32(center), switch_distance = max(f32)}
+	constants := Terrain_Constants{frame = frame, tile = tile_address(ground, slot), center = vec3_f32(center), switch_distance = max(f32), soft_colors = -1}
+
+	tile   := ground.slots[slot].tile
+	corner := [2]int{int(tile.x), int(tile.y)} * terrain.QUADS
+	level  := uint(tile.level)
+	corner  = {corner.x << (UNIT_LEVEL - level), corner.y << (UNIT_LEVEL - level)} if level <= UNIT_LEVEL else {corner.x >> (level - UNIT_LEVEL), corner.y >> (level - UNIT_LEVEL)}
+	constants.origin = {i32(corner.x % UNIT_PERIOD), i32(corner.y % UNIT_PERIOD)}
+	constants.quad   = f32(math.pow(2, f64(UNIT_LEVEL) - f64(level)))
+
+	// Detailed tiles use the soft colors of the larger one that they are a part of, which is always in memory.
+	from := [2]f64{0, 0} // our corner in it, in its quads
+	size := 1.0          // of our quads in it
+	for tile.level > terrain.SOFT_COLORS_LEVEL {
+		from = (from + {f64(tile.x % 2), f64(tile.y % 2)} * terrain.QUADS) / 2
+		size /= 2
+		tile  = terrain.tile_parent(tile)
+	}
+	if index, found := ground.loaded[tile]; found && ground.tiles[index].colors.x >= 0 && intrinsics.atomic_load(&ground.slots[index].state) == .Ready {
+		constants.soft_colors = ground.tiles[index].colors + {f32(from.x), f32(from.y)}
+		constants.soft_scale  = f32(size)
+	}
+	return constants
 }
 
 ground_draw :: proc(ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Address, camera: Camera, aspect: f64) {

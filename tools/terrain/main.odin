@@ -17,18 +17,27 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 
-USAGE :: `Makes terrain for fsim from Copernicus heights, ESA WorldCover ground cover, and OpenStreetMap coastlines and runways, which it downloads.
+USAGE :: `Makes terrain for fsim from Copernicus heights, ESA WorldCover ground cover and colors, and OpenStreetMap coastlines and runways, which it downloads.
 
 	terrain <south> <west> <north> <east> <file> [level]
 		Makes a region file. The area is in degrees. Each level more is twice as detailed and up to 4 times as
 		large; the default is 11, with a height every 20 m. A file without a folder goes where the game finds it.
 		Catalonia: terrain 40.5 0.1 42.9 3.4 catalonia.terrain
 
+	terrain check <file>
+		Asks OpenStreetMap if somebody changed coastlines, runways or airports in that area since the file was made.
+
+	terrain update <file>
+		The same, and if there are changes, makes the file again with them. Also for files of an older version of the game.
+
 	terrain world
-		Makes assets/world.terrain and world_colors.bin, the coarse Earth that is built into the game. Only in the source code folder.
+		Makes assets/earth/world.terrain and world_colors.bin, the coarse Earth that is built into the game. Only in the source code folder.
 
 	terrain airports
-		Makes assets/airports.txt, the list of all airports that is built into the game. Only in the source code folder.
+		Makes assets/earth/airports.txt, the list of all airports that is built into the game. Only in the source code folder.
+
+	terrain materials
+		Makes assets/earth/materials.bin, what the ground looks like up close. Only in the source code folder.
 
 	terrain info <file> [<latitude> <longitude>]
 		Shows what is in a region file, and the height and ground cover of a place.
@@ -60,8 +69,13 @@ run :: proc(args: []string) -> (ok, understood: bool) {
 	case (len(args) == 2 || len(args) == 4) && args[0] == "info":
 		ok = info(args[1] if os.exists(args[1]) else region_path(args[1]), args[2:])
 		return ok, ok
+	case len(args) == 2 && (args[0] == "check" || args[0] == "update"):
+		// Kept until the end, because making it frees everything temporary.
+		return check(strings.clone(args[1] if os.exists(args[1]) else region_path(args[1])), args[0] == "update"), true
 	case len(args) == 1 && args[0] == "world":
 		return generate_world(), true
+	case len(args) == 1 && args[0] == "materials":
+		return generate_materials(), true
 	case len(args) == 1 && args[0] == "airports":
 		return generate_world_airports(), true
 	case len(args) == 5 || len(args) == 6:
@@ -127,11 +141,14 @@ generate :: proc(area: terrain.Area, path: string, level: u8) -> (ok: bool) {
 	defer delete(tiles)
 
 	// These stay in memory until the program ends.
-	source := Region_Source{{new([180][360]Square)}, {new([60][120]Cover_Square)}, nil, {}}
+	source := Region_Source{
+		heights = {new([180][360]Square)}, cover = {new([60][120]Cover_Square)}, satellite = {new([180][360]Satellite_Square)},
+	}
 	list := osm_airports(area) or_return // first, as it's quick and may fail
 	load(source.heights, area, level) or_return
 	source.coast = coast_load(area) or_return
 	cover_load(source.cover, area, level) or_return
+	satellite_load(source.satellite, area, level) or_return
 
 	source.runways = runways_fit(source.heights, list)
 
@@ -144,27 +161,56 @@ generate :: proc(area: terrain.Area, path: string, level: u8) -> (ok: bool) {
 		height_scale  = 0.1875,
 		height_zero   = .EGM2008,
 		area          = area,
-	}, tiles, NOTICE + "\n" + COVER_NOTICE + "\n" + OSM_NOTICE, &source, region_tile, start, airports_by_tile(list, min(level, terrain.AIRPORTS_LEVEL)))
+		osm_time      = osm_oldest,
+	}, tiles, NOTICE + "\n" + COVER_NOTICE + "\n" + SATELLITE_NOTICE + "\n" + OSM_NOTICE, &source, region_tile, start, airports_by_tile(list, min(level, terrain.AIRPORTS_LEVEL)))
+}
+
+// See USAGE.
+check :: proc(path: string, update: bool) -> (ok: bool) {
+	region, err := terrain.region_open(path)
+	if err != nil {
+		fmt.eprintfln("cannot open %s: %v", path, err)
+		return
+	}
+	header := region.header
+	terrain.region_close(&region) // Windows can't replace a file that is open
+
+	fmt.printfln("%s has data from OpenStreetMap of %s.", path, osm_date(header.osm_time))
+	changed := osm_has_changed(header.area, header.osm_time) or_return
+	is_old  := header.version < terrain.VERSION
+	if is_old { fmt.println("It was made by an older version of this program, so it lacks something, such as real colors.") }
+	switch {
+	case !changed && !is_old: fmt.println("Nothing new.")
+	case !update:             fmt.printfln("There is something new: `terrain update %s` makes it again.", path)
+	case:
+		osm_again = changed
+		return generate(header.area, path, u8(header.max_level))
+	}
+	return true
 }
 
 Region_Source :: struct {
-	heights: Source,
-	cover:   Cover_Source,
-	runways: []airports.Shape,
-	coast:   Coast,
+	heights:   Source,
+	cover:     Cover_Source,
+	satellite: Satellite_Source,
+	runways:   []airports.Shape,
+	coast:     Coast,
 }
 
 Tile_Layers :: struct {
-	heights:   terrain.Heights,
-	cover:     terrain.Cover_Map,
-	has_cover: bool,
-	shore:     terrain.Shore,
-	has_shore: bool,
+	heights:    terrain.Heights,
+	cover:      terrain.Cover_Map,
+	has_cover:  bool,
+	shore:      terrain.Shore,
+	has_shore:  bool,
+	colors:     terrain.Tile_Colors,
+	has_colors: bool,
 }
 
 region_tile :: proc(source: ^Region_Source, header: terrain.Header, tile: terrain.Tile, out: ^Tile_Layers) -> (has_data: bool) {
 	tile_heights(&source.heights, header, tile, &out.heights) or_return
-	out.has_cover = tile_cover(source.cover, tile, &out.cover)
+	out.has_cover  = tile_cover(source.cover, tile, &out.cover)
+	out.has_colors = tile_colors(source.satellite, source.cover, tile, &out.colors)
 	coast_into_tile(&source.coast, header, tile, out)
 	runways_into_tile(source.runways, header, tile, out)
 	// A runway on a pier.
@@ -179,6 +225,7 @@ layers_compress :: proc(layers: ^Tile_Layers) -> (compressed: [terrain.Layer][]u
 	compressed[.Heights] = terrain.heights_compress(&layers.heights, context.temp_allocator) or_return
 	if layers.has_cover { compressed[.Cover] = terrain.cover_compress(&layers.cover, context.temp_allocator) or_return }
 	if layers.has_shore { compressed[.Shore] = terrain.shore_compress(&layers.shore, context.temp_allocator) or_return }
+	if layers.has_colors { compressed[.Colors] = terrain.tile_colors_compress(&layers.colors, context.temp_allocator) or_return }
 	return
 }
 
@@ -342,6 +389,7 @@ info :: proc(path: string, place: []string) -> (ok: bool) {
 
 	if len(place) == 0 {
 		fmt.printfln("Area: %v to %v north, %v to %v east", h.area.south, h.area.north, h.area.west, h.area.east)
+		fmt.printfln("OpenStreetMap data of %s", osm_date(h.osm_time))
 		for level in h.min_level..=h.max_level {
 			count: int
 			size:  [terrain.Layer]int
@@ -351,8 +399,8 @@ info :: proc(path: string, place: []string) -> (ok: bool) {
 					for part, layer in parts { size[layer] += int(part.size) }
 				}
 			}
-			fmt.printfln("Level %2d: a height every %6.0f m, %5d tiles, %6.1f MB, ground cover %6.1f MB, shore %5.1f MB", level,
-				terrain.level_spacing(u8(level)), count, f64(size[.Heights]) / 1e6, f64(size[.Cover]) / 1e6, f64(size[.Shore]) / 1e6)
+			fmt.printfln("Level %2d: a height every %6.0f m, %5d tiles, %6.1f MB, ground cover %6.1f MB, shore %5.1f MB, colors %6.1f MB", level,
+				terrain.level_spacing(u8(level)), count, f64(size[.Heights]) / 1e6, f64(size[.Cover]) / 1e6, f64(size[.Shore]) / 1e6, f64(size[.Colors]) / 1e6)
 		}
 		for tile, parts in region.tiles {
 			if parts[.Airports].size == 0 { continue }

@@ -3,6 +3,7 @@ module ground_color;
 import frame;
 import noise;
 import sea;
+import ground_material;
 import bindless;
 
 // Linear colors: half as much light is 0.5, which looks quite bright.
@@ -48,84 +49,84 @@ public struct Ground_Cover {
 // How each type looks.
 struct Look {
 	float3 color;
-	float  satellite; // how much the color from the satellite changes it, 0 to 1
-	float  patches;   // how much darker and brighter patches of about 1 km are
-	float  spots;     // the same for spots of about 60 m and smaller: trees, houses...
-	float  rock;      // how much rock shows where it's steep
-	float  snow;      // how white it gets in winter
+	uint   material;
+	float  rock;  // how much rock shows where it's steep
+	float  snow;  // how white it gets in winter
 };
 
-public static const uint CROPS = 4, TOWN = 5, WATER = 8;
+public static const uint TREES = 1, CROPS = 4, TOWN = 5, WATER = 8;
 
 // In the order of Cover in terrain/cover.odin.
 static const Look LOOKS[12] = {
-	{ float3(0.09,  0.08,  0.04),  1.0,  0.3,  0.2,  1.0,  1.0  }, // unknown
-	{ float3(0.022, 0.036, 0.013), 0.35, 0.25, 0.35, 0.35, 0.55 }, // trees
-	{ float3(0.065, 0.062, 0.027), 0.5,  0.25, 0.35, 0.6,  0.85 }, // shrubs
-	{ float3(0.085, 0.095, 0.034), 0.45, 0.25, 0.15, 0.8,  1.0  }, // grass
-	{ float3(0,     0,     0),     0.5,  0.1,  0.06, 0.8,  1.0  }, // crops: see `field_color`
-	{ float3(0,     0,     0),     0.25, 0.05, 0.15, 0.5,  0.7  }, // town: see `town_color`
-	{ float3(0.21,  0.185, 0.15),  0.6,  0.15, 0.2,  1.0,  1.0  }, // bare
-	{ SNOW,                        0.0,  0.03, 0.03, 0.8,  1.0  }, // snow
-	{ float3(0.03,  0.04,  0.03),  0.0,  0.0,  0.0,  0.3,  0.0  }, // water: see `water_light`
-	{ float3(0.05,  0.062, 0.026), 0.35, 0.3,  0.25, 0.5,  1.0  }, // wetland
-	{ float3(0.02,  0.036, 0.016), 0.3,  0.2,  0.3,  0.4,  1.0  }, // mangroves
-	{ float3(0.1,   0.095, 0.055), 0.6,  0.2,  0.15, 0.9,  1.0  }, // moss
+	{ float3(0.09,  0.08,  0.04),  GRASSES,   1.0,  1.0  }, // unknown
+	{ float3(0.022, 0.036, 0.013), CANOPY,  0.35, 0.55 }, // trees
+	{ float3(0.065, 0.062, 0.027), SHRUBS,  0.6,  0.85 }, // shrubs
+	{ float3(0.075, 0.085, 0.034), GRASSES,   0.8,  1.0  }, // grass
+	{ float3(0.09,  0.08,  0.04),  GRASSES,   0.8,  1.0  }, // crops: see `field_color`
+	{ float3(0.12,  0.11,  0.1),   ASPHALTS, 0.5,  0.7  }, // town: from the satellite
+	{ float3(0.21,  0.185, 0.15),  STONES,  1.0,  1.0  }, // bare
+	{ SNOW,                        SNOWY,   0.8,  1.0  }, // snow
+	{ float3(0.03,  0.04,  0.03),  GRASSES,   0.3,  0.0  }, // water: see `water_light`
+	{ float3(0.05,  0.062, 0.026), GRASSES,   0.5,  1.0  }, // wetland
+	{ float3(0.02,  0.036, 0.016), CANOPY,  0.4,  1.0  }, // mangroves
+	{ float3(0.1,   0.095, 0.055), SHRUBS,  0.9,  1.0  }, // moss
+};
+
+// A place on the ground.
+public struct Ground_Place {
+	public float3 relative;           // to the camera
+	public int2   origin;             // of the tile, and where we are in it, in quads of 19 m. See ground_material.slang.
+	public float2 at, dx, dy;         // and how much that changes to the next pixel
+	public float  height;             // meters above the sea
+	public float  height_x, height_y; // how much that changes
+	public float3 axis_x, axis_y;     // where `at` goes, both level
+	public float3 up;
+	public float  slope;              // how steep it is, in radians. 0 is flat, 0.8 is about 45 degrees, and 1.57 a vertical wall.
+	public float  shade;              // from -1, facing the equator and the sun, to 1, facing the pole
 };
 
 // Every field has something else on it. In summer most are ripe or harvested, in winter many are green or plowed.
-float3 field_color(Frame_Constants *f, float3 relative, float summer) {
-	const float3 RIPE = float3(0.21, 0.165, 0.07), GREEN = float3(0.055, 0.082, 0.024), SOIL = float3(0.12, 0.09, 0.055);
+float3 field_color(Frame_Constants *f, Ground_Place on, float summer, out uint material) {
+	const float3 RIPE = float3(0.19, 0.15, 0.07), GREEN = float3(0.05, 0.075, 0.024), SOIL_COLOR = float3(0.115, 0.088, 0.055), HEDGE = float3(0.03, 0.04, 0.016);
+	float2 bend  = float2(ground_waves(f, on.relative, 512), ground_waves(f, on.relative + float3(911, 353, 677), 512)) * 5;
+	Field  field = field_at(on.origin, on.at, bend, max(length(on.dx), length(on.dy)));
 
-	// Bend the lines between them, and give every square kilometer its own size of fields.
-	relative += float3(150, -110, 130) * ground_waves(f, relative, 1024);
-	int   size  = ground_blocks(f, relative + 333, 1024) < 0.5 ? 256 : 128;
-	float field = ground_blocks(f, relative, size);
+	float  green = lerp(0.6, 0.35, summer); // how many of the fields
+	float  ripe  = 1 - lerp(0.1, 0.45, summer);
+	bool   bare  = field.kind > green && field.kind < ripe;
+	float3 color = field.kind < green ? GREEN : bare ? SOIL_COLOR : RIPE;
+	color       *= (0.7 + 0.6 * field.shade) * (1 - 0.25 * field.track); // no two are exactly the same
+	material     = bare ? SOIL : GRASSES;
 
-	float green = lerp(0.6, 0.35, summer); // how many of the fields
-	float ripe  = 1 - lerp(0.1, 0.45, summer);
-	float3 color = lerp(GREEN, SOIL, smoothstep(green - 0.1, green + 0.1, field));
-	color = lerp(color, RIPE, smoothstep(ripe - 0.15, ripe + 0.15, field));
-	return color * (0.75 + 0.5 * ground_blocks(f, relative + 77, 128)); // no two are exactly the same
-}
-
-// Roofs, streets and gardens, until we have real buildings.
-float3 town_color(Frame_Constants *f, float3 relative, float patches) {
-	const float3 TILES = float3(0.135, 0.095, 0.07), CONCRETE = float3(0.17, 0.16, 0.145), STREET = float3(0.075, 0.075, 0.075), GARDEN = float3(0.04, 0.055, 0.022);
-	float quarter = patches; // some parts have more tiles, others more concrete
-	float roof    = ground_blocks(f, relative, 16);
-	float block   = ground_blocks(f, relative + 41, 32);
-	float3 color  = lerp(CONCRETE, TILES, saturate(block + quarter * 0.4));
-	color = lerp(color, STREET, smoothstep(0.6, 0.8, roof));
-	color = lerp(color, GARDEN, smoothstep(0.35, 0.1, roof) * smoothstep(-0.2, 0.4, quarter + 0.2));
-	return color;
+	float3 average = GREEN * green + SOIL_COLOR * (ripe - green) + RIPE * (1 - ripe);
+	color = lerp(color, HEDGE, field.edge);
+	return lerp(average, color, field.visible);
 }
 
 /*
 The color of the ground, for every pixel of terrain.
 
-	relative:  position relative to the camera, for `ground_noise`
 	satellite: what `satellite_color` returns
+	soft:      a closer look by a satellite, without details
+	real:      the same with details, only in towns
 	line:      what `snow_line` returns
 	cover:     what is on it
-	height:    in meters above the sea
-	slope:     how steep it is, in radians. 0 is flat, 0.8 is about 45 degrees, and 1.57 a vertical wall.
-	shade:     from -1, facing the equator and the sun, to 1, facing the pole
-	sin_latitude: 0 at the equator, 1 at the north pole, -1 at the south pole
+	normal:    which way it faces. This adds the bumps of the material.
 	water:     becomes how much of it is water, which is not a color but a mirror: see `water_light`
 */
 public float3 ground_color(
-	Frame_Constants *f, float3 relative, float3 satellite, float line, Ground_Cover cover,
-	float height, float slope, float shade, float sin_latitude, out float water
+	Frame_Constants *f, Ground_Place on, float3 satellite, float3 soft, float3 real, float line, Ground_Cover cover,
+	inout float3 normal, out float water
 ) {
-	float patches = ground_noise(f, relative, 1024);
+	float patches = ground_noise(f, on.relative, 1024);
+	float sin_latitude = on.up.z; /* 0 at the equator, 1 at the north pole, -1 at the south pole */
 	water = 0;
 
 	/* no snow line is perfectly level: it's lower in the shade, and a bit random */
 	/* at the equator the sun is overhead, so no side is in the shade */
-	float snow_height = height + shade * 350 * abs(sin_latitude) + patches * 120;
+	float snow_height = on.height + on.shade * 350 * abs(sin_latitude) + patches * 120;
 	float t_height = smoothstep(line - 100, line + 100, snow_height);
-	float t_slope = smoothstep(0.4, 0.9, slope + patches * 0.06);
+	float t_slope = smoothstep(0.4, 0.9, on.slope + patches * 0.06);
 
 	/* the satellite knows the real color, but not the details, so we make those up */
 	/* deserts are redder than other land (1.6 times as much red as green in the Sahara, 1.25 in Montserrat), or */
@@ -136,43 +137,90 @@ public float3 ground_color(
 	float3 dry    = lerp(1.15, DRY, lush);
 	float3 plants = satellite * lerp(1, patches > 0 ? dry : forest, saturate(abs(patches)));
 
-	/* where we know what is there, use that instead. One pixel is a mix of up to 4 types. */
-	float rock_amount = 1, snow_amount = 1;
-	float known = cover.detail * (1 - dot(cover.amounts, float4(cover.types == 0)));
+	/* where we know what is there, use its material. One pixel is a mix of up to 4 types. */
+	float  rock_amount = 1, snow_amount = 1, ground_height = 0.5;
+	float2 bumps = 0;
+	float  known = cover.detail * (1 - dot(cover.amounts, float4(cover.types == 0)));
 	if (known > 0) {
-		float spots  = ground_noise(f, relative, 64);
-		float summer = 0.5 - 0.5 * f->season * sign(sin_latitude);
+		float  summer = 0.5 - 0.5 * f->season * sign(sin_latitude);
 		float3 color = 0;
-		float rock = 0, snow = 0;
-
-		/* outside of the loop, as these are slow */
-		float3 field = any(cover.types == CROPS) ? field_color(f, relative, summer) : 0;
-		float3 town  = any(cover.types == TOWN)  ? town_color(f, relative, patches) : 0;
+		float  rock = 0, snow = 0, total = 0;
+		ground_height = 0;
 		for (int i = 0; i < 4; i++) {
-			if (cover.types[i] == WATER) { water += cover.amounts[i]; }
-			Look   look = LOOKS[min(cover.types[i], 11)];
-			float3 own  = look.color;
-			if (cover.types[i] == CROPS) { own = field; }
-			if (cover.types[i] == TOWN)  { own = town; }
-			own    = lerp(own, satellite, look.satellite * 0.6);
-			own   *= max(1 + patches * look.patches + spots * look.spots, 0.2);
-			color += own * cover.amounts[i];
-			rock  += look.rock * cover.amounts[i];
-			snow  += look.snow * cover.amounts[i];
+			/* the same type once, for all of its points */
+			uint  type   = cover.types[i];
+			float amount = dot(cover.amounts, float4(cover.types == type));
+			bool  done   = amount < 0.02;
+			for (int j = 0; j < i; j++) { done = done || cover.types[j] == type; }
+			if (done) continue;
+			if (type == WATER) { water += amount; }
+
+			Look   look     = LOOKS[min(type, 11)];
+			uint   material = look.material;
+			float3 own      = look.color;
+			if (type == CROPS) { own = field_color(f, on, summer, material); }
+			own = type == TOWN ? lerp(own, real, 0.9) : lerp(own, soft, f->tint * (type == CROPS ? 0.6 : 1));
+
+			/* high parts of a material stick out of the other: grass starts between the stones */
+			Ground_Sample s = sample_material(f, material, on.origin, on.at, on.dx, on.dy);
+			float w = amount * (amount < 0.98 ? 0.1 + s.height * s.height * 2 : 1);
+			color += own * s.color * w;
+			bumps += s.slope * w * (type == TOWN ? 0.3 : 1);
+			ground_height += s.height * w;
+			rock  += look.rock * w;
+			snow  += look.snow * w;
+			total += w;
 		}
-		plants      = lerp(plants, color, known);
-		rock_amount = lerp(1, rock, known);
-		snow_amount = lerp(1, snow, known);
+		color /= total;
+		bumps *= known / total;
+		ground_height /= total;
+		plants      = lerp(plants, color * (1 + patches * 0.25), known);
+		rock_amount = lerp(1, rock / total, known);
+		snow_amount = lerp(1, snow / total, known);
 		/* the source sometimes mistakes a dark shadow on a mountain for water, but that is never on a slope */
-		water       = smoothstep(0.35, 0.65, water) * cover.detail * (1 - smoothstep(0.15, 0.3, slope));
+		water       = smoothstep(0.35, 0.65, water) * cover.detail * (1 - smoothstep(0.15, 0.3, on.slope));
+	}
+	float3 bumped = normal - on.axis_x * bumps.x - on.axis_y * bumps.y;
+
+	/* rock. On a wall, look at the texture from the side, or it would be stretched. */
+	float  t_rock = t_slope * rock_amount;
+	float3 color  = plants;
+	if (t_rock > 0) {
+		float  steep = smoothstep(0.75, 0.55, dot(normal, on.up)) * cover.detail;
+		float  x = dot(normal, on.axis_x), y = dot(normal, on.axis_y);
+		bool   along_y = abs(x) > abs(y); /* which way the wall goes */
+		float3 rock_normal = 0;
+		Ground_Sample s = { 0, 0, 0 };
+		if (steep < 1) {
+			s = sample_material(f, ROCKS, on.origin, on.at, on.dx, on.dy);
+			rock_normal = -(on.axis_x * s.slope.x + on.axis_y * s.slope.y) * (1 - steep);
+			s.color *= 1 - steep; s.height *= 1 - steep;
+		}
+		if (steep > 0) {
+			const float QUAD = 19.09; /* m */
+			float2 at = float2(along_y ? on.at.y : on.at.x, -on.height / QUAD);
+			float2 dx = float2(along_y ? on.dx.y : on.dx.x, -on.height_x / QUAD), dy = float2(along_y ? on.dy.y : on.dy.x, -on.height_y / QUAD);
+			Ground_Sample side = sample_material(f, ROCKS, int2(along_y ? on.origin.y : on.origin.x, 0), at, dx, dy);
+			rock_normal -= ((along_y ? on.axis_y : on.axis_x) * side.slope.x - on.up * side.slope.y) * steep;
+			s.color += side.color * steep; s.height += side.height * steep;
+		}
+		/* it looks a bit like what is around it: that's what it's made of, and plants grow on it */
+		float3 rock_color = lerp(ROCK, soft, 0.5) * lerp(1, s.color, cover.detail);
+		float  sharp = smoothstep(0.35, 0.65, t_rock + (s.height - 0.5) * 0.5);
+		t_rock = lerp(t_rock, sharp, cover.detail);
+		color  = lerp(color, rock_color, t_rock);
+		bumped = lerp(bumped, normal + rock_normal * cover.detail, t_rock);
+		ground_height = lerp(ground_height, s.height, t_rock);
 	}
 
-	/* rock looks a bit like what is around it: that's what it's made of, and plants grow on it */
-	float3 rock_color = lerp(ROCK, satellite, 0.5);
-
-	/* first base color, as the steepness wins */
-	float3 base_color = lerp(plants, SNOW, t_height * snow_amount);
-	float3 final_color = lerp(base_color, rock_color, t_slope * rock_amount);
-
-	return final_color;
+	/* snow falls everywhere, but stays in low places first, and slides off what is steep */
+	float t_snow = t_height * snow_amount * (1 - t_slope * rock_amount);
+	if (t_snow > 0) {
+		t_snow = lerp(t_snow, smoothstep(0.3, 0.7, t_snow + (0.5 - ground_height) * 0.4), cover.detail);
+		Ground_Sample s = sample_material(f, SNOWY, on.origin, on.at, on.dx, on.dy);
+		color  = lerp(color, SNOW * lerp(1, s.color, cover.detail), t_snow);
+		bumped = lerp(bumped, normal - (on.axis_x * s.slope.x + on.axis_y * s.slope.y) * cover.detail, t_snow);
+	}
+	normal = normalize(bumped);
+	return color;
 }

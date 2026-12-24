@@ -10,6 +10,7 @@ import exposure;
 import atmosphere;
 import noise;
 import screen;
+import ground_material;
 
 // Must match runways.odin.
 struct Runway_Point {
@@ -250,10 +251,16 @@ float4 fragment_main(Varyings input) : SV_Target {
 		color = lerp(color, float3(0.6, 0.6, 0.58), board);
 	}
 
-	// The slope next to it is grass and dirt.
-	float edge = constants.layer == SLOPES ? 1 : 0;
-	color = lerp(color, float3(0.085, 0.085, 0.042) * (1 + 0.3 * spots), edge);
+	// The slope next to it is grass, like most of what is around it.
+	bool slope = constants.layer == SLOPES;
+	if (slope) { color = float3(0.072, 0.078, 0.039) * (1 + patches * 0.1); }
 
-	float3 light = surface_light(f, color, input.relative, constants.up);
+	const float QUAD = 19.09; // m, see ground_material.slang
+	const uint  MATERIALS[5] = { ASPHALTS, ASPHALTS, GRASSES, STONES, SOIL };
+	Ground_Sample s = sample_material(f, slope ? GRASSES : MATERIALS[min(constants.surface, 4)], 0, at / QUAD, ddx(at) / QUAD, ddy(at) / QUAD);
+	float3 along  = cross(constants.up, constants.across);
+	float3 normal = normalize(constants.up - constants.across * s.slope.x - along * s.slope.y);
+
+	float3 light = surface_light(f, color * s.color, input.relative, normal);
 	return float4(stored(f, through_air(f, light, input.relative)), 1);
 }

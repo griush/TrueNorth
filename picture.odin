@@ -12,6 +12,7 @@ Graphics :: struct {
 	automatic:       bool, // adapts to how bright it is
 	exposure:        f64,  // stops: each doubles the light
 	field_of_view:   f64,  // degrees, from top to bottom
+	tint:            f64,  // how much the ground gets the color that satellites see, instead of that of its material
 	beams:           f64,  // of sunlight between clouds. 0 is how it looks in dry air.
 	using quality:   Quality,
 }
@@ -69,7 +70,7 @@ LOOKS := [View]Look{
 }
 
 graphics_default :: proc() -> Graphics {
-	return {look = LOOKS[.Eye], automatic = true, field_of_view = 60, beams = 6, quality = QUALITY_NORMAL}
+	return {look = LOOKS[.Eye], automatic = true, field_of_view = 60, tint = 0.5, beams = 6, quality = QUALITY_NORMAL}
 }
 
 graphics_panel :: proc(ui: ^debug_ui.State, g: ^Graphics) {
@@ -105,6 +106,7 @@ graphics_panel :: proc(ui: ^debug_ui.State, g: ^Graphics) {
 			}
 			if .ACTIVE in mu.treenode(ctx, "Colors", {.EXPANDED}) {
 				debug_ui.dropdown(ui, "Light curve", &g.curve, CURVE_NAMES)
+				debug_ui.slider(ui, "Satellite", &g.tint,      0,   1, "%.2f")
 				debug_ui.slider(ui, "Contrast", &g.contrast,   0.5, 2, "%.2f")
 				debug_ui.slider(ui, "Color",    &g.saturation, 0,   2, "%.2f")
 				debug_ui.slider(ui, "Warmth",   &g.warmth,     -1,  1, "%+.2f")

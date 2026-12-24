@@ -98,11 +98,16 @@ write_and_read_region :: proc(t: ^testing.T) {
 	for &type, i in cover_before { type = Cover((i / 700 + i % COVER_STRIDE / 9) % len(Cover)) }
 	cover_compressed, _ := cover_compress(cover_before, context.temp_allocator)
 
+	colors_before, colors_after := new(Tile_Colors, context.temp_allocator), new(Tile_Colors, context.temp_allocator)
+	for &b, i in colors_before { b = u8(i * i / 50) }
+	colors_compressed, _ := tile_colors_compress(colors_before, context.temp_allocator)
+
 	writer, open_err := writer_open(PATH, {min_level = 9, max_level = 9, height_offset = -1000, height_scale = 0.2})
 	defer writer_destroy(&writer)
 	testing.expect_value(t, open_err, nil)
 	testing.expect_value(t, writer_add(&writer, tile, .Heights, compressed), nil)
 	testing.expect_value(t, writer_add(&writer, tile, .Cover, cover_compressed), nil)
+	testing.expect_value(t, writer_add(&writer, tile, .Colors, colors_compressed), nil)
 	testing.expect_value(t, writer_add(&writer, tile, .Airports, transmute([]u8)string("an airport")), nil)
 	testing.expect_value(t, writer_finish(&writer, "from a test"), nil)
 	defer os.remove(PATH)
@@ -115,6 +120,8 @@ write_and_read_region :: proc(t: ^testing.T) {
 	testing.expect(t, region_has(region, tile, .Cover) && !region_has(region, {}, .Cover))
 	testing.expect_value(t, region_read_cover(region, tile, cover_after), nil)
 	testing.expect(t, cover_before^ == cover_after^)
+	testing.expect_value(t, region_read_colors(region, tile, colors_after), nil)
+	testing.expect(t, colors_before^ == colors_after^)
 	text, text_err := region_read_airports(region, tile, context.temp_allocator)
 	testing.expect_value(t, text_err, nil)
 	testing.expect_value(t, text, "an airport")
@@ -143,7 +150,7 @@ write_and_read_region :: proc(t: ^testing.T) {
 // The Earth that is built into the game: complete, and recognizable.
 @(test)
 world_is_like_the_real_one :: proc(t: ^testing.T) {
-	world, err := region_open_memory(#load("../assets/world.terrain"))
+	world, err := region_open_memory(#load("../assets/earth/world.terrain"))
 	testing.expect_value(t, err, nil)
 	defer region_close(&world)
 	testing.expect_value(t, len(world.tiles), 6 * (1 + 4 + 16 + 64))
@@ -175,7 +182,7 @@ world_is_like_the_real_one :: proc(t: ^testing.T) {
 
 @(test)
 colors_are_at_the_right_place :: proc(t: ^testing.T) {
-	blocks, err := world_colors_decompress(#load("../assets/world_colors.bin"))
+	blocks, err := world_colors_decompress(#load("../assets/earth/world_colors.bin"))
 	defer delete(blocks)
 	testing.expect(t, err == nil)
 	if err != nil { return }

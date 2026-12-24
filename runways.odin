@@ -74,7 +74,7 @@ Runway_Layer :: enum u32 {
 	Crossing, // once more where it crosses a shorter one, without the lines at its edges
 }
 
-WORLD_AIRPORTS :: #load("assets/airports.txt", string)
+WORLD_AIRPORTS :: #load("assets/earth/airports.txt", string)
 
 RUNWAY_DISTANCE :: 40_000 // m. Further away, the terrain doesn't fit them anymore.
 

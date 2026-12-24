@@ -31,6 +31,11 @@ make_data() {
 build_game() {
 	out="$1"
 	shift
+	# Without Git LFS, git leaves a small text there that says where the file is.
+	if [ "$(head -c 7 assets/earth/materials.bin)" = version ]; then
+		echo "assets/earth/materials.bin is not here yet. Install git-lfs, and then: git lfs install && git lfs pull" >&2
+		exit 1
+	fi
 	mkdir -p build/shaders
 	for shader in shaders/*.slang; do
 		compile_shader "$shader" "build/shaders/$(basename "$shader" .slang).spv"

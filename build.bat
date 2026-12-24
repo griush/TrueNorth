@@ -76,6 +76,11 @@ exit /b 0
 
 rem Makes the file %1, with %flags%. Those are not an argument, because cmd would split -define:BUNDLE=true at the =.
 :build_game
+rem Without Git LFS, git leaves a small text there that says where the file is.
+findstr /b /c:"version https://git-lfs" assets\earth\materials.bin >nul && (
+	echo assets\earth\materials.bin is not here yet. Install git-lfs, and then: git lfs install, git lfs pull
+	exit /b 1
+)
 for %%s in (shaders\*.slang) do (
 	call :compile_shader %%s build\shaders\%%~ns.spv
 	if errorlevel 1 exit /b 1
