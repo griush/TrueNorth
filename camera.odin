@@ -161,7 +161,10 @@ Follows a plane from behind. `direction` is where the camera flies towards, and 
 It turns towards the nose with a delay, so that you see the plane rotate instead of the world. The horizon
 always stays level. The plane's position is followed exactly: any delay there would look like shaking.
 
-`look` turns the view around the plane, for looking to the sides or behind: -1 to 1, right and up.
+`look` turns the view around the plane, for looking to the sides or behind: radians, right and up. It's added to the direction of the
+plane, so when the plane turns, you still see the same side of it.
+
+This only moves the camera. After it, `camera_stay_above` may move it too, and then `camera_aim` turns it.
 */
 camera_chase :: proc(camera: ^Camera, direction: ^[3]f64, plane: flight.State, look: [2]f64, dt: f64) {
 	nose := flight.nose(plane)
@@ -174,27 +177,37 @@ camera_chase :: proc(camera: ^Camera, direction: ^[3]f64, plane: flight.State, l
 	up := earth.axes(plane.position).up
 	view_direction := look_around(direction^, up, look)
 	camera.position = plane.position - view_direction * CHASE_DISTANCE + up * CHASE_HEIGHT
+}
 
-	// Look at a point a bit above the plane, which leaves it just below the center of the screen.
-	view := linalg.normalize(plane.position + up * CHASE_HEIGHT / 2 - camera.position)
-	here := earth.axes(camera.position)
+// Looks at a point a bit above the plane, which leaves it just below the center of the screen.
+camera_aim :: proc(camera: ^Camera, plane: flight.State) {
+	target := plane.position + earth.axes(plane.position).up * CHASE_HEIGHT / 2
+	view   := linalg.normalize(target - camera.position)
+	here   := earth.axes(camera.position)
 	camera.heading = earth.heading(here, view)
 	camera.pitch   = math.asin(clamp(linalg.dot(view, here.up), -1, 1))
+}
+
+/*
+Turns the view around the plane for as long as a stick or key is held: `turn` is from -1 to 1, right and up. Letting go leaves it there,
+because the stick is a speed and not an angle.
+*/
+camera_turn :: proc(look: ^[2]f64, turn: [2]f64, dt: f64) {
+	SPEED  :: 2.0 // radians/s
+	LOOK_Y :: 1.4 // radians: almost straight up or down
+	look.x = math.remainder(look.x + turn.x * SPEED * dt, math.TAU) // round and round, without growing forever
+	look.y = clamp(look.y + turn.y * SPEED * dt, -LOOK_Y, LOOK_Y)
 }
 
 // Only the elevation is limited, so that it never goes over the top.
 @(private="file")
 look_around :: proc(direction, up: [3]f64, look: [2]f64) -> [3]f64 {
-	LOOK_X :: math.PI       // radians: straight behind
-	LOOK_Y :: math.PI * 0.4
-
 	if look == 0 { return direction }
 	sin_elevation := clamp(linalg.dot(direction, up), -1, 1)
 	flat          := linalg.normalize0(direction - up * sin_elevation)
 	right         := linalg.cross(flat, up)
-	turn          := look.x * LOOK_X
-	flat           = flat * math.cos(turn) + right * math.sin(turn)
-	elevation     := clamp(math.asin(sin_elevation) + look.y * LOOK_Y, -1.5, 1.5)
+	flat           = flat * math.cos(look.x) + right * math.sin(look.x)
+	elevation     := clamp(math.asin(sin_elevation) + look.y, -1.5, 1.5)
 	return flat * math.cos(elevation) + up * math.sin(elevation)
 }
 

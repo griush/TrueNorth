@@ -142,6 +142,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 	graphics := graphics_default()
 	camera   := Camera{near = 0.1}
 	chase_direction: [3]f64
+	chase_look: [2]f64 // radians, right and up
 	last_start: int
 	free_camera := false
 	title_age: f64
@@ -205,7 +206,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			input.set_lever(controls, Action.Throttle, sim.controls.throttle)
 			input.set_lever(controls, Action.Trim, (sim.controls.trim + 1) / 2)
 			chase_direction = flight.nose(plane)
-			camera_chase(&camera, &chase_direction, plane, 0, 0)
+			camera_chase(&camera, &chase_direction, plane, chase_look, 0)
 			free_camera     = free_camera && sim.stopped // nobody has to fly it, so keep looking around
 		}
 
@@ -216,10 +217,12 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 				camera_fly(&camera, window, earth.height(camera.position) - ground_height(&ground, camera.position), dt)
 			}
 		} else {
-			look := [2]f64{input.value(controls, Action.Look_X), input.value(controls, Action.Look_Y)}
-			camera_chase(&camera, &chase_direction, plane, look, dt)
+			camera_turn(&chase_look, {input.value(controls, Action.Look_X), input.value(controls, Action.Look_Y)}, dt)
+			if input.pressed(controls, Action.Look_Reset) { chase_look = 0 }
+			camera_chase(&camera, &chase_direction, plane, chase_look, dt)
 		}
 		camera_stay_above(&camera, &ground, graphics.sea)
+		if !free_camera { camera_aim(&camera, plane) }
 
 		// Our only instruments, as there is no cockpit.
 		title_age += dt

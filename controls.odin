@@ -18,8 +18,9 @@ Action :: enum {
 	Brake,    // 1 is all the way
 	Flaps_Down, // one step
 	Flaps_Up,
-	Look_X,   // positive is right
+	Look_X,   // turns the chase camera around the plane. Positive is right
 	Look_Y,   // positive is up
+	Look_Reset, // behind the plane again
 	Switch_Camera,
 	Restart,
 }
@@ -36,6 +37,7 @@ ACTION_KINDS := [Action]input.Kind{
 	.Flaps_Up      = .Button,
 	.Look_X        = .Axis,
 	.Look_Y        = .Axis,
+	.Look_Reset    = .Button,
 	.Switch_Camera = .Button,
 	.Restart       = .Button,
 }
