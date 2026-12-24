@@ -47,8 +47,8 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	float height  = max(f->height, 0.5);
 	float steps   = asinh(sea->reach / height);
 	float radius  = height * sinh(ring * steps);
-	float angle   = sea->middle + (spoke * 2 - 1) * sea->width;
-	float spacing = max(sqrt(radius * radius + height * height) * steps / RINGS, radius * 2 * sea->width / SPOKES);
+	float angle   = f->view_middle + (spoke * 2 - 1) * f->view_width;
+	float spacing = max(sqrt(radius * radius + height * height) * steps / RINGS, radius * 2 * f->view_width / SPOKES);
 
 	// The Earth is round. Aim a bit lower for that, and then look exactly where we hit the sea.
 	float3 direction = (f->east * sin(angle) + f->north * cos(angle)) * radius - f->local_up * (height + radius * radius / (2 * EARTH_RADIUS));
@@ -94,7 +94,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 	// Land that is lower than the sea stays dry, but waves may go up the beach.
 	float beach = 5 + 4 * f->sea->wave_height * (1 + 0.5 * sin(f->sea->time * 0.9 + ground_waves(f, input.relative, 32) * 3));
 	float thin  = smoothstep(beach, beach * 0.3, input.coast); // the film of water that runs up the sand
-	if (thin <= 0) discard;
+	if (thin <= 0) return 0; // `discard` would be slower: then the GPU can't skip what is behind a mountain
 
 	float offshore = max(-input.coast, 0);
 	float calm     = saturate(offshore / 60) * 0.65 + 0.35;
@@ -117,5 +117,5 @@ float4 fragment_main(Varyings input) : SV_Target {
 	surface.opacity += dirt;
 
 	// Air is already in front of what is below, and `opacity` only adds it for our part.
-	return float4(through_air(f, surface.light + glow, input.relative, 6), surface.opacity * thin);
+	return float4(through_air(f, surface.light + glow, input.relative), surface.opacity * thin);
 }

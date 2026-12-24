@@ -269,7 +269,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 		}
 	}
 
-	return float4(through_air(f, light, input.relative, 6), 1);
+	return float4(through_air(f, light, input.relative), 1);
 }
 
 // For shadows: how high it is, seen from above. See shadows.odin.

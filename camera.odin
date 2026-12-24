@@ -47,6 +47,29 @@ camera_extent :: proc(camera: Camera, aspect: f64) -> [2]f64 {
 	return {y * aspect, y}
 }
 
+// Which directions are on the screen, as an angle from north to east and how far that goes to both sides.
+visible_directions :: proc(camera: Camera, axes: earth.Axes, aspect: f64) -> (middle, width: f32) {
+	look   := camera_axes(camera)
+	extent := camera_extent(camera, aspect)
+	// If we see the point above or below us, or nearly, it's all directions.
+	MARGIN :: 0.1
+	for pole in ([2][3]f64{axes.up, -axes.up}) {
+		ahead := linalg.dot(pole, look.forward)
+		if ahead > 0 && abs(linalg.dot(pole, look.right)) < ahead * extent.x + MARGIN && abs(linalg.dot(pole, look.up)) < ahead * extent.y + MARGIN {
+			return f32(camera.heading), math.PI
+		}
+	}
+	furthest := 0.0
+	for x in ([2]f64{-1, 1}) {
+		for y in ([2]f64{-1, 1}) {
+			corner := look.forward + look.right * extent.x * x + look.up * extent.y * y
+			angle  := earth.heading(axes, corner) - camera.heading
+			furthest = max(furthest, abs(math.remainder(angle, math.TAU)))
+		}
+	}
+	return f32(camera.heading), f32(min(furthest + 0.05, math.PI)) // a bit more, as waves also move sideways
+}
+
 /*
 Takes a position relative to the camera to the screen. The GPU divides x, y and z by w, which we set to
 the distance along `forward`: that is what makes far things small.

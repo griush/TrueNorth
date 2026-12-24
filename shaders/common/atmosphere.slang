@@ -1,6 +1,7 @@
 module atmosphere;
 
 import frame;
+import bindless;
 import numbers;
 import shadow;
 
@@ -102,6 +103,9 @@ float3 sky_at(Frame_Constants *f, float height, float slope) {
 // From all stars together, and from the air itself, which glows a little. About 1 / 150 of the light of a full Moon.
 public static const float3 NIGHT_SKY = float3(3.0e-7, 3.3e-7, 3.6e-7);
 
+// How bright that is from the camera, without what the air does to it. It's in the air itself, so in space there is less.
+public float3 night_sky(Frame_Constants *f) { return NIGHT_SKY / PI * exp(-max(f->height - 80000, 0) / 10000); }
+
 // By day, moonlight is too weak to matter.
 public bool is_dark(float sun_slope) { return sun_slope < 0.05; }
 
@@ -121,70 +125,25 @@ public struct Air {
 	public float3 transmitted; // part of what is behind it that still reaches us
 };
 
-/*
-Looking from the camera in this direction (length 1), up to this distance. More steps are more precise, but slower.
-With `shadows`, air behind a mountain stays dark. Together with the lit air next to it, that makes beams of light.
-*/
-public Air look_through(Frame_Constants *frame, float3 direction, float distance, int steps = 12, bool shadows = true) {
-	Air result;
-	result.light       = 0;
-	result.transmitted = 1;
+// A line of sight that starts at the camera. `go` follows it, and adds up what the air does on the way.
+public struct Line_Of_Sight {
+	Frame_Constants *frame = nullptr;
+	float3 direction = 0;
+	float  height = 0, radius = 0, slope = 0; // where it starts, and how much it goes up there
+	float  sun_slope = 0, sun_angle = 0, moon_slope = 0, moon_angle = 0;
+	float  rayleigh_phase = 0, mie_phase = 0;
+	bool   shadows = false, dark = false;
+	float2 above_shadow = 0; // where we are now
+	float3 air = 0;          // that is behind us
 
-	float3 stretched = stretch(direction);
-	float  scale     = length(stretched);
-	stretched       /= scale;
-	distance        *= scale;
+	public float  scale = 1; // from meters to stretched meters
+	public float  start = 0; // where the atmosphere starts and ends. In stretched meters, like all distances here.
+	public float  end   = 0;
+	public float3 light = 0; // that reaches the camera from the way until now
 
-	float  height    = frame->stretched_height;
-	float  r         = frame->stretched_radius;
-	float  slope     = dot(stretched, frame->stretched_up);
-	float3 sun       = normalize(stretch(frame->sun_direction));
-	float  sun_slope = dot(sun, frame->stretched_up);
-	float  sun_angle = dot(stretched, sun);
-	float3 moon       = normalize(stretch(frame->moon_direction));
-	float  moon_slope = dot(moon, frame->stretched_up);
-	float  moon_angle = dot(stretched, moon);
+	public float3 passed() { return transmitted(air); }
 
-	// From space, continue from the point where we enter the atmosphere. Otherwise distances would be so
-	// large that heights are off by a kilometer.
-	if (height > TOP) {
-		shadows = false;
-		float3 closest = (frame->stretched_up - stretched * slope) * r; // to the center, on our line
-		float  c       = length(closest);
-		if (slope >= 0 || c >= RADIUS + TOP) { return result; }
-		float half_way = sqrt((RADIUS + TOP - c) * (RADIUS + TOP + c));
-		distance -= -r * slope - half_way;
-		height    = TOP;
-		r         = RADIUS + TOP;
-		slope     = -half_way / r;
-		sun_slope = dot(sun, closest - stretched * half_way) / r;
-		moon_slope = dot(moon, closest - stretched * half_way) / r;
-	}
-
-	// Until we leave it again, or hit something.
-	float b   = r * slope;
-	float end = min(-b + sqrt(max(b * b + (TOP - height) * (r + RADIUS + TOP), 0)), distance);
-	if (end <= 0) { return result; }
-
-	const float G = 0.76; // how much Mie scattering prefers going forward
-	float rayleigh_phase = 3 / (16 * PI) * (1 + sun_angle * sun_angle);
-	float mie_phase      = 3 / (8 * PI) * (1 - G * G) * (1 + sun_angle * sun_angle)
-	                     / ((2 + G * G) * pow(1 + G * G - 2 * G * sun_angle, 1.5));
-
-	// Beams only show when the Sun is low. Otherwise looking up shadows is a waste of time.
-	shadows = shadows && frame->shadows->show_terrain != 0 && sun_slope > -0.05 && sun_slope < 0.4;
-	bool dark = is_dark(sun_slope);
-
-	// Short steps where it matters most: close to us, or at the end if we look down from high up, as most air is
-	// near the ground.
-	float at_end = smoothstep(3000, 20000, height - height_after(height, slope, end));
-
-	float3 air   = 0;
-	float2 above_shadow = shadows ? shadow_edge(frame->shadows, 0) : 0;
-	for (int i = 0; i < steps; i++) {
-		float from = float(i) / steps, to = float(i + 1) / steps;
-		from = lerp(from * from, from * (2 - from), at_end) * end;
-		to   = lerp(to * to, to * (2 - to), at_end) * end;
+	[mutating] public void go(float from, float to) {
 		float t = (from + to) / 2;
 
 		float  h     = max(height_after(height, slope, t), 0);
@@ -192,8 +151,7 @@ public Air look_through(Frame_Constants *frame, float3 direction, float distance
 		float3 above = transmitted(air + here / 2);
 
 		// The Sun's slope also changes along the way, as the Earth curves.
-		float s = (r * sun_slope + t * sun_angle) / (RADIUS + h);
-		s = clamp(s, -1, 1);
+		float  s        = clamp((radius * sun_slope + t * sun_angle) / (RADIUS + h), -1, 1);
 		float3 sunlight = sunlight_at(frame, h, s);
 		float3 around   = sky_at(frame, h, s);
 		around += (around + sunlight * max(s, 0)) * GROUND_REFLECTS;
@@ -209,25 +167,163 @@ public Air look_through(Frame_Constants *frame, float3 direction, float distance
 			}
 			sunlight *= lit / PIECES;
 		}
-		result.light += above * sunlight * (RAYLEIGH * here.x * rayleigh_phase + MIE * here.y * mie_phase);
+		light += above * sunlight * (RAYLEIGH * here.x * rayleigh_phase + MIE * here.y * mie_phase);
 
 		if (dark) {
-			float  m         = clamp((r * moon_slope + t * moon_angle) / (RADIUS + h), -1, 1);
+			float  m         = clamp((radius * moon_slope + t * moon_angle) / (RADIUS + h), -1, 1);
 			float3 moonlight = sunlight_at(frame, h, m) * (3 / (16 * PI) * (1 + moon_angle * moon_angle)) + sky_at(frame, h, m) / (2 * PI);
-			result.light += above * moonlight * frame->moon_light * (RAYLEIGH * here.x + MIE * here.y);
+			light += above * moonlight * frame->moon_light * (RAYLEIGH * here.x + MIE * here.y);
 		}
-		result.light += above * (around + NIGHT_SKY) * (RAYLEIGH * here.x + MIE * here.y) / (2 * PI);
+		light += above * (around + NIGHT_SKY) * (RAYLEIGH * here.x + MIE * here.y) / (2 * PI);
 		air += here;
 	}
-	result.transmitted = transmitted(air);
-	return result;
+};
+
+/*
+In this direction (length 1). With `shadows`, air behind a mountain stays dark. Together with the lit air next to it, that makes
+beams of light.
+*/
+public Line_Of_Sight line_of_sight(Frame_Constants *frame, float3 direction, bool shadows) {
+	Line_Of_Sight line = {};
+	line.frame     = frame;
+	line.direction = direction;
+
+	float3 stretched = stretch(direction);
+	line.scale       = length(stretched);
+	stretched       /= line.scale;
+
+	float3 sun  = normalize(stretch(frame->sun_direction));
+	float3 moon = normalize(stretch(frame->moon_direction));
+	line.height     = frame->stretched_height;
+	line.radius     = frame->stretched_radius;
+	line.slope      = dot(stretched, frame->stretched_up);
+	line.sun_slope  = dot(sun, frame->stretched_up);
+	line.sun_angle  = dot(stretched, sun);
+	line.moon_slope = dot(moon, frame->stretched_up);
+	line.moon_angle = dot(stretched, moon);
+
+	// From space, continue from the point where we enter the atmosphere. Otherwise distances would be so
+	// large that heights are off by a kilometer.
+	if (line.height > TOP) {
+		shadows = false;
+		float3 closest = (frame->stretched_up - stretched * line.slope) * line.radius; // to the center, on our line
+		float  c       = length(closest);
+		if (line.slope >= 0 || c >= RADIUS + TOP) { return line; }
+		float half_way  = sqrt((RADIUS + TOP - c) * (RADIUS + TOP + c));
+		line.start      = -line.radius * line.slope - half_way;
+		line.height     = TOP;
+		line.radius     = RADIUS + TOP;
+		line.slope      = -half_way / line.radius;
+		line.sun_slope  = dot(sun,  closest - stretched * half_way) / line.radius;
+		line.moon_slope = dot(moon, closest - stretched * half_way) / line.radius;
+	}
+	float b  = line.radius * line.slope;
+	line.end = -b + sqrt(max(b * b + (TOP - line.height) * (line.radius + RADIUS + TOP), 0)); // from `start`
+
+	const float G = 0.76; // how much Mie scattering prefers going forward
+	float angle = line.sun_angle;
+	line.rayleigh_phase = 3 / (16 * PI) * (1 + angle * angle);
+	line.mie_phase      = 3 / (8 * PI) * (1 - G * G) * (1 + angle * angle) / ((2 + G * G) * pow(1 + G * G - 2 * G * angle, 1.5));
+
+	// Beams only show when the Sun is low. Otherwise looking up shadows is a waste of time.
+	line.shadows = shadows && frame->shadows->show_terrain != 0 && line.sun_slope > -0.05 && line.sun_slope < 0.4;
+	line.dark    = is_dark(line.sun_slope);
+	if (line.shadows) line.above_shadow = shadow_edge(frame->shadows, 0);
+	return line;
+}
+
+// All air in this direction, up to this distance. More steps are more precise, but slower.
+public Air look_through(Frame_Constants *frame, float3 direction, float distance, int steps = 12, bool shadows = true) {
+	Line_Of_Sight line = line_of_sight(frame, direction, shadows);
+	float end = min(distance * line.scale - line.start, line.end);
+	if (end <= 0) return { 0, 1 };
+
+	// Short steps where it matters most: close to us, or at the end if we look down from high up, as most air is
+	// near the ground.
+	float at_end = smoothstep(3000, 20000, line.height - height_after(line.height, line.slope, end));
+	for (int i = 0; i < steps; i++) {
+		float from = float(i) / steps, to = float(i + 1) / steps;
+		line.go(lerp(from * from, from * (2 - from), at_end) * end, lerp(to * to, to * (2 - to), at_end) * end);
+	}
+	return { line.light, line.passed() };
+}
+
+/*
+Following the light for every pixel would take most of the frame. But air changes slowly from one place to the next, so
+shaders/air.slang does it once per frame for a coarse grid: AIR_GRID columns over the screen, with places further and further
+away in each. For a pixel we mix the closest ones. This is called a "froxel" volume, from "frustum" and "voxel".
+
+`air_length` is where a column ends: always further than the ground. Mixing only works if neighbors have about the same length, so
+it can't just stop at the ground. Next to the horizon that would jump from a few kilometers to hundreds, and show as a line.
+*/
+public float air_length(Frame_Constants *f, float3 direction) {
+	return 1 / (1 / f->air_reach + max(-dot(direction, f->local_up), 0) / (4 * (max(f->height, 0) + 8000)));
+}
+
+// From 0 to 1 along a column, for a place from 0 to AIR_GRID.z. Most of them are close to us.
+public float air_place(float slice) {
+	float s = slice / AIR_GRID.z;
+	return s * s * s;
+}
+
+Air air_in_slice(Frame_Constants *f, float2 at, int slice) {
+	if (slice == 0) return { 0, 1 }; // right at the camera
+	int2   tile = int2((slice - 1) % AIR_TILES.x, (slice - 1) / AIR_TILES.x);
+	float2 uv   = (tile * AIR_GRID.xy + at) / (AIR_TILES * AIR_GRID.xy);
+	return { sample_texture_mipmap(f->air_light, Sampler.Linear_Clamp, uv, 0).rgb, sample_texture_mipmap(f->air_passed, Sampler.Linear_Clamp, uv, 0).rgb };
+}
+
+// Between the camera and a place on the screen, `relative` to it.
+public Air air_until(Frame_Constants *f, float3 relative) {
+	float  distance  = length(relative);
+	float3 direction = relative / distance;
+	if (f->air_reach <= 0) return look_through(f, direction, distance, 6); // from space
+
+	float2 screen = float2(dot(relative, f->right) / dot(f->right, f->right), dot(relative, f->up) / dot(f->up, f->up)) / dot(relative, f->forward);
+	float2 at     = saturate(screen * float2(0.5, -0.5) + 0.5) * (AIR_GRID.xy - 1) + 0.5; // the outer columns are exactly at the edges
+	float  part   = saturate(distance / air_length(f, direction));
+	int    slice  = min(int(pow(part, 1.0 / 3) * AIR_GRID.z), AIR_GRID.z - 1);
+	float  near   = air_place(slice), far = air_place(slice + 1);
+	float  mix    = saturate((part - near) / (far - near));
+	Air a = air_in_slice(f, at, slice), b = air_in_slice(f, at, slice + 1);
+	return { lerp(a.light, b.light, mix), lerp(a.transmitted, b.transmitted, mix) };
 }
 
 // What is left of light from this place, relative to the camera, and what the air on the way adds.
-public float3 through_air(Frame_Constants *f, float3 light, float3 relative, int steps = 12) {
-	float distance = length(relative);
-	Air   air      = look_through(f, relative / distance, distance, steps);
+public float3 through_air(Frame_Constants *f, float3 light, float3 relative) {
+	Air air = air_until(f, relative);
 	return light * air.transmitted + air.light;
+}
+
+/*
+The sky is an image with all directions on the screen: left to right around us, and top to bottom from straight up to the horizon.
+Most rows are close to the horizon, as most changes there.
+*/
+float horizon_angle(Frame_Constants *f) { return -acos(min(RADIUS / f->stretched_radius, 1)); }
+
+public float3 sky_direction(Frame_Constants *f, float2 at) {
+	float angle   = f->view_middle + (at.x * 2 - 1) * f->view_width;
+	float horizon = horizon_angle(f);
+	float height  = lerp(horizon, PI / 2, (1 - at.y) * (1 - at.y));
+	float3 up = f->stretched_up, north = cross(up, f->east);
+	float3 stretched = (f->east * sin(angle) + north * cos(angle)) * cos(height) + up * sin(height);
+	return normalize(stretched / stretch(1));
+}
+
+float2 sky_place(Frame_Constants *f, float3 direction) {
+	float3 d = normalize(stretch(direction));
+	float3 up = f->stretched_up, north = cross(up, f->east);
+	float angle   = atan2(dot(d, f->east), dot(d, north)) - f->view_middle;
+	angle -= 2 * PI * round(angle / (2 * PI));
+	float horizon = horizon_angle(f);
+	float height  = (asin(clamp(dot(d, up), -1, 1)) - horizon) / (PI / 2 - horizon);
+	return float2(saturate(angle / f->view_width * 0.5 + 0.5), 1 - sqrt(saturate(height)));
+}
+
+// Light of the air in a direction where nothing is behind it but space, and of the faintest stars.
+public float3 empty_sky(Frame_Constants *f, float3 direction) {
+	float2 at = (sky_place(f, direction) * (SKY_SIZE - 1) + 0.5) / SKY_SIZE;
+	return sample_texture_mipmap(f->air_sky, Sampler.Linear_Clamp, at, 0).rgb;
 }
 
 /*

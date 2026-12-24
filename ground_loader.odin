@@ -95,19 +95,10 @@ ground_load :: proc(ground: ^Ground, slot: ^Slot, out: ^Terrain_Tile) -> terrain
 		ground_blend_with_world(ground, header, slot.tile, &out.heights, &out.shore) or_return
 	}
 
-	lowest, highest := terrain.NO_DATA, u16(0)
-	for h in out.heights {
-		if h != terrain.NO_DATA { lowest, highest = min(lowest, h), max(highest, h) }
-	}
-	low, high := 0.0, 0.0
-	if lowest <= highest {
-		low, high = terrain.sample_to_height(header, lowest), terrain.sample_to_height(header, highest)
-	}
-
+	low, high := ground_heights(header, &out.heights, 0, terrain.QUADS)
 	middle := terrain.tile_location(slot.tile, terrain.QUADS / 2)
 	middle.height = (low + high) / 2
 	slot.center = earth.position(middle)
-	slot.radius = 0
 	for y in 0..<TILE_POINTS {
 		for x in 0..<TILE_POINTS {
 			position := earth.position(terrain.tile_location(slot.tile, {f64(x), f64(y)} * QUADS_PER_CELL))
@@ -121,10 +112,6 @@ ground_load :: proc(ground: ^Ground, slot: ^Slot, out: ^Terrain_Tile) -> terrain
 				place := terrain.tile_location(slot.tile, {f64(x), f64(y)} * QUADS_PER_CELL)
 				out.detail[i] = f32(math.smoothstep(0.0, 1.0, ground_edge_distance(ground, place) / BLEND_DISTANCE))
 			}
-			slot.radius = max(slot.radius,
-				linalg.distance(position + up * low,  slot.center),
-				linalg.distance(position + up * high, slot.center),
-			)
 		}
 	}
 
@@ -133,8 +120,46 @@ ground_load :: proc(ground: ^Ground, slot: ^Slot, out: ^Terrain_Tile) -> terrain
 	out.height_scale  = header.height_scale
 	out.spacing       = f32(spacing)
 	out.skirt         = f32(spacing * 2) // enough for slopes of 45 degrees, next to a tile that is one level coarser
-	slot.radius      += spacing * 2
+
+	for &quadrant, i in slot.quadrants {
+		quadrant = ground_sphere(header, slot.tile, &out.heights, [2]int{i % 2, i / 2} * QUADRANT_QUADS, QUADRANT_QUADS)
+	}
 	return nil
+}
+
+// The lowest and highest point of a part of a tile: `size` quads from `corner`.
+@(private="file")
+ground_heights :: proc(header: terrain.Header, heights: ^terrain.Heights, corner: [2]int, size: int) -> (low, high: f64) {
+	lowest, highest := terrain.NO_DATA, u16(0)
+	for y in corner.y..=corner.y + size {
+		for h in heights[terrain.sample_index(corner.x, y):][:size + 1] {
+			if h != terrain.NO_DATA { lowest, highest = min(lowest, h), max(highest, h) }
+		}
+	}
+	if lowest > highest { return 0, 0 }
+	return terrain.sample_to_height(header, lowest), terrain.sample_to_height(header, highest)
+}
+
+// Around the same part, with everything that is drawn there.
+@(private="file")
+ground_sphere :: proc(header: terrain.Header, tile: terrain.Tile, heights: ^terrain.Heights, corner: [2]int, size: int) -> (s: Sphere) {
+	low, high := ground_heights(header, heights, corner, size)
+	from   := [2]f64{f64(corner.x), f64(corner.y)}
+	middle := terrain.tile_location(tile, from + f64(size) / 2)
+	middle.height = (low + high) / 2
+	s.center = earth.position(middle)
+
+	STEPS :: 8
+	for y in 0..=STEPS {
+		for x in 0..=STEPS {
+			position := earth.position(terrain.tile_location(tile, from + [2]f64{f64(x), f64(y)} * f64(size) / STEPS))
+			up       := earth.axes(position).up
+			s.radius  = max(s.radius, linalg.distance(position + up * low, s.center), linalg.distance(position + up * high, s.center))
+		}
+	}
+	// For the skirts, and for the bottom of the sea.
+	s.radius += terrain.level_spacing(tile.level) * 2 + 13
+	return
 }
 
 @(private="file")

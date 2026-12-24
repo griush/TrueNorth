@@ -16,9 +16,9 @@ import "terrain"
 Real terrain: the whole Earth with little detail, which is part of the game, and region files in `data/`. See package terrain for
 how the Earth is divided in tiles.
 
-Each frame we start with the largest tiles, and replace every tile that is close by the 4 more detailed ones
-inside it, and so on. This "level of detail" makes triangles about equally large on the screen, near and far. Before a
-tile is replaced, its shape slowly changes into that of the other, so you don't see it happen.
+Each frame we start with the largest tiles, and replace every quarter of them that is close by a more detailed tile, and so on.
+This "level of detail" makes triangles about equally large on the screen, near and far. Before a tile is replaced, its shape
+slowly changes into that of the other, so you don't see it happen.
 
 Tiles are read from disk by other threads, so that flying never waits for them. Then we copy a few per frame to
 the graphics card. Until the detailed ones are there, we draw the coarse one. See also ground_loader.odin.
@@ -53,16 +53,20 @@ UPLOADS_PER_FRAME :: 8    // 3 MB
 LOADER_THREADS :: 4
 MAX_LOADING    :: 32   // at a time. When the view changes, we don't want to wait for a long queue of old tiles.
 
-// A tile is replaced by more detailed ones when it's closer than this many times its width.
+// A quadrant of a tile is replaced by a more detailed tile when it's closer than this many times the width of the whole tile.
 DETAIL_DISTANCE :: 1.2
 
 Slot :: struct {
 	tile:      terrain.Tile,
 	state:     Slot_State, // atomic: loader threads change it too
 	last_used: int,        // frame
-	// A sphere around the whole tile.
 	center:    [3]f64,
-	radius:    f64,
+	quadrants: [4]Sphere, // around each of its parts
+}
+
+Sphere :: struct {
+	center: [3]f64,
+	radius: f64,
 }
 
 Slot_State :: enum {
@@ -76,7 +80,7 @@ Slot_State :: enum {
 Draw :: struct {
 	slot:     int,
 	quadrant: int,
-	distance: f64, // of the tile to the camera
+	distance: f64, // to the camera
 }
 
 // Must match shaders/terrain.slang, which explains it.
@@ -239,18 +243,19 @@ ground_visit :: proc(ground: ^Ground, index: int, camera: [3]f64, focus: earth.L
 	slot  := &ground.slots[index]
 	tile  := slot.tile
 	width := terrain.level_spacing(tile.level) * terrain.QUADS
-	close := linalg.distance(slot.center, camera) - slot.radius < width * DETAIL_DISTANCE
 
 	focus_tile, _ := terrain.tile_at(focus, tile.level + 1)
 	for quadrant in 0..<4 {
 		child := terrain.Tile{tile.face, tile.level + 1, tile.x * 2 + u32(quadrant % 2), tile.y * 2 + u32(quadrant / 2)}
+		around := slot.quadrants[quadrant]
+		close  := linalg.distance(around.center, camera) - around.radius < width * DETAIL_DISTANCE
 		if (close || child == focus_tile) && ground_has(ground, child) {
 			if child_slot, ready := ground_request(ground, child); ready {
 				ground_visit(ground, child_slot, camera, focus)
 				continue
 			}
 		}
-		append(&ground.draws, Draw{index, quadrant, linalg.distance(slot.center, camera)})
+		append(&ground.draws, Draw{index, quadrant, linalg.distance(around.center, camera)})
 	}
 }
 
@@ -350,7 +355,7 @@ terrain_constants :: proc(ground: ^Ground, frame: gpu.Address, slot: int, center
 ground_draw :: proc(ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Address, camera: Camera, aspect: f64) {
 	gpu.cmd_set_pipeline(cmd, ground.pipeline)
 
-	// "Frustum culling": skip tiles that are completely outside of what the camera sees.
+	// "Frustum culling": skip what is completely outside of what the camera sees.
 	axes   := camera_axes(camera)
 	extent := camera_extent(camera, aspect)
 	planes := [4][3]f64{ // the sides of the view, pointing outwards
@@ -366,21 +371,17 @@ ground_draw :: proc(ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Addres
 	HIGHEST       :: 9000 // m, Mount Everest
 	beyond := math.acos(min(earth.POLE_RADIUS / camera_radius, 1)) + math.acos(f64(earth.POLE_RADIUS) / (earth.EQUATOR_RADIUS + HIGHEST))
 
-	outer: for i := 0; i < len(ground.draws); {
-		draw := ground.draws[i]
-		count := 1 // draw neighboring quadrants together
-		for i + count < len(ground.draws) && ground.draws[i + count] == {draw.slot, draw.quadrant + count, draw.distance} { count += 1 }
-		i += count
-
-		slot   := ground.slots[draw.slot]
-		center := slot.center - camera.position
+	outer: for draw in ground.draws {
+		slot   := &ground.slots[draw.slot]
+		around := slot.quadrants[draw.quadrant]
 		for plane in planes {
-			if linalg.dot(center, plane) > slot.radius { continue outer }
+			if linalg.dot(around.center - camera.position, plane) > around.radius { continue outer }
 		}
-		tile_distance := linalg.length(slot.center)
-		tile_angle    := math.acos(clamp(linalg.dot(slot.center / tile_distance, camera_up), -1, 1))
-		if tile_angle - math.asin(min(slot.radius / tile_distance, 1)) > beyond { continue }
-		constants := terrain_constants(ground, frame, draw.slot, center)
+		distance := linalg.length(around.center)
+		angle    := math.acos(clamp(linalg.dot(around.center / distance, camera_up), -1, 1))
+		if angle - math.asin(min(around.radius / distance, 1)) > beyond { continue }
+
+		constants := terrain_constants(ground, frame, draw.slot, slot.center - camera.position)
 		// The one it's a part of is always in memory, as we came from it.
 		if slot.tile.level > 0 {
 			if parent, found := ground.loaded[terrain.tile_parent(slot.tile)]; found {
@@ -390,7 +391,7 @@ ground_draw :: proc(ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Addres
 			}
 		}
 		gpu.cmd_push_constants(cmd, &constants)
-		gpu.cmd_draw_indexed(cmd, ground.indices, draw.quadrant * QUADRANT_INDICES, count * QUADRANT_INDICES)
+		gpu.cmd_draw_indexed(cmd, ground.indices, draw.quadrant * QUADRANT_INDICES, QUADRANT_INDICES)
 	}
 }
 
@@ -409,20 +410,21 @@ ground_draw_from_above :: proc(
 		draw := draw
 		draw.distance = 0
 		tile := ground.slots[draw.slot].tile
-		for tile.level > 0 && terrain.level_spacing(tile.level) < pixel / 2 {
+		for tile.level > 0 && terrain.level_spacing(tile.level) < pixel {
 			quadrant := int(tile.x % 2 + tile.y % 2 * 2)
 			tile = terrain.tile_parent(tile)
 			draw.slot, draw.quadrant = ground.loaded[tile] or_break, quadrant // always there, as we came from it
 		}
 		if draw in drawn { continue }
 		drawn[draw] = true
-		slot := ground.slots[draw.slot]
-		from := slot.center - center
-		if abs(linalg.dot(from, axes.east))  > half_size + slot.radius { continue }
-		if abs(linalg.dot(from, axes.north)) > half_size + slot.radius { continue }
+		slot   := &ground.slots[draw.slot]
+		around := slot.quadrants[draw.quadrant]
+		from   := around.center - center
+		if abs(linalg.dot(from, axes.east))  > half_size + around.radius { continue }
+		if abs(linalg.dot(from, axes.north)) > half_size + around.radius { continue }
 		// Not the other side of the Earth.
-		if linalg.dot(from, axes.up) < -earth.POLE_RADIUS / 2 - slot.radius { continue }
-		constants := terrain_constants(ground, frame, draw.slot, from)
+		if linalg.dot(from, axes.up) < -earth.POLE_RADIUS / 2 - around.radius { continue }
+		constants := terrain_constants(ground, frame, draw.slot, slot.center - center)
 		gpu.cmd_push_constants(cmd, &constants)
 		gpu.cmd_draw_indexed(cmd, ground.indices, draw.quadrant * QUADRANT_INDICES, QUADRANT_INDICES)
 	}

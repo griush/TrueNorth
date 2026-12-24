@@ -88,10 +88,14 @@ float4 fragment_main(Varyings input) : SV_Target {
 		if (coverage > 0) light += coverage * moon_light(f, direction, pixel);
 	}
 
-	// The faintest stars are too many to see apart, and the air up there glows.
-	if (distance < 0) light += NIGHT_SKY / PI * exp(-max(f->height - 80000, 0) / 10000);
+	if (distance > 0) return float4(through_air(f, light, relative), 1);
 
-	float reach = distance > 0 ? distance * length(input.direction) : 1e12;
-	Air air = look_through(f, direction, reach);
-	return float4(light * air.transmitted + air.light, 1);
+	light += night_sky(f);
+	if (f->air_reach <= 0) {
+		Air air = look_through(f, direction, 1e12);
+		return float4(light * air.transmitted + air.light, 1);
+	}
+	float3 sky = empty_sky(f, direction);
+	if (any(light > night_sky(f))) sky += (light - night_sky(f)) * look_through(f, direction, 1e12, 12, false).transmitted;
+	return float4(sky, 1);
 }

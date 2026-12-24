@@ -57,8 +57,6 @@ Sea :: struct {
 	roughness:   f32,
 	foam:        f32,
 	reach:       f32,
-	middle:      f32,
-	width:       f32,
 	mirror:      u32,
 	use_mirror:  f32,
 }
@@ -225,7 +223,6 @@ sea_update :: proc(
 	sea.reach       = f32(s.reach)
 	sea.mirror      = gpu.texture_index(s.device, s.mirror)
 	sea.use_mirror  = f32(1 - math.smoothstep(15_000.0, 40_000.0, height))
-	sea.middle, sea.width = sea_directions(camera, axes, aspect_ratio(frame.size))
 
 	// The sky as seen from the water.
 	low := camera
@@ -251,27 +248,4 @@ sea_draw :: proc(s: ^Sea_Renderer, cmd: ^gpu.Command_Buffer, frame: gpu.Address)
 	gpu.cmd_set_pipeline(cmd, s.surface_pipeline)
 	gpu.cmd_push_constants(cmd, &constants)
 	gpu.cmd_draw_indexed(cmd, s.indices, 0, RINGS * SPOKES * 6)
-}
-
-// Which directions are on the screen, as an angle from north to east and how far that goes to both sides.
-@(private="file")
-sea_directions :: proc(camera: Camera, axes: earth.Axes, aspect: f64) -> (middle, width: f32) {
-	look   := camera_axes(camera)
-	extent := camera_extent(camera, aspect)
-	// If we see the point below us, or nearly, it's all directions.
-	below := -axes.up
-	ahead := linalg.dot(below, look.forward)
-	MARGIN :: 0.1
-	if ahead > 0 && abs(linalg.dot(below, look.right)) < ahead * extent.x + MARGIN && abs(linalg.dot(below, look.up)) < ahead * extent.y + MARGIN {
-		return f32(camera.heading), math.PI
-	}
-	furthest := 0.0
-	for x in ([2]f64{-1, 1}) {
-		for y in ([2]f64{-1, 1}) {
-			corner := look.forward + look.right * extent.x * x + look.up * extent.y * y
-			angle  := earth.heading(axes, corner) - camera.heading
-			furthest = max(furthest, abs(math.remainder(angle, math.TAU)))
-		}
-	}
-	return f32(camera.heading), f32(min(furthest + 0.05, math.PI)) // a bit more, as waves also move sideways
 }

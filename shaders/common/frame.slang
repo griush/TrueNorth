@@ -53,11 +53,14 @@ public struct Sea {
 	public float  roughness;   // of the ripples that are too small for the squares, as in Wave_Surface
 	public float  foam;
 	public float  reach;       // m. Until there, the water is a real surface with waves. Beyond, it's only a color on the terrain.
-	public float  middle;      // direction where the camera looks, in radians from north to east
-	public float  width;       // and how far to both sides we need water
 	public uint   mirror;      // texture: the sky, see shaders/sky_mirror.slang
 	public float  use_mirror;  // 0 in space, where the sky above the water isn't what is above the camera
 };
+
+// Must match air.odin.
+public static const int3 AIR_GRID  = int3(160, 90, 32);
+public static const int2 AIR_TILES = int2(8, 4); // how its layers are next to each other in a texture
+public static const int2 SKY_SIZE  = int2(384, 192);
 
 // What all shaders need to know about this frame. Must match Frame_Constants in scene.odin.
 // All positions are relative to the camera, and all directions are in Earth-fixed axes.
@@ -106,6 +109,14 @@ public struct Frame_Constants {
 	public float3  *skylight;       // the same, for sky_at
 	public Shadows *shadows;        // see `sun_visible` in shadow.slang
 	public Sea     *sea;
+
+	// The air in front of what is on the screen, explained in atmosphere.slang.
+	public float    air_reach;      // m, or 0 if there is no such thing in this frame, as in space
+	public uint     air_light;      // textures
+	public uint     air_passed;
+	public uint     air_sky;
+	public float    view_middle;    // direction where the camera looks, in radians from north to east
+	public float    view_width;     // and how far the screen goes to both sides
 };
 
 // For shaders that need nothing else.

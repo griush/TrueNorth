@@ -78,6 +78,13 @@ Frame_Constants :: struct {
 	skylight:         gpu.Address,
 	shadows:          gpu.Address,
 	sea:              gpu.Address,
+
+	air_reach:        f32,
+	air_light:        u32,
+	air_passed:       u32,
+	air_sky:          u32,
+	view_middle:      f32,
+	view_width:       f32,
 }
 
 // Of a full Moon, compared to the Sun.
@@ -114,6 +121,7 @@ Scene :: struct {
 	plane_vertices:     [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
 	shadows:            Shadow_Maps,
 	sea:                Sea_Renderer,
+	air:                Air_Renderer,
 	picture:            Picture,
 	depth:              gpu.Texture,
 	depth_size:         [2]int,
@@ -166,6 +174,7 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format) -> (scene: 
 
 	shadows_create(&scene.shadows, device) or_return
 	sea_create(&scene.sea, device) or_return
+	air_create(&scene.air, device) or_return
 	picture_create(&scene.picture, device, screen_format) or_return
 	for &buffer in scene.frame_constants {
 		buffer = gpu.buffer_create(device, size_of(Frame_Constants)) or_return
@@ -230,6 +239,9 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, view: Scene
 
 	gpu.cmd_time(cmd, "Waves")
 	constants.sea = sea_update(&scene.sea, frame, constants, camera, view.time, view.graphics.sea, view.dt)
+
+	gpu.cmd_time(cmd, "Air")
+	air_update(&scene.air, cmd, &constants, frame_address)
 	copy(gpu.buffer_bytes(scene.device, buffer), mem.ptr_to_bytes(&constants))
 
 	gpu.cmd_time(cmd, "Plane")
@@ -287,6 +299,8 @@ frame_constants_make :: proc(camera: Camera, now: astronomy.Time, screen: [2]int
 	extent   := camera_extent(camera, aspect)
 	here     := earth.axes(camera.position)
 	location := earth.location(camera.position)
+
+	c.view_middle, c.view_width = visible_directions(camera, here, aspect)
 
 	c.camera        = camera_matrix(camera, aspect)
 	c.right         = vec3_f32(axes.right * extent.x)

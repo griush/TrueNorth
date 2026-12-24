@@ -13,7 +13,8 @@ For the terrain, we need its height at every point of some squares around the ca
 as the one before, with the same number of pixels. To make those, we draw the terrain as seen from straight above, and
 write heights instead of colors. That way it has the same shape as what is on the screen.
 
-It would be too much to do all of them in every frame, but the Sun is slow. So we do one per frame, in turns.
+It would be too much to do all of them in every frame, but the Sun is slow. So we do one in every two frames, in turns: first its
+heights, and then its shadows. In between, everything still uses the last version of both.
 */
 Shadow_Maps :: struct {
 	device:           ^gpu.Device,
@@ -28,7 +29,9 @@ Shadow_Maps :: struct {
 	anchor:           [3]f64,
 	axes:             earth.Axes,
 	pixel:            f64, // m, of the smallest square
-	next:             int, // the level whose turn it is
+	next:             int,        // the level whose turn it is
+	unfinished:       Shadow_Map, // its new version. Only the heights.
+	has_heights:      bool,       // `unfinished` is ready for the second half
 	buffers:          [gpu.FRAMES_IN_FLIGHT]gpu.Buffer, // Shadow_Data
 }
 
@@ -113,6 +116,7 @@ shadows_create :: proc(s: ^Shadow_Maps, device: ^gpu.Device) -> gpu.Error {
 		level.heights = gpu.texture_create(device, {size = size, format = .RG32_Float}) or_return
 		level.shadow  = gpu.texture_create(device, {size = size, format = .RG32_Float}) or_return
 	}
+	s.unfinished.heights = gpu.texture_create(device, {size = size, format = .RG32_Float}) or_return
 	for &buffer in s.buffers { buffer = gpu.buffer_create(device, size_of(Shadow_Data)) or_return }
 	return nil
 }
@@ -133,22 +137,30 @@ shadows_draw :: proc(
 	for pixel < 32 && above > 300 * pixel       { pixel *= 2 }
 	for pixel > 8  && above < 300 * pixel * 0.4 { pixel /= 2 }
 
-	first, count := s.next, 1
-	if pixel != s.pixel || linalg.distance(camera.position, s.anchor) > SHADOW_ANCHOR_DISTANCE + above {
+	// The square of a level, with the camera in the middle.
+	place :: proc(s: ^Shadow_Maps, level: ^Shadow_Map, index: int, camera: [3]f64) {
+		width := s.pixel * f64(int(1) << uint(2 * index))
+		level.size = width * SHADOW_PIXELS
+		// Only in whole pixels, or shadows would shimmer when we move.
+		from := camera - s.anchor
+		east, north := math.round(linalg.dot(from, s.axes.east) / width) * width, math.round(linalg.dot(from, s.axes.north) / width) * width
+		level.center = s.anchor + s.axes.east * east + s.axes.north * north
+	}
+
+	everything := pixel != s.pixel || linalg.distance(camera.position, s.anchor) > SHADOW_ANCHOR_DISTANCE + above
+	if everything {
 		s.pixel  = pixel
 		s.anchor = camera.position - earth.axes(camera.position).up * earth.height(camera.position)
 		s.axes   = earth.axes(s.anchor)
-		first, count = SHADOW_LEVELS - 1, SHADOW_LEVELS
-	}
-	s.next = (first + SHADOW_LEVELS - 1) % SHADOW_LEVELS
-	for i in 0..<count {
-		level := &s.levels[first - i]
-		width := s.pixel * f64(int(1) << uint(2 * (first - i)))
-		level.size = width * SHADOW_PIXELS
-		// Only in whole pixels, or shadows would shimmer when we move.
-		from := camera.position - s.anchor
-		east, north := math.round(linalg.dot(from, s.axes.east) / width) * width, math.round(linalg.dot(from, s.axes.north) / width) * width
-		level.center = s.anchor + s.axes.east * east + s.axes.north * north
+		s.next   = SHADOW_LEVELS - 1
+		s.has_heights = false
+		for &level, i in s.levels { place(s, &level, i, camera.position) }
+	} else if s.has_heights {
+		level := &s.levels[s.next]
+		level.heights, s.unfinished.heights = s.unfinished.heights, level.heights
+		level.center,  level.size           = s.unfinished.center,  s.unfinished.size
+	} else {
+		place(s, &s.unfinished, s.next, camera.position)
 	}
 
 	sh := &data.shadows
@@ -183,6 +195,7 @@ shadows_draw :: proc(
 	sh.show_plane   = b32(graphics.plane_shadows)
 
 	for level, i in s.levels {
+		level := s.unfinished if i == s.next && !everything else level
 		data.views[i] = view_from(s.axes.east, s.axes.north, s.axes.up, 0, level.size / 2, LOWEST, HIGHEST)
 	}
 	data.views[SHADOW_LEVELS] = view_from(right, upward, sun, plane.position, f64(radius), -f64(radius), f64(radius))
@@ -192,20 +205,32 @@ shadows_draw :: proc(
 		return address + gpu.Address(offset_of(Shadow_Data, views) + uintptr(i) * size_of(Frame_Constants))
 	}
 
-	size := [2]int{SHADOW_PIXELS, SHADOW_PIXELS}
-	for i in 0..<count {
-		index := first - i
-		level := s.levels[index]
-		gpu.cmd_begin_rendering(cmd, size,
+	draw_heights :: proc(s: ^Shadow_Maps, ground: ^Ground, cmd: ^gpu.Command_Buffer, level: Shadow_Map, view: gpu.Address) {
+		gpu.cmd_begin_rendering(cmd, SHADOW_PIXELS,
 			{{texture = level.heights, load_op = .Clear, clear_color = {-1e6, -1000, 0, 0}}},
 			gpu.Depth_Target{texture = s.depth, load_op = .Clear},
 		)
 		gpu.cmd_set_pipeline(cmd, s.heights_pipeline)
-		ground_draw_from_above(ground, cmd, view(address, index), level.center, s.axes, level.size / 2, level.size / SHADOW_PIXELS)
+		ground_draw_from_above(ground, cmd, view, level.center, s.axes, level.size / 2, level.size / SHADOW_PIXELS)
 		gpu.cmd_end_rendering(cmd)
+	}
+	draw_shadow :: proc(s: ^Shadow_Maps, cmd: ^gpu.Command_Buffer, index: int, shadows: gpu.Address) {
+		constants := Shadow_Constants{shadows = shadows, level = i32(index)}
+		draw_full_screen(cmd, s.shadow_pipeline, &constants, SHADOW_PIXELS, s.levels[index].shadow)
+	}
 
-		constants := Shadow_Constants{shadows = address, level = i32(index)}
-		draw_full_screen(cmd, s.shadow_pipeline, &constants, size, level.shadow)
+	if everything {
+		#reverse for level, i in s.levels { // each needs the shadows of the next larger one
+			draw_heights(s, ground, cmd, level, view(address, i))
+			draw_shadow(s, cmd, i, address)
+		}
+	} else if s.has_heights {
+		draw_shadow(s, cmd, s.next, address)
+		s.next        = (s.next + SHADOW_LEVELS - 1) % SHADOW_LEVELS
+		s.has_heights = false
+	} else {
+		draw_heights(s, ground, cmd, s.unfinished, view(address, s.next))
+		s.has_heights = true
 	}
 
 	constants := plane
