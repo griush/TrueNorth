@@ -11,36 +11,7 @@ import "earth"
 import "forge:gpu"
 import "terrain"
 
-Box :: struct {
-	position: [3]f64, // center of the base, relative to what it's part of
-	size:     [3]f32,
-	color:    [3]f32,
-}
-
-// Something to see at places without detailed terrain: x = east, y = north, z = up.
-BOXES := [?]Box{
-	{{   0,   10, 0}, {  1,   1,    1}, {0.80, 0.15, 0.10}},
-	{{   3,   14, 0}, {  2,   2,    2}, {0.90, 0.60, 0.10}},
-	{{  -8,   30, 0}, {  4,   4,   10}, {0.15, 0.50, 0.80}},
-	{{  60,  300, 0}, { 20,  20,   80}, {0.70, 0.70, 0.75}},
-	{{-900, 5000, 0}, {200, 200, 1000}, {0.55, 0.55, 0.60}},
-}
-
 // Structs from here to `Scene` must match those with the same names in shaders/.
-Box_Vertex :: struct {
-	position: [3]f32,
-	normal:   [3]f32, // which way the surface faces, for lighting
-}
-
-Box_Constants :: struct {
-	frame:    gpu.Address,
-	vertices: gpu.Address,
-	rotation: [4]f32, // quaternion: x, y, z, w
-	position: [3]f32, // relative to the camera
-	size:     [3]f32,
-	color:    [3]f32,
-}
-
 Plane_Constants :: struct {
 	frame:    gpu.Address,
 	vertices: gpu.Address,
@@ -88,8 +59,6 @@ Frame_Constants :: struct {
 	normal_radius:    f32,
 	sin_latitude:     f32,
 	cos_latitude:     f32,
-	map_fine:         [2]f32,
-	map_coarse:       [2]f32,
 
 	sun_direction:    [3]f32,
 	moon_light:       f32,
@@ -107,7 +76,6 @@ Frame_Constants :: struct {
 
 	sunlight:         gpu.Address,
 	skylight:         gpu.Address,
-	sea_grid:         b32,
 	shadows:          gpu.Address,
 	sea:              gpu.Address,
 }
@@ -133,12 +101,10 @@ MOON := #load("assets/moon.jpg")
 
 Scene :: struct {
 	device:         ^gpu.Device,
-	box_pipeline:   gpu.Pipeline,
 	plane_pipeline: gpu.Pipeline,
 	propeller_pipeline: gpu.Pipeline, // the same, but transparent
 	sky_pipeline: gpu.Pipeline,
 	stars_pipeline: gpu.Pipeline,
-	box_vertices:   gpu.Buffer,
 	stars:          gpu.Buffer,
 	sunlight:       gpu.Buffer, // Light_Tables
 	colors:         gpu.Texture, // WORLD_COLORS
@@ -160,12 +126,9 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format) -> (scene: 
 	desc := gpu.Pipeline_Desc{
 		color_formats = {WORLD_FORMAT},
 		depth_format  = .D32_Float,
+		depth_compare = .Greater, // reversed-Z: greater is nearer
 		depth_write   = true,
 	}
-
-	desc.shader        = #load("build/shaders/box.spv", []u32)
-	desc.depth_compare = .Greater // reversed-Z: greater is nearer
-	scene.box_pipeline = gpu.pipeline_create(device, desc) or_return
 
 	desc.shader          = #load("build/shaders/plane.spv", []u32)
 	scene.plane_pipeline = gpu.pipeline_create(device, desc) or_return
@@ -183,8 +146,6 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format) -> (scene: 
 	desc.blend           = .Add
 	scene.stars_pipeline = gpu.pipeline_create(device, desc) or_return
 
-	vertices := box_vertices()
-	scene.box_vertices = gpu.buffer_create_from(device, vertices[:]) or_return
 
 	scene.stars = gpu.buffer_create_from(device, STARS) or_return
 
@@ -233,7 +194,6 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Cam
 	constants := frame_constants_make(camera, now, frame.size)
 	constants.sunlight = gpu.buffer_address(scene.device, scene.sunlight)
 	constants.skylight = constants.sunlight + gpu.Address(offset_of(Light_Tables, sky))
-	constants.sea_grid = b32(graphics.sea_grid)
 	constants.moon_map = gpu.texture_index(scene.device, scene.moon)
 	constants.colors   = gpu.texture_index(scene.device, scene.colors)
 	buffer    := scene.frame_constants[frame.index]
@@ -261,26 +221,12 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Cam
 	constants.sea = sea_update(&scene.sea, frame, constants, camera, now, graphics.sea, dt)
 	copy(gpu.buffer_bytes(scene.device, buffer), mem.ptr_to_bytes(&constants))
 
-	gpu.cmd_time(cmd, "Boxes")
+	gpu.cmd_time(cmd, "Plane")
 	gpu.cmd_begin_rendering(cmd, frame.size,
 		{{texture = scene.picture.image, load_op = .Dont_Care}}, // terrain and sky cover everything
 		gpu.Depth_Target{texture = scene.depth, load_op = .Clear, clear_depth = 0},
 	)
 
-	gpu.cmd_set_pipeline(cmd, scene.box_pipeline)
-	box_constants := Box_Constants{
-		frame    = frame_address,
-		vertices = gpu.buffer_address(scene.device, scene.box_vertices),
-	}
-	for place in PLACES {
-		if !place.boxes { continue }
-		base := earth.position(earth.location_degrees(place.latitude, place.longitude, 0))
-		axes := earth.axes(base)
-		base += axes.up * ground_height(ground, base)
-		draw_boxes(cmd, &box_constants, BOXES[:], base - camera.position, earth.orientation(axes))
-	}
-
-	gpu.cmd_time(cmd, "Plane")
 	gpu.cmd_set_pipeline(cmd, scene.plane_pipeline)
 	gpu.cmd_push_constants(cmd, &plane_constants)
 	gpu.cmd_draw(cmd, plane.solid)
@@ -360,8 +306,6 @@ frame_constants_make :: proc(camera: Camera, now: astronomy.Time, screen: [2]int
 	c.cos_latitude  = f32(cos_lat)
 	degrees := [2]f64{location.longitude, location.latitude} * math.DEG_PER_RAD
 	c.place         = {f32(degrees.x), f32(degrees.y)}
-	c.map_fine      = {f32(math.mod(degrees.x, 0.01)), f32(math.mod(degrees.y, 0.01))}
-	c.map_coarse    = {f32(math.mod(degrees.x, 10)),   f32(math.mod(degrees.y, 10))}
 
 	sun  := linalg.normalize(astronomy.sun_position(now) - camera.position)
 	moon := astronomy.moon_position(now) - camera.position
@@ -430,41 +374,6 @@ season :: proc(now: astronomy.Time) -> f64 {
 	YEAR          :: 365.2425 * SECONDS_PER_DAY
 	FEBRUARY_15TH :: 45 * SECONDS_PER_DAY // since January 1st, 1970
 	return math.cos((f64(now) - FEBRUARY_15TH) / YEAR * math.TAU)
-}
-
-// `position` is where all boxes are relative to, itself relative to the camera. That subtraction happens
-// in f64, and only its result, which is small, becomes f32.
-draw_boxes :: proc(cmd: ^gpu.Command_Buffer, constants: ^Box_Constants, boxes: []Box, position: [3]f64, orientation: quaternion256) {
-	constants.rotation = {f32(orientation.x), f32(orientation.y), f32(orientation.z), f32(orientation.w)}
-	for box in boxes {
-		constants.position = vec3_f32(position + linalg.quaternion256_mul_vector3(orientation, box.position))
-		constants.size     = box.size
-		constants.color    = box.color
-		gpu.cmd_push_constants(cmd, constants)
-		gpu.cmd_draw(cmd, BOX_VERTEX_COUNT)
-	}
-}
-
-BOX_VERTEX_COUNT :: 6 * 6
-
-// 1 meter in every direction, with the origin at the center of its base.
-box_vertices :: proc() -> (vertices: [BOX_VERTEX_COUNT]Box_Vertex) {
-	CORNERS :: [6][2]f32{{-1, -1}, {1, -1}, {1, 1}, {-1, -1}, {1, 1}, {-1, 1}}
-	i := 0
-	for axis in 0..<3 {
-		for side in ([2]f32{-1, 1}) {
-			for corner in CORNERS {
-				position, normal: [3]f32
-				normal[axis]           = side
-				position[axis]         = side
-				position[(axis+1) % 3] = corner.x
-				position[(axis+2) % 3] = corner.y
-				vertices[i] = {position * 0.5 + {0, 0, 0.5}, normal}
-				i += 1
-			}
-		}
-	}
-	return
 }
 
 vec3_f32 :: proc(v: [3]f64) -> [3]f32 {

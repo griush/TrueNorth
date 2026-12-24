@@ -47,8 +47,6 @@ Surface :: enum u8 {
 	Dirt,
 }
 
-is_paved :: proc(surface: Surface) -> bool { return surface == .Asphalt || surface == .Concrete }
-
 MAX_LENGTH  :: 10_000 // m. The longest one is 5.5 km.
 MAX_HEIGHTS :: 1000
 

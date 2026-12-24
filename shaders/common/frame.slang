@@ -69,13 +69,13 @@ public struct Frame_Constants {
 	public float    screen_height;  // pixels
 	public float2   screen_size;
 
-	// See atmosphere.slang and earth.slang for what these are.
+	// See atmosphere.slang for what these are.
 	public float3   stretched_up;
 	public float    stretched_radius;
 	public float    stretched_height;
 	public float    surface_term;
 
-	// The camera's place on the map, for the grid.
+	// Directions at the camera, and its place on the map. See `map_offset` in sea.slang.
 	public float3   east;
 	public float3   local_up;
 	public float3   north;
@@ -84,8 +84,6 @@ public struct Frame_Constants {
 	public float    normal_radius;
 	public float    sin_latitude;
 	public float    cos_latitude;
-	public float2   map_fine;       // longitude and latitude in degrees, within a square of 0.01 degrees
-	public float2   map_coarse;     // the same, within 10 degrees
 
 	public float3   sun_direction;
 	public float    moon_light;     // compared to sunlight
@@ -103,7 +101,6 @@ public struct Frame_Constants {
 
 	public float3  *sunlight;       // table, see sunlight_at in atmosphere.slang
 	public float3  *skylight;       // the same, for sky_at
-	public uint     sea_grid;       // draw lines on it
 	public Shadows *shadows;        // see `sun_visible` in shadow.slang
 	public Sea     *sea;
 };

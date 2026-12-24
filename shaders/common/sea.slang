@@ -9,7 +9,6 @@ import bindless;
 
 static const float3 WATER = float3(0.012, 0.035, 0.06);
 static const float3 LAKE  = float3(0.014, 0.034, 0.036); // and rivers: a bit greener
-static const float3 LINE  = float3(0.08, 0.12, 0.14);
 
 // Longitude and latitude of a point on the sea, in degrees relative to the camera.
 float2 map_offset(Frame_Constants *f, float3 relative) {
@@ -56,29 +55,19 @@ public float hit_sea(Frame_Constants *f, float3 direction) {
 	return c / (-b + sqrt(discriminant));
 }
 
-// How much of this pixel is covered by lines that are `spacing` apart. `footprint` is the size of the pixel.
-// Lines are at least a pixel wide, or they would flicker, and fade out before they blur together.
-float grid(float2 position, float2 footprint, float spacing) {
-	float2 distance = abs(frac(position / spacing + 0.5) - 0.5) * spacing; // to the nearest line
-	float2 cover    = saturate(1 - distance / footprint) * saturate(spacing / (footprint * 8) - 0.5);
-	return max(cover.x, cover.y);
-}
-
 public struct Sea_Point {
-	public float2 map;       // see `map_offset`
-	float2 footprint; // size of the pixel, on that map
-	public float  size;      // of the pixel, in meters
+	public float2 map;  // see `map_offset`
+	public float  size; // of the pixel, in meters
 };
 
 /*
-What `light_below` needs to draw lines. Call this for every pixel, before deciding whether it's sea: ddx and ddy are
-the difference with the neighboring pixel, which must have calculated the same.
+Where a pixel is on the map, and how large it is. Call this for every pixel, before deciding whether it's sea: ddx and ddy
+are the difference with the neighboring pixel, which must have calculated the same.
 */
 public Sea_Point sea_point(Frame_Constants *f, float3 relative) {
 	Sea_Point point;
-	point.map       = map_offset(f, relative);
-	point.size      = max(length(ddx(relative)), length(ddy(relative)));
-	point.footprint = max(max(abs(ddx(point.map)), abs(ddy(point.map))), 1e-7);
+	point.map  = map_offset(f, relative);
+	point.size = max(length(ddx(relative)), length(ddy(relative)));
 	return point;
 }
 
@@ -111,9 +100,7 @@ public float3 light_below(Frame_Constants *f, float3 relative, float depth, floa
 	float3 water  = is_sea ? WATER : LAKE;
 	depth += max(point.size - 30, 0) * 0.02; // from far away, the few meters next to the coast are less than a pixel
 	float3 passes = exp(-2 * depth * (is_sea ? ABSORBED : ABSORBED * 4)) * smoothstep(11, 5, depth);
-	float3 color  = lerp(water * 1.4, bottom, passes);
-	if (is_sea && f->sea_grid != 0) color = lerp(color, LINE, sea_lines(f, point));
-	return color * light;
+	return lerp(water * 1.4, bottom, passes) * light;
 }
 
 public float3 sand() { return SAND; }
@@ -230,18 +217,4 @@ public float3 water_light(Frame_Constants *f, float3 relative, float3 below, flo
 	Wave_Surface  waves   = wave_surface(f->sea, place, dx, dy, size);
 	Water_Surface surface = water_surface(f, relative, place, waves, more_foam, pixel);
 	return lerp(below, surface.light, surface.opacity);
-}
-
-float sea_lines(Frame_Constants *f, Sea_Point point) {
-	float2 map       = point.map;
-	float2 footprint = point.footprint;
-
-	// Lines at every 0.001 to 10 degrees, for a sense of speed.
-	float lines = 0;
-	lines = max(lines, grid(map + f->map_fine,   footprint, 0.001) * 0.25); // 111 m
-	lines = max(lines, grid(map + f->map_fine,   footprint, 0.01)  * 0.5);  // 1.1 km
-	lines = max(lines, grid(map + f->map_coarse, footprint, 0.1)   * 0.7);
-	lines = max(lines, grid(map + f->map_coarse, footprint, 1));
-	lines = max(lines, grid(map + f->map_coarse, footprint, 10));
-	return lines;
 }

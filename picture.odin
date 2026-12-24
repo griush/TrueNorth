@@ -14,7 +14,6 @@ Graphics :: struct {
 	field_of_view:   f64,  // degrees, from top to bottom
 	terrain_shadows: bool,
 	plane_shadows:   bool,
-	sea_grid:        bool,
 	sea:             Sea_State,
 }
 
@@ -38,12 +37,12 @@ Look :: struct {
 }
 
 // How light becomes a color on the screen. Must match picture.slang.
-Curve :: enum u32 { AgX, ACES, Neutral, Simple }
+Curve :: enum u32 { AgX, ACES, Neutral }
 
 @(rodata)
 VIEW_NAMES := [View]string{.Eye = "Eye", .Camera = "Camera"}
 @(rodata)
-CURVE_NAMES := [Curve]string{.AgX = "AgX", .ACES = "ACES", .Neutral = "PBR Neutral", .Simple = "Simple (before)"}
+CURVE_NAMES := [Curve]string{.AgX = "AgX", .ACES = "ACES", .Neutral = "PBR Neutral"}
 
 @(rodata)
 LOOKS := [View]Look{
@@ -102,7 +101,6 @@ graphics_panel :: proc(ui: ^debug_ui.State, g: ^Graphics) {
 		if .ACTIVE in mu.header(ctx, "World", {.EXPANDED}) {
 			mu.checkbox(ctx, "Shadows of the terrain", &g.terrain_shadows)
 			mu.checkbox(ctx, "Shadow of the plane",    &g.plane_shadows)
-			mu.checkbox(ctx, "Grid on the sea",        &g.sea_grid)
 		}
 		if .SUBMIT in mu.button(ctx, "Back to normal") { g^ = graphics_default() }
 	}

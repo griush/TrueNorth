@@ -118,7 +118,7 @@ float adapt_fragment(Varyings input) : SV_Target {
 
 static const float DAY = -0.9; // log2 of how bright a landscape is on a normal day
 
-static const uint CURVE_AGX = 0, CURVE_ACES = 1, CURVE_NEUTRAL = 2; // and the simple one
+static const uint CURVE_ACES = 1, CURVE_NEUTRAL = 2; // and 0 is AgX
 
 /*
 AgX, by Troy Sobotka, in the short version of Benjamin Wrensch. Works like film: what gets brighter also loses color on its
@@ -183,10 +183,9 @@ float3 neutral(float3 color) {
 
 float3 to_screen(float3 color) {
 	switch (constants.curve) {
-	case CURVE_AGX:     return agx(color);
 	case CURVE_ACES:    return aces(color);
 	case CURVE_NEUTRAL: return neutral(color);
-	default:            return 1 - exp(-color);
+	default:            return agx(color);
 	}
 }
 
