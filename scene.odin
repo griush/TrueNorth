@@ -78,6 +78,7 @@ Frame_Constants :: struct {
 	skylight:         gpu.Address,
 	shadows:          gpu.Address,
 	sea:              gpu.Address,
+	clouds:           gpu.Address,
 
 	air_reach:        f32,
 	air_light:        u32,
@@ -85,6 +86,7 @@ Frame_Constants :: struct {
 	air_sky:          u32,
 	view_middle:      f32,
 	view_width:       f32,
+	haze:             f32,
 }
 
 // Of a full Moon, compared to the Sun.
@@ -122,6 +124,7 @@ Scene :: struct {
 	shadows:            Shadow_Maps,
 	sea:                Sea_Renderer,
 	air:                Air_Renderer,
+	clouds:             Cloud_Renderer,
 	picture:            Picture,
 	depth:              gpu.Texture,
 	depth_size:         [2]int,
@@ -175,6 +178,7 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format) -> (scene: 
 	shadows_create(&scene.shadows, device) or_return
 	sea_create(&scene.sea, device) or_return
 	air_create(&scene.air, device) or_return
+	clouds_create(&scene.clouds, device) or_return
 	picture_create(&scene.picture, device, screen_format) or_return
 	for &buffer in scene.frame_constants {
 		buffer = gpu.buffer_create(device, size_of(Frame_Constants)) or_return
@@ -195,6 +199,7 @@ Scene_View :: struct {
 	graphics:          Graphics,
 	dt:                f64,  // s, since the last frame
 	jumped:            bool, // somewhere else, since the last frame
+	clouds:            Cloud_View,
 }
 
 scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, view: Scene_View) -> gpu.Error {
@@ -208,6 +213,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, view: Scene
 			scene.depth = {}
 		}
 		picture_resize(&scene.picture, frame.size) or_return
+		clouds_resize(&scene.clouds, frame.size) or_return
 		scene.depth      = gpu.texture_create(scene.device, {size = frame.size, format = .D32_Float}) or_return
 		scene.depth_size = frame.size
 	}
@@ -232,6 +238,11 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, view: Scene
 		rotation = quaternion_f32(view.plane_orientation),
 		position = vec3_f32(view.plane_position - camera.position),
 	}
+
+	gpu.cmd_time(cmd, "Clouds")
+	constants.haze   = f32(haze(view.clouds.weather.visibility))
+	constants.clouds = clouds_prepare(&scene.clouds, frame, view.clouds, camera, view.jumped)
+	clouds_draw_maps(&scene.clouds, frame, view.clouds.weather.clouds, frame_address, view.jumped)
 
 	gpu.cmd_time(cmd, "Shadows")
 	sun := linalg.normalize(astronomy.sun_position(view.time) - camera.position)
@@ -278,8 +289,14 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, view: Scene
 	gpu.cmd_time(cmd, "Sea")
 	sea_draw(&scene.sea, cmd, frame_address)
 
+	gpu.cmd_end_rendering(cmd)
+
+	gpu.cmd_time(cmd, "Clouds")
+	clouds_draw(&scene.clouds, frame, view.clouds.weather.clouds, scene.picture.image, scene.depth, frame_address, constants.camera)
+
 	// What is transparent comes last, as it mixes with what is behind it.
 	gpu.cmd_time(cmd, "Propeller")
+	gpu.cmd_begin_rendering(cmd, frame.size, {{texture = scene.picture.image, load_op = .Load}}, gpu.Depth_Target{texture = scene.depth, load_op = .Load})
 	plane_constants.vertices += gpu.Address(plane.solid * size_of(Plane_Vertex))
 	gpu.cmd_set_pipeline(cmd, scene.propeller_pipeline)
 	gpu.cmd_push_constants(cmd, &plane_constants)
@@ -290,6 +307,12 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, view: Scene
 	gpu.cmd_time(cmd, "Picture")
 	picture_draw(&scene.picture, frame, view.graphics, view.dt, view.jumped)
 	return nil
+}
+
+// How much dust and droplets the air has, compared to our clearest day. `visibility` is how far you can see something dark, in m.
+haze :: proc(visibility: f64) -> f64 {
+	CONTRAST :: 3.9 // -ln(0.02): when only 2% is left, we don't see it anymore
+	return max((CONTRAST / visibility - RAYLEIGH.g) / (MIE * 1.1), 1)
 }
 
 // Everything that needs the precision of f64 is calculated here, so that shaders only get small numbers.

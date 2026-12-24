@@ -58,6 +58,30 @@ public struct Sea {
 	public float2 wind;        // direction where it blows to, east and north
 };
 
+// Where the clouds are, explained in cloud_field.slang. Must match Clouds_Data in clouds.odin.
+public struct Clouds {
+	public float4x4 last_camera; // Frame_Constants.camera of the last frame
+	public float2 place;      // of the camera on the map
+	public int2   square;     // the same, as a square of the grid of thermals
+	public float2 in_square;  // and meters in that one
+	public float  lives;      // how long the weather exists, in lives of a thermal
+	public uint   kind;
+	public float  cover;      // 0 to 1
+	public float  base;       // m above the sea
+	public float  thickness;  // m, of the tallest
+	public float  rough;      // how much the noise changes their shape
+	public float  overcast;   // 0 when most of the ground is in the light, 1 when the whole sky is gray
+	public float  rising;     // m, how far the noise moved up
+	public float  high;       // how many thin clouds there are at 9 km, 0 to 1
+	public float2 high_moved; // m
+	public float2 high_wind;  // direction
+	public uint   map;        // textures
+	public uint   shadow;
+	public uint   shape;      // 3D
+	public uint   detail;
+	public float3 camera_moved; // since the last frame, relative to the clouds
+};
+
 // Must match air.odin.
 public static const int3 AIR_GRID  = int3(160, 90, 32);
 public static const int2 AIR_TILES = int2(8, 4); // how its layers are next to each other in a texture
@@ -110,6 +134,7 @@ public struct Frame_Constants {
 	public float3  *skylight;       // the same, for sky_at
 	public Shadows *shadows;        // see `sun_visible` in shadow.slang
 	public Sea     *sea;
+	public Clouds  *clouds;
 
 	// The air in front of what is on the screen, explained in atmosphere.slang.
 	public float    air_reach;      // m, or 0 if there is no such thing in this frame, as in space
@@ -118,6 +143,7 @@ public struct Frame_Constants {
 	public uint     air_sky;
 	public float    view_middle;    // direction where the camera looks, in radians from north to east
 	public float    view_width;     // and how far the screen goes to both sides
+	public float    haze;           // how much dust and droplets there are, 1 is a very clear day
 };
 
 // For shaders that need nothing else.

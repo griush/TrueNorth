@@ -24,14 +24,19 @@ Weather :: struct {
 	thermals:    f64, // 1 is a normal sunny day
 	temperature: f64, // °C, at sea level
 	pressure:    f64, // Pa, at sea level
+	visibility:  f64, // m, how far we can see through the haze
+	clouds:      Clouds,
 
 	// Where the air is now: how far it moved since the start, in m to the east and north. Turbulence and thermals go along with it.
 	drift:       [2]f64,
 	age:         f64, // s
 }
 
-NORMAL :: Weather{wind = 5, wind_from = 150, gusts = 1, hills = 1, thermals = 1, temperature = 15, pressure = SEA_LEVEL_PRESSURE}
-CALM   :: Weather{hills = 1, temperature = 15, pressure = SEA_LEVEL_PRESSURE}
+NORMAL :: Weather{
+	wind = 5, wind_from = 150, gusts = 1, hills = 1, thermals = 1, temperature = 15, pressure = SEA_LEVEL_PRESSURE, visibility = 120_000,
+	clouds = {kind = .Cumulus, cover = 0.35, base = 1500, thickness = 900, high = 0.3},
+}
+CALM :: Weather{hills = 1, temperature = 15, pressure = SEA_LEVEL_PRESSURE, visibility = 220_000, clouds = {base = 1500, thickness = 900}}
 
 SEA_LEVEL_PRESSURE :: 101_325.0 // Pa, of the standard atmosphere
 

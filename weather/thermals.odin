@@ -11,7 +11,7 @@ There is one in every square of a grid that moves with the wind. The shape is fr
 teach drones how to use them.
 */
 THERMAL_SPACING :: 1800.0 // m
-@(private) LIFE :: 1200.0 // s
+LIFE :: 1200.0 // s
 
 Thermal :: struct {
 	center:   [2]f64, // m, as in Surroundings.place
@@ -24,7 +24,12 @@ Thermal :: struct {
 thermal_layer :: proc(w: Weather, s: Surroundings) -> (top, speed: f64) {
 	sun := max(s.sun, 0)
 	top   = 300 + 1500 * sun
-	speed = 2.5 * math.pow(sun, 0.5) * w.thermals * s.land * math.smoothstep(0.05, 0.3, sun)
+	if w.clouds.kind == .Cumulus && w.clouds.cover > 0 {
+		// They carry the clouds, so they go until there. The base is above the sea, and the ground may be a mountain.
+		top = clamp((w.clouds.base - (s.height - s.above)) / 0.9, 300, 4000)
+	}
+	shade := 1 - 0.95 * overcast(w.clouds) // without sun on the ground, nothing rises
+	speed  = 2.5 * math.pow(sun, 0.5) * w.thermals * s.land * math.smoothstep(0.05, 0.3, sun) * shade
 	return
 }
 

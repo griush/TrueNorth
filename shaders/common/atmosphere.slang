@@ -4,6 +4,7 @@ import frame;
 import bindless;
 import numbers;
 import shadow;
+import cloud_field;
 
 /*
 Why the sky is blue: air scatters blue light more than red. We follow every line of sight, and add up the
@@ -117,6 +118,10 @@ public float3 skylight_at(Frame_Constants *f, float height, float3 up) {
 	// this, the sky gives about 11% of all light on a clear day. Measurements say 10 to 15%.
 	light += sunlight_at(f, height, slope) * (max(slope, 0) * 0.05 * exp(-max(height, 0) / 2000));
 	if (is_dark(slope)) { light += f->moon_light * sky_at(f, height, dot(up, f->moon_direction)); }
+	if (f->clouds->overcast > 0) {
+		float2 under = under_clouds(f, height);
+		light = light * under.x + sunlight_at(f, height, slope) * (max(slope, 0) * under.y);
+	}
 	return light;
 }
 
@@ -147,13 +152,19 @@ public struct Line_Of_Sight {
 		float t = (from + to) / 2;
 
 		float  h     = max(height_after(height, slope, t), 0);
-		float3 here  = density(h) * (to - from);
+		float3 here  = density(h) * float3(1, frame->haze, 1) * (to - from);
 		float3 above = transmitted(air + here / 2);
 
 		// The Sun's slope also changes along the way, as the Earth curves.
 		float  s        = clamp((radius * sun_slope + t * sun_angle) / (RADIUS + h), -1, 1);
 		float3 sunlight = sunlight_at(frame, h, s);
 		float3 around   = sky_at(frame, h, s);
+		if (frame->clouds->cover > 0 && start == 0) {
+			// Without this, air below a gray sky would shine as if the Sun was there. And it gives beams between clouds.
+			float2 under = under_clouds(frame, h);
+			around    = around * under.x + sunlight * (max(s, 0) * under.y);
+			sunlight *= cloud_shadow(frame, direction * (t / scale));
+		}
 		around += (around + sunlight * max(s, 0)) * GROUND_REFLECTS;
 		if (shadows) {
 			// Not just "is the middle in the shadow?", as then the edge of a shadow in the air is a hard line. Between two points,

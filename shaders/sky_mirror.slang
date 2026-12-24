@@ -7,6 +7,7 @@ close to the horizon, as most changes there.
 */
 import frame;
 import atmosphere;
+import cloud_field;
 import numbers;
 import screen;
 
@@ -21,5 +22,16 @@ float4 fragment_main(Screen_Varyings input) : SV_Target {
 	float angle  = input.uv.x * 2 * PI;
 	float height = input.uv.y * input.uv.y; // see `mirrored_sky` in sea.slang
 	float3 direction = (f->east * sin(angle) + f->north * cos(angle)) * sqrt(1 - height * height) + f->local_up * height;
-	return float4(look_through(f, direction, 1e12, 16, false).light + NIGHT_SKY / PI, 1);
+	float3 light = look_through(f, direction, 1e12, 16, false).light + NIGHT_SKY / PI;
+
+	// The clouds, without their shape: only where there are some. We see them from below, where they are gray.
+	Clouds *c = f->clouds;
+	if (c->cover > 0 && height > 0.02) {
+		float  away   = max(c->base - f->height, 0) / height;
+		float  amount = smoothstep(0.1, 0.5, cloud_map(c, cloud_place(f, direction * away)).x) * smoothstep(60000, 20000, away);
+		float  slope  = max(dot(f->sun_direction, f->local_up), 0);
+		float3 gray   = (skylight_at(f, 0, f->local_up) + sunlight_at(f, 0, slope) * slope * 0.12 * (1 - c->overcast)) / PI;
+		light = lerp(light, gray, amount);
+	}
+	return float4(light, 1);
 }

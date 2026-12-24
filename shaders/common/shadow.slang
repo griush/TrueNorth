@@ -2,6 +2,7 @@ module shadow;
 
 import frame;
 import bindless;
+import cloud_field;
 
 /*
 Which part of the Sun is visible from a point: 0 in the shadow, 1 in the light, and in between where only a part of the
@@ -10,7 +11,8 @@ has an edge that is 90 m wide.
 */
 public float sun_visible(Frame_Constants *f, float3 relative) {
 	float light = f->shadows->show_terrain != 0 ? terrain_shadow(f->shadows, relative) : 1;
-	return light > 0 && f->shadows->show_plane != 0 ? light * plane_shadow(f->shadows, f->sun_direction, relative) : light;
+	if (light > 0 && f->shadows->show_plane != 0) light *= plane_shadow(f->shadows, f->sun_direction, relative);
+	return light > 0 ? light * cloud_shadow(f, relative) : 0;
 }
 
 // Where a point is in one of the levels.

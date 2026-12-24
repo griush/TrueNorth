@@ -126,3 +126,20 @@ test_thermals :: proc(t: ^testing.T) {
 	s.sun = -0.2
 	near(t, thermal_at(w, s, {500, 500}), 0, 0, "at night")
 }
+
+@(test)
+test_thermals_and_clouds :: proc(t: ^testing.T) {
+	strongest :: proc(w: Weather, height: f64) -> (up: f64) {
+		s := Surroundings{height = height, above = height, sun = 0.9, land = 1}
+		for i in 0..<10_000 { up = max(up, thermal_at(w, s, {f64(i % 100), f64(i / 100)} * 100)) }
+		return
+	}
+	w := NORMAL
+	w.clouds.base = 2500
+	testing.expect(t, strongest(w, 2200) > 0.2, "thermals go up to the cumulus")
+	testing.expect(t, strongest(w, 2600) == 0, "and not further")
+
+	gray := NORMAL
+	gray.clouds = {kind = .Stratus, cover = 1, base = 1500, thickness = 800}
+	testing.expect(t, strongest(gray, 500) < 0.3 * strongest(NORMAL, 500), "without sun on the ground there is little to rise")
+}
