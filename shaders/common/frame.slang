@@ -92,7 +92,7 @@ public struct Clouds {
 };
 
 // Must match air.odin.
-public static const int3 AIR_GRID  = int3(160, 90, 32);
+public static const int3 AIR_GRID  = int3(240, 135, 32);
 public static const int2 AIR_TILES = int2(8, 4); // how its layers are next to each other in a texture
 public static const int2 SKY_SIZE  = int2(384, 192);
 
@@ -152,7 +152,10 @@ public struct Frame_Constants {
 	public uint     air_sky;
 	public float    view_middle;    // direction where the camera looks, in radians from north to east
 	public float    view_width;     // and how far the screen goes to both sides
+	public float    beams;          // how much humid air below clouds shows the beams of sunlight in it
 	public float    haze;           // how much dust and droplets there are, 1 is a very clear day
+	public uint     adapted;        // texture, see exposure.slang
+	public float2   shift;          // of the camera for smooth edges, as a part of the screen. 0 without them. See antialias.slang.
 };
 
 // For shaders that need nothing else.

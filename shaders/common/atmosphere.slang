@@ -136,15 +136,18 @@ public struct Line_Of_Sight {
 	float3 direction = 0;
 	float  height = 0, radius = 0, slope = 0; // where it starts, and how much it goes up there
 	float  sun_slope = 0, sun_angle = 0, moon_slope = 0, moon_angle = 0;
-	float  rayleigh_phase = 0, mie_phase = 0;
-	bool   shadows = false, dark = false;
+	float  rayleigh_phase = 0, mie_phase = 0, beam_phase = 0;
+	bool   dark = false;
 	float2 above_shadow = 0; // where we are now
 	float3 air = 0;          // that is behind us
 
+	public bool   shadows = false;
 	public float  scale = 1; // from meters to stretched meters
 	public float  start = 0; // where the atmosphere starts and ends. In stretched meters, like all distances here.
 	public float  end   = 0;
 	public float3 light = 0; // that reaches the camera from the way until now
+
+	public float2 lit = -1; // what clouds and mountains leave of the sunlight in the next piece, if you know it already
 
 	public float3 passed() { return transmitted(air); }
 
@@ -159,30 +162,40 @@ public struct Line_Of_Sight {
 		float  s        = clamp((radius * sun_slope + t * sun_angle) / (RADIUS + h), -1, 1);
 		float3 sunlight = sunlight_at(frame, h, s);
 		float3 around   = sky_at(frame, h, s);
+		float  drops    = 0;
 		if (frame->clouds->cover > 0 && start == 0) {
 			// Without this, air below a gray sky would shine as if the Sun was there. And it gives beams between clouds.
 			float2 under = under_clouds(frame, h);
 			around    = around * under.x + sunlight * (max(s, 0) * under.y);
-			// More than one place, or thin beams would fall between them.
-			const int PLACES = 3;
-			float lit = 0;
-			for (int j = 0; j < PLACES; j++) { lit += cloud_shadow(frame, direction * (lerp(from, to, (j + 0.5) / PLACES) / scale)); }
-			sunlight *= lit / PLACES;
+			if (lit.x >= 0) {
+				sunlight *= lit.x;
+			} else {
+				const int PLACES = 3;
+				float sum = 0;
+				for (int j = 0; j < PLACES; j++) { sum += cloud_shadow(frame, direction * (lerp(from, to, (j + 0.5) / PLACES) / scale)); }
+				sunlight *= sum / PLACES;
+			}
+			// Below clouds the air is humid, and dust grows to tiny drops in it. Those send the light more evenly in all directions
+			// than dust does, and that is what makes beams visible.
+			float humid = frame->beams * min(frame->clouds->cover * 3, 1) * (1 - smoothstep(frame->clouds->base, frame->clouds->base + 500, h));
+			drops = MIE * here.y * humid * beam_phase;
 		}
 		around += (around + sunlight * max(s, 0)) * GROUND_REFLECTS;
-		if (shadows) {
+		if (lit.y >= 0) {
+			sunlight *= lit.y;
+		} else if (shadows) {
 			// Not just "is the middle in the shadow?", as then the edge of a shadow in the air is a hard line. Between two points,
 			// the height above the shadow changes about evenly, so we know which part of the way is in the light.
 			const int PIECES = 3;
-			float lit = 0;
+			float sum = 0;
 			for (int j = 1; j <= PIECES; j++) {
 				float2 next = shadow_edge(frame->shadows, direction * (lerp(from, to, float(j) / PIECES) / scale));
-				lit += part_above(above_shadow, next);
+				sum += part_above(above_shadow, next);
 				above_shadow = next;
 			}
-			sunlight *= lit / PIECES;
+			sunlight *= sum / PIECES;
 		}
-		light += above * sunlight * (RAYLEIGH * here.x * rayleigh_phase + MIE * here.y * mie_phase);
+		light += above * sunlight * (RAYLEIGH * here.x * rayleigh_phase + MIE * here.y * mie_phase + drops);
 
 		if (dark) {
 			float  m         = clamp((radius * moon_slope + t * moon_angle) / (RADIUS + h), -1, 1);
@@ -239,6 +252,9 @@ public Line_Of_Sight line_of_sight(Frame_Constants *frame, float3 direction, boo
 	float angle = line.sun_angle;
 	line.rayleigh_phase = 3 / (16 * PI) * (1 + angle * angle);
 	line.mie_phase      = 3 / (8 * PI) * (1 - G * G) * (1 + angle * angle) / ((2 + G * G) * pow(1 + G * G - 2 * G * angle, 1.5));
+
+	const float B = 0.55;
+	line.beam_phase     = (1 - B * B) / (4 * PI * pow(1 + B * B - 2 * B * angle, 1.5));
 
 	// Beams only show when the Sun is low. Otherwise looking up shadows is a waste of time.
 	line.shadows = shadows && frame->shadows->show_terrain != 0 && line.sun_slope > -0.05 && line.sun_slope < 0.4;

@@ -1,4 +1,5 @@
 import frame;
+import exposure;
 import atmosphere;
 import screen;
 import sea;
@@ -55,10 +56,11 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	output.position.xy += corner * size * 2 / f->screen_size * output.position.w;
 	output.corner       = corner;
 	output.color        = star.color * min(brightness * 1.2, 1) * visible * STARLIGHT;
+	if (any(f->shift != 0)) output.color *= 2.4; // smooth edges also spread the light of a star over more pixels
 	return output;
 }
 
 [shader("fragment")]
 float4 fragment_main(Varyings input) : SV_Target {
-	return float4(input.color * exp(-4 * dot(input.corner, input.corner)), 0);
+	return float4(stored(constants.frame, input.color * exp(-4 * dot(input.corner, input.corner))), 0);
 }

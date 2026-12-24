@@ -83,8 +83,10 @@ bloom_draw :: proc(b: ^Bloom, cmd: ^gpu.Command_Buffer, image: gpu.Texture, size
 		gpu.cmd_push_constants(cmd, constants)
 		gpu.cmd_dispatch(cmd, {groups, 1, 1})
 	}
-	if b.made_for != constants {
-		b.made_for = constants
+	pattern := constants
+	pattern.image = 0 // it doesn't depend on what is in the picture
+	if b.made_for != pattern {
+		b.made_for = pattern
 		run(cmd, b.opening_rows,    &constants, BLOOM_GRID.y)
 		run(cmd, b.opening_columns, &constants, BLOOM_GRID.x / 2)
 		run(cmd, b.pattern_rows,    &constants, BLOOM_GRID.y)

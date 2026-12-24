@@ -234,6 +234,7 @@ sea_update :: proc(
 	data.mirror.shadows  = frame_constants.shadows
 	data.mirror.clouds   = frame_constants.clouds
 	data.mirror.haze     = frame_constants.haze
+	data.mirror.beams    = frame_constants.beams
 
 	buffer  := s.buffers[frame.index]
 	address := gpu.buffer_address(s.device, buffer)

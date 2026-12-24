@@ -1,4 +1,5 @@
 import frame;
+import exposure;
 import atmosphere;
 import numbers;
 import screen;
@@ -81,5 +82,9 @@ float4 fragment_main(Varyings input) : SV_Target {
 	seen += sunlight_at(f, f->height, sun) * pow(saturate(dot(mirrored, f->sun_direction)), SHININESS) * 10 * sun_visible(f, input.relative);
 	light = lerp(light, seen, saturate(mirror));
 
-	return float4(through_air(f, light, input.relative), input.color.a);
+	return float4(stored(f, through_air(f, light, input.relative)), input.color.a);
 }
+
+// Everything that isn't the propeller. 0 says that this is the plane, for antialias.slang.
+[shader("fragment")]
+float4 solid_fragment(Varyings input) : SV_Target { return float4(fragment_main(input).rgb, 0); }

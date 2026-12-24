@@ -6,6 +6,7 @@ The hard part is that a pixel far away covers many meters of runway, a lot more 
 middle would make lines flicker. So we calculate which part of the pixel is painted: for rectangles that is exact.
 */
 import frame;
+import exposure;
 import atmosphere;
 import noise;
 import screen;
@@ -254,5 +255,5 @@ float4 fragment_main(Varyings input) : SV_Target {
 	color = lerp(color, float3(0.085, 0.085, 0.042) * (1 + 0.3 * spots), edge);
 
 	float3 light = surface_light(f, color, input.relative, constants.up);
-	return float4(through_air(f, light, input.relative), 1);
+	return float4(stored(f, through_air(f, light, input.relative)), 1);
 }

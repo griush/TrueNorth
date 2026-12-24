@@ -86,7 +86,10 @@ Frame_Constants :: struct {
 	air_sky:          u32,
 	view_middle:      f32,
 	view_width:       f32,
+	beams:            f32,
 	haze:             f32,
+	adapted:          u32,
+	shift:            [2]f32,
 }
 
 // Of a full Moon, compared to the Sun.
@@ -126,6 +129,7 @@ Scene :: struct {
 	air:                Air_Renderer,
 	clouds:             Cloud_Renderer,
 	picture:            Picture,
+	antialias:          Antialias,
 	depth:              gpu.Texture,
 	depth_size:         [2]int,
 }
@@ -142,7 +146,9 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format) -> (scene: 
 	}
 
 	desc.shader              = #load("build/shaders/plane.spv", []u32)
+	desc.fragment_entry      = "solid_fragment"
 	scene.plane_pipeline     = gpu.pipeline_create(device, desc) or_return
+	desc.fragment_entry      = ""
 	desc.blend               = .Alpha
 	desc.depth_write         = false
 	scene.propeller_pipeline = gpu.pipeline_create(device, desc) or_return
@@ -180,6 +186,7 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format) -> (scene: 
 	air_create(&scene.air, device) or_return
 	clouds_create(&scene.clouds, device) or_return
 	picture_create(&scene.picture, device, screen_format) or_return
+	antialias_create(&scene.antialias, device) or_return
 	for &buffer in scene.frame_constants {
 		buffer = gpu.buffer_create(device, size_of(Frame_Constants)) or_return
 	}
@@ -213,14 +220,19 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, view: Scene
 			scene.depth = {}
 		}
 		picture_resize(&scene.picture, frame.size) or_return
+		antialias_resize(&scene.antialias, frame.size) or_return
 		clouds_resize(&scene.clouds, frame.size) or_return
 		scene.depth      = gpu.texture_create(scene.device, {size = frame.size, format = .D32_Float}) or_return
 		scene.depth_size = frame.size
 	}
 
-	constants := frame_constants_make(camera, view.time, frame.size)
+	constants   := frame_constants_make(camera, view.time, frame.size)
+	real_camera := constants.camera
+	shift: [2]f32
+	if view.graphics.antialias { shift = antialias_shift(&scene.antialias, &constants) }
 	constants.sunlight = gpu.buffer_address(scene.device, scene.sunlight)
 	constants.skylight = constants.sunlight + gpu.Address(offset_of(Light_Tables, sky))
+	constants.adapted  = picture_begin(&scene.picture, frame.cmd)
 	constants.moon_map = gpu.texture_index(scene.device, scene.moon)
 	constants.colors   = gpu.texture_index(scene.device, scene.colors)
 	buffer        := scene.frame_constants[frame.index]
@@ -242,6 +254,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, view: Scene
 	gpu.cmd_time(cmd, "Clouds")
 	from_space      := math.smoothstep(10_000.0, 45_000.0, earth.height(camera.position)) // there we see the air of half a planet, not just ours
 	constants.haze   = f32(math.lerp(haze(view.clouds.weather.visibility), 1, from_space))
+	constants.beams  = f32(view.graphics.beams * (1 - from_space))
 	constants.clouds = clouds_prepare(&scene.clouds, frame, view.clouds, camera, view.jumped)
 	clouds_draw_maps(&scene.clouds, frame, frame_address)
 
@@ -253,7 +266,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, view: Scene
 	constants.sea = sea_update(&scene.sea, frame, constants, camera, view.time, view.graphics.sea, view.dt)
 
 	gpu.cmd_time(cmd, "Air")
-	air_update(&scene.air, cmd, &constants, frame_address)
+	air_update(&scene.air, frame, &constants, frame_address, real_camera, camera.position, view.jumped)
 	copy(gpu.buffer_bytes(scene.device, buffer), mem.ptr_to_bytes(&constants))
 
 	gpu.cmd_time(cmd, "Plane")
@@ -293,7 +306,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, view: Scene
 	gpu.cmd_end_rendering(cmd)
 
 	gpu.cmd_time(cmd, "Clouds")
-	clouds_draw(&scene.clouds, frame, scene.picture.image, scene.depth, frame_address, constants.camera)
+	clouds_draw(&scene.clouds, frame, scene.picture.image, scene.depth, frame_address, real_camera)
 
 	// What is transparent comes last, as it mixes with what is behind it.
 	gpu.cmd_time(cmd, "Propeller")
@@ -305,8 +318,18 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, view: Scene
 
 	gpu.cmd_end_rendering(cmd)
 
-	gpu.cmd_time(cmd, "Picture")
-	picture_draw(&scene.picture, frame, view.graphics, view.dt, view.jumped)
+	gpu.cmd_time(cmd, "Edges")
+	image := scene.picture.image
+	if view.graphics.antialias {
+		plane_constants.vertices = 0
+		image = antialias_draw(
+			&scene.antialias, frame, frame_address, image, scene.depth, &scene.clouds, &scene.picture,
+			real_camera, camera.position, plane_constants, shift, view.jumped,
+		)
+	} else {
+		scene.antialias.has_last = false
+	}
+	picture_draw(&scene.picture, frame, image, view.graphics, view.dt, view.jumped)
 	return nil
 }
 

@@ -11,6 +11,7 @@ That is far too slow for every pixel. But clouds are blurry and slow, so we do t
 Steps make visible slices. So each pixel starts at a different random distance, which becomes noise, and 2 makes that smooth.
 */
 import frame;
+import exposure;
 import bindless;
 import atmosphere;
 import cloud_field;
@@ -39,6 +40,11 @@ static const float FAR = 1e9; // m, for the sky
 // For mixing distances. The sky would spoil the average, but from space clouds really are far away.
 float not_too_far(Frame_Constants *f, float distance) { return min(distance, max(200000, f->height * 4)); }
 
+/*
+For smooth edges, the camera shifts a bit in every frame. Clouds are blurry enough without that, and if they moved along, taking them
+from the last frame would blur them more each time. So they stay in place: what a pixel at `uv` of the clouds sees, is at
+`uv + f->shift` in the picture. `uv` is a place in the picture for all of these.
+*/
 float3 view_through(Frame_Constants *f, float2 uv) {
 	return f->forward + f->right * (uv.x * 2 - 1) + f->up * (1 - uv.y * 2);
 }
@@ -159,10 +165,10 @@ March march_fragment(Screen_Varyings input) {
 	// The middle of the pixel at half the resolution that we do now.
 	int2   pixel  = int2(input.position.xy) * 2 + int2(constants.turn);
 	float2 uv     = (float2(pixel) + 0.5) / (constants.size * 2);
-	float3 view   = view_through(f, uv);
+	float3 view   = view_through(f, uv + f->shift);
 	float  length_ = length(view);
 	float3 direction = view / length_;
-	float  behind = scene_distance(f, uv, length_);
+	float  behind = scene_distance(f, uv + f->shift, length_);
 	float  slope  = dot(direction, f->local_up);
 
 	March result;
@@ -284,19 +290,43 @@ March march_fragment(Screen_Varyings input) {
 // How much two pixels have to do with each other: not if one is the plane and the other the sky behind it.
 float alike(float a, float b) { return exp(-3 * abs(log2(max(a, 1) / max(b, 1)))) + 1e-5; }
 
+struct Same_Behind {
+	float4 light;
+	float  valid; // 0 if none of them was the same
+};
+
+// A mix of the 4 closest pixels, but mostly of those with the same thing behind them. Otherwise the plane would have an edge of clouds.
+Same_Behind same_behind(uint light, uint distances, float2 uv, float behind) {
+	float2 size = float2(constants.size);
+	float2 p    = uv * size - 0.5, corner = floor(p), part = p - corner;
+	float4 sum  = 0;
+	float  weights = 0, valid = 0;
+	for (int i = 0; i < 4; i++) {
+		float2 o    = float2(i & 1, i >> 1);
+		float2 at   = (corner + o + 0.5) / size;
+		float2 w    = lerp(1 - part, part, o);
+		float  same = alike(sample_texture_mipmap(distances, Sampler.Nearest_Clamp, at, 0).y, behind);
+		float  weight = (w.x * w.y + 1e-3) * same;
+		sum     += sample_texture_mipmap(light, Sampler.Nearest_Clamp, at, 0) * weight;
+		weights += weight;
+		valid    = max(valid, same);
+	}
+	return { sum / weights, valid };
+}
+
 [shader("fragment")]
 March gather_fragment(Screen_Varyings input) {
 	Frame_Constants *f = constants.frame;
 	int2   pixel  = int2(input.position.xy);
 	int2   small  = int2(constants.size) / 2;
-	float3 view   = view_through(f, input.uv);
-	float  behind = scene_distance(f, input.uv, length(view));
+	float3 view   = view_through(f, input.uv + f->shift);
+	float  behind = scene_distance(f, input.uv + f->shift, length(view));
 
 	// The new pixels around us.
 	int2   middle = pixel / 2;
 	bool   is_new = all(pixel - middle * 2 == int2(constants.turn));
 	float4 sum = 0, mean = 0, square = 0;
-	float  weights = 0, away = 0;
+	float  weights = 0, away = 0, sames = 0;
 	for (int y = -1; y <= 1; y++) {
 		for (int x = -1; x <= 1; x++) {
 			int2   at     = clamp(middle + int2(x, y), 0, small - 1);
@@ -308,12 +338,16 @@ March gather_fragment(Screen_Varyings input) {
 			sum     += light * weight;
 			away    += not_too_far(f, d.x) * weight;
 			weights += weight;
-			mean    += light / 9;
-			square  += light * light / 9;
+			float same = alike(d.y, behind);
+			mean    += light * same;
+			square  += light * light * same;
+			sames   += same;
 		}
 	}
 	float4 now = sum / weights;
-	away /= weights;
+	away   /= weights;
+	mean   /= sames;
+	square /= sames;
 
 	March result;
 	result.light     = now;
@@ -329,6 +363,12 @@ March gather_fragment(Screen_Varyings input) {
 	float4 before = sample_texture_mipmap(constants.last_light, Sampler.Linear_Clamp, uv, 0);
 	float2 d      = sample_texture_mipmap(constants.last_distances, Sampler.Nearest_Clamp, uv, 0).xy;
 	float  valid  = alike(d.y, behind);
+	// Next to the plane, some of the pixels in that mix saw the plane and no clouds. They would be an outline around it.
+	if (abs(sample_texture_mipmap(constants.last_distances, Sampler.Linear_Clamp, uv, 0).y - behind) > behind * 0.02) {
+		Same_Behind old = same_behind(constants.last_light, constants.last_distances, uv, behind);
+		before = old.light;
+		valid  = old.valid;
+	}
 	// If it's very different from what is around it now, something else was there.
 	float4 spread = sqrt(max(square - mean * mean, 0)) * 1.75 + abs(mean) * 0.03;
 	before = clamp(before, min(mean - spread, now), max(mean + spread, now));
@@ -346,30 +386,17 @@ March gather_fragment(Screen_Varyings input) {
 
 [shader("fragment")]
 float4 show_fragment(Screen_Varyings input) : SV_Target {
-	// Most of the screen needs none of the work below: there are no clouds, or no edges.
-	float4 smooth = sample_texture_mipmap(constants.light, Sampler.Linear_Clamp, input.uv, 0);
-	if (smooth.a > 0.9995) discard;
 	Frame_Constants *f = constants.frame;
+	float2 uv = input.uv - f->shift; // in the clouds
+	// Most of the screen needs none of the work below: there are no clouds, or no edges.
+	float4 smooth = sample_texture_mipmap(constants.light, Sampler.Linear_Clamp, uv, 0);
+	if (smooth.a > 0.9995) discard;
 	float3 view   = view_through(f, input.uv);
 	float  behind = scene_distance(f, input.uv, length(view));
-	float  mean   = sample_texture_mipmap(constants.distances, Sampler.Linear_Clamp, input.uv, 0).y;
-	if (abs(mean - behind) < behind * 0.02) return float4(smooth.rgb / max(1 - smooth.a, 1e-5), 1 - smooth.a);
+	float  mean   = sample_texture_mipmap(constants.distances, Sampler.Linear_Clamp, uv, 0).y;
+	if (abs(mean - behind) < behind * 0.02) return float4(stored(f, smooth.rgb / max(1 - smooth.a, 1e-5)), 1 - smooth.a);
 
-	// The 4 closest pixels, and mostly those with the same thing behind them. Otherwise the plane would have an edge of clouds.
-	float2 size = float2(constants.size);
-	float2 p    = input.uv * size - 0.5, corner = floor(p), part = p - corner;
-	float4 sum  = 0;
-	float  weights = 0;
-	for (int i = 0; i < 4; i++) {
-		float2 o  = float2(i & 1, i >> 1);
-		float2 uv = (corner + o + 0.5) / size;
-		float2 w  = lerp(1 - part, part, o);
-		float  d  = sample_texture_mipmap(constants.distances, Sampler.Nearest_Clamp, uv, 0).y;
-		float  weight = (w.x * w.y + 1e-3) * alike(d, behind);
-		sum     += sample_texture_mipmap(constants.light, Sampler.Nearest_Clamp, uv, 0) * weight;
-		weights += weight;
-	}
-	float4 cloud = sum / weights;
+	float4 cloud = same_behind(constants.light, constants.distances, uv, behind).light;
 	float  solid = 1 - cloud.a;
-	return float4(cloud.rgb / max(solid, 1e-5), solid);
+	return float4(stored(f, cloud.rgb / max(solid, 1e-5)), solid);
 }

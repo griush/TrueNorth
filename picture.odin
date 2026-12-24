@@ -14,6 +14,8 @@ Graphics :: struct {
 	field_of_view:   f64,  // degrees, from top to bottom
 	terrain_shadows: bool,
 	plane_shadows:   bool,
+	antialias:       bool,
+	beams:           f64, // of sunlight between clouds. 0 is how it looks in dry air.
 	sea:             Sea_State,
 }
 
@@ -52,7 +54,7 @@ LOOKS := [View]Look{
 }
 
 graphics_default :: proc() -> Graphics {
-	return {look = LOOKS[.Eye], automatic = true, field_of_view = 60, terrain_shadows = true, plane_shadows = true, sea = SEA_NORMAL}
+	return {look = LOOKS[.Eye], automatic = true, field_of_view = 60, terrain_shadows = true, plane_shadows = true, antialias = true, beams = 6, sea = SEA_NORMAL}
 }
 
 graphics_panel :: proc(ui: ^debug_ui.State, g: ^Graphics) {
@@ -99,6 +101,9 @@ graphics_panel :: proc(ui: ^debug_ui.State, g: ^Graphics) {
 		if .ACTIVE in mu.header(ctx, "World", {.EXPANDED}) {
 			mu.checkbox(ctx, "Shadows of the terrain", &g.terrain_shadows)
 			mu.checkbox(ctx, "Shadow of the plane",    &g.plane_shadows)
+			mu.checkbox(ctx, "Smooth edges (anti-aliasing)", &g.antialias)
+			debug_ui.slider(ui, "Sunbeams", &g.beams, 0, 20, "%.1f x")
+			mu.layout_row(ctx, {-1})
 		}
 		if .SUBMIT in mu.button(ctx, "Back to normal") { g^ = graphics_default() }
 	}
@@ -118,10 +123,11 @@ Picture :: struct {
 	current:        int,
 	bloom:          Bloom,
 	started:        bool, // `adapted` has something in it
+	at_once:        int,  // for how many frames the eye still adapts without taking its time
 }
 
-// 32 bits for each color. With 16 bits, the smallest step is about as large as all the light on the ground at night.
-WORLD_FORMAT :: gpu.Format.RGBA32_Float
+// 16 bits are only enough because of what exposure.slang does.
+WORLD_FORMAT :: gpu.Format.RGBA16_Float
 
 @(private="file") METER_SIZE :: [2]int{64, 36}
 @(private="file") DAY_EXPOSURE :: 0.55
@@ -133,6 +139,7 @@ Picture_Constants :: struct {
 	meter:      u32,
 	regions:    u32,
 	adapted:    u32,
+	scaled_by:  u32,
 	curve:      Curve,
 	automatic:  b32,
 	exposure:   f32,
@@ -175,25 +182,37 @@ picture_resize :: proc(p: ^Picture, size: [2]int) -> (err: gpu.Error) {
 	return
 }
 
-// `p.image` to the screen. With `jumped`, the eyes don't need time to adapt, for when we jump somewhere else.
-picture_draw :: proc(p: ^Picture, frame: gpu.Frame, g: Graphics, dt: f64, jumped: bool) {
+// Before drawing anything. Returns the texture with what the eye is used to, see exposure.slang.
+picture_begin :: proc(p: ^Picture, cmd: ^gpu.Command_Buffer) -> u32 {
+	if !p.started {
+		// The shaders read it, so there has to be something in it.
+		for t in p.adapted {
+			gpu.cmd_begin_rendering(cmd, 1, {{texture = t, load_op = .Clear}})
+			gpu.cmd_end_rendering(cmd)
+		}
+		p.started = true
+		p.at_once = 5
+	}
+	return gpu.texture_index(p.device, p.adapted[p.current])
+}
+
+// `image` to the screen. With `jumped`, the eyes don't need time to adapt, for when we jump somewhere else.
+picture_draw :: proc(p: ^Picture, frame: gpu.Frame, image: gpu.Texture, g: Graphics, dt: f64, jumped: bool) {
 	cmd    := frame.cmd
 	before := p.current
-	if !p.started {
-		// The shader reads the last one, so it has to exist.
-		gpu.cmd_begin_rendering(cmd, 1, {{texture = p.adapted[before], load_op = .Clear}})
-		gpu.cmd_end_rendering(cmd)
-	}
-	at_once  := jumped || !p.started
+	// The image was made for what the eye was used to before. If that was very different, it takes a few frames to find the right one.
+	if jumped { p.at_once = 5 }
+	at_once  := p.at_once > 0
+	p.at_once = max(p.at_once - 1, 0)
 	p.current = 1 - before
-	p.started = true
 
 	constants := Picture_Constants{
 		strength   = f32(g.bloom),
-		image      = gpu.texture_index(p.device, p.image),
+		image      = gpu.texture_index(p.device, image),
 		meter      = gpu.texture_index(p.device, p.meter),
 		regions    = gpu.texture_index(p.device, p.regions),
 		adapted    = gpu.texture_index(p.device, p.adapted[before]),
+		scaled_by  = gpu.texture_index(p.device, p.adapted[before]),
 		curve      = g.curve,
 		automatic  = b32(g.automatic),
 		exposure   = f32(DAY_EXPOSURE * math.pow(2, g.exposure)),
@@ -213,7 +232,7 @@ picture_draw :: proc(p: ^Picture, frame: gpu.Frame, g: Graphics, dt: f64, jumped
 	constants.adapted = gpu.texture_index(p.device, p.adapted[p.current])
 	if g.bloom > 0 {
 		gpu.cmd_time(cmd, "Bloom")
-		constants.bloom = bloom_draw(&p.bloom, cmd, p.image, frame.size, g)
+		constants.bloom = bloom_draw(&p.bloom, cmd, image, frame.size, g)
 		gpu.cmd_time(cmd, "Picture")
 	}
 	draw_full_screen(cmd, p.show_pipeline, &constants, frame.size, frame.target)

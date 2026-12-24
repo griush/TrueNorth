@@ -3,6 +3,7 @@ The surface of the sea around the camera, with real waves. It's a round net: rin
 near it. The net moves along with the camera, but waves stay where they are, as every point looks up its place on the water.
 */
 import frame;
+import exposure;
 import atmosphere;
 import sea;
 import waves;
@@ -124,5 +125,5 @@ float4 fragment_main(Varyings input) : SV_Target {
 	surface.opacity += dirt;
 
 	// Air is already in front of what is below, and `opacity` only adds it for our part.
-	return float4(through_air(f, surface.light + glow, input.relative), surface.opacity * thin);
+	return float4(stored(f, through_air(f, surface.light + glow, input.relative)), surface.opacity * thin);
 }

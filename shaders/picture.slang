@@ -10,6 +10,7 @@ as a shadow. A screen can't show that, and neither can an eye or a camera see it
 import frame;
 import bindless;
 import bloom_cells;
+import exposure;
 import screen;
 
 // Must match picture.odin.
@@ -21,6 +22,7 @@ struct Picture_Constants {
 	uint   meter;
 	uint   regions;    // the meter, but blurry
 	uint   adapted;    // for step 2 the one of the last frame, for step 3 that of this one
+	uint   scaled_by;  // what the light of the image was multiplied with, see exposure.slang
 	uint   curve;
 	uint   automatic;
 	float  exposure;   // factor
@@ -54,11 +56,11 @@ keeps a tiny but extremely bright Sun from deciding everything.
 */
 [shader("fragment")]
 float meter_fragment(Screen_Varyings input) : SV_Target {
-	float sum = 0, light = 0;
+	float sum = 0, light = 0, scale = light_scale(constants.scaled_by);
 	for (int y = 0; y < 4; y++) {
 		for (int x = 0; x < 4; x++) {
 			float2 uv = input.uv + (float2(x, y) - 1.5) / 4 / METER_SIZE;
-			float  bright = clamp(luminance(sample_texture_mipmap(constants.image, Sampler.Linear_Clamp, uv, 0).rgb), 1e-9, 64);
+			float  bright = clamp(luminance(sample_texture_mipmap(constants.image, Sampler.Linear_Clamp, uv, 0).rgb) / scale, 1e-9, 64);
 			sum   += log2(bright);
 			light += bright;
 		}
@@ -200,6 +202,7 @@ float4 show_fragment(Screen_Varyings input) : SV_Target {
 		color = color * (1 - constants.strength * bloom.a) + bloom.rgb * constants.strength;
 	}
 
+	color /= light_scale(constants.scaled_by);
 	float exposure = constants.exposure;
 	if (constants.automatic != 0) {
 		float used = used_to();

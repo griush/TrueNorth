@@ -2,6 +2,7 @@
 One tile of terrain. The game writes heights to a buffer, and the vertex shader makes the surface out of them.
 */
 import frame;
+import exposure;
 import atmosphere;
 import sea;
 import ground_color;
@@ -272,7 +273,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 		}
 	}
 
-	return float4(through_air(f, light, input.relative), 1);
+	return float4(stored(f, through_air(f, light, input.relative)), 1);
 }
 
 // For shadows: how high it is, seen from above. See shadows.odin.

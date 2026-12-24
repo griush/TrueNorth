@@ -13,18 +13,33 @@ Air_Renderer :: struct {
 	light:   gpu.Texture,
 	passed:  gpu.Texture,
 	sky:     gpu.Texture,
+
+	// For the beams, which come from more than one frame.
+	lit:           [2]gpu.Buffer, // this frame and the last one, in turns
+	number:        int,           // of the frame
+	has_last:      bool,
+	last_camera:   matrix[4, 4]f32,
+	last_position: [3]f64,
+	last_reach:    f32,
 }
 
 // Must match shaders/common/frame.slang.
-@(private="file") AIR_GRID  :: [3]int{160, 90, 32}
+@(private="file") AIR_GRID  :: [3]int{240, 135, 32}
 @(private="file") AIR_TILES :: [2]int{8, 4}
 @(private="file") SKY_SIZE  :: [2]int{384, 192}
 
 // Must match shaders/air.slang.
 @(private="file")
 Air_Constants :: struct {
-	frame: gpu.Address,
-	cells: gpu.Address,
+	last_camera:  matrix[4, 4]f32, // first, as Odin wants it at a multiple of 16 bytes, and Slang doesn't
+	frame:        gpu.Address,
+	cells:        gpu.Address,
+	lit:          gpu.Address,
+	last_lit:     gpu.Address,
+	camera_moved: [3]f32,
+	last_reach:   f32,
+	number:       u32,
+	has_last:     b32,
 }
 
 air_create :: proc(a: ^Air_Renderer, device: ^gpu.Device) -> gpu.Error {
@@ -34,6 +49,7 @@ air_create :: proc(a: ^Air_Renderer, device: ^gpu.Device) -> gpu.Error {
 	a.copy    = gpu.pipeline_create(device, {shader = shader, fragment_entry = "copy_fragment", color_formats = {.RGBA32_Float, .RGBA16_Float}}) or_return
 	a.fill    = gpu.pipeline_create(device, {shader = shader, fragment_entry = "sky_fragment",  color_formats = {.RGBA32_Float}}) or_return
 	a.cells   = gpu.buffer_create(device, AIR_GRID.x * AIR_GRID.y * AIR_GRID.z * 2 * size_of([4]f32), gpu_only = true) or_return
+	for &b in a.lit { b = gpu.buffer_create(device, AIR_GRID.x * AIR_GRID.y * AIR_GRID.z * size_of([2]f32), gpu_only = true) or_return }
 	// 32 bits, as nights are too dark for less. See WORLD_FORMAT.
 	a.light   = gpu.texture_create(device, {size = AIR_GRID.xy * AIR_TILES, format = .RGBA32_Float}) or_return
 	a.passed  = gpu.texture_create(device, {size = AIR_GRID.xy * AIR_TILES, format = .RGBA16_Float}) or_return
@@ -41,11 +57,15 @@ air_create :: proc(a: ^Air_Renderer, device: ^gpu.Device) -> gpu.Error {
 	return nil
 }
 
-// Before drawing anything with air in front of it, and after the shadows. `address` is where the shaders will find `frame`.
-air_update :: proc(a: ^Air_Renderer, cmd: ^gpu.Command_Buffer, frame: ^Frame_Constants, address: gpu.Address) {
+// Before drawing anything with air in front of it, and after the shadows. `address` is where the shaders will find `frame`, and `camera`
+// is the matrix of the camera at `position`.
+air_update :: proc(
+	a: ^Air_Renderer, target: gpu.Frame, frame: ^Frame_Constants, address: gpu.Address,
+	camera: matrix[4, 4]f32, position: [3]f64, jumped: bool,
+) {
 	HIGHEST :: 9000 // m, Mount Everest
 	height := f64(max(frame.stretched_height, 0))
-	if height > 20_000 { return } // from there, most of the air is far away, where the grid has few places
+	if height > 20_000 { a.has_last = false; return } // from there, most of the air is far away, where the grid has few places
 
 	to_horizon :: proc(height: f64) -> f64 { return math.sqrt(height * (2 * ATMOSPHERE_RADIUS + height)) }
 	frame.air_reach  = f32(to_horizon(height) + to_horizon(HIGHEST)) // to a mountain that is just behind the horizon
@@ -53,7 +73,22 @@ air_update :: proc(a: ^Air_Renderer, cmd: ^gpu.Command_Buffer, frame: ^Frame_Con
 	frame.air_passed = gpu.texture_index(a.device, a.passed)
 	frame.air_sky    = gpu.texture_index(a.device, a.sky)
 
-	constants := Air_Constants{frame = address, cells = gpu.buffer_address(a.device, a.cells)}
+	cmd := target.cmd
+	constants := Air_Constants{
+		frame        = address,
+		cells        = gpu.buffer_address(a.device, a.cells),
+		lit          = gpu.buffer_address(a.device, a.lit[a.number % 2]),
+		last_lit     = gpu.buffer_address(a.device, a.lit[(a.number + 1) % 2]),
+		last_camera  = a.last_camera,
+		camera_moved = vec3_f32(position - a.last_position),
+		last_reach   = a.last_reach,
+		number       = u32(a.number % 1024),
+		has_last     = b32(a.has_last && !jumped),
+	}
+	a.last_camera, a.last_position, a.last_reach = camera, position, frame.air_reach
+	a.number  += 1
+	a.has_last = true
+
 	gpu.cmd_set_pipeline(cmd, a.columns)
 	gpu.cmd_push_constants(cmd, &constants)
 	gpu.cmd_dispatch(cmd, {(AIR_GRID.x + 7) / 8, (AIR_GRID.y + 7) / 8, 1})
