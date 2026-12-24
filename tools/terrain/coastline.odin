@@ -30,7 +30,7 @@ Side :: enum u8 { Unknown, Sea, Land }
 
 coast_load :: proc(area: terrain.Area) -> (coast: Coast, ok: bool) {
 	fmt.println("Getting coastlines...")
-	path := fmt.tprintf(OSM_CACHE + "/coast_%v_%v_%v_%v.json", area.south, area.west, area.north, area.east)
+	path := cached(fmt.tprintf(OSM_CACHE + "/coast_%v_%v_%v_%v.json", area.south, area.west, area.north, area.east))
 	ways := osm_download(`way["natural"="coastline"]`, path, area) or_return
 	for way in ways {
 		for i in 1..<len(way.geometry) {

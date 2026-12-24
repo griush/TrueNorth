@@ -15,7 +15,7 @@ All airports of the world from ourairports.com, which is in the public domain. I
 OpenStreetMap, but is a lot smaller. The game uses it as a list of places to start.
 */
 OUR_AIRPORTS   :: "https://davidmegginson.github.io/ourairports-data"
-AIRPORTS_CACHE :: "data/cache/ourairports"
+AIRPORTS_CACHE :: "ourairports"
 
 generate_world_airports :: proc() -> (ok: bool) {
 	PATH :: "assets/airports.txt"
@@ -91,7 +91,7 @@ our_airports :: proc() -> (list: []airports.Airport, ok: bool) {
 // The rows after the first, and the position of every column by its name.
 @(private="file")
 read_table :: proc(name: string) -> (rows: [][]string, columns: map[string]int, ok: bool) {
-	path := fmt.tprintf(AIRPORTS_CACHE + "/%s", name)
+	path := cached(fmt.tprintf(AIRPORTS_CACHE + "/%s", name))
 	download(fmt.tprintf(OUR_AIRPORTS + "/%s", name), path) or_return
 	file, file_err := os.read_entire_file(path, context.allocator)
 	if file_err != nil { return }

@@ -5,6 +5,7 @@ package terrain_tool
 
 import "../../airports"
 import "../../earth"
+import "../../folders"
 import "../../terrain"
 import "core:fmt"
 import "core:math"
@@ -20,26 +21,35 @@ USAGE :: `Makes terrain for fsim from Copernicus heights, ESA WorldCover ground 
 
 	terrain <south> <west> <north> <east> <file> [level]
 		Makes a region file. The area is in degrees. Each level more is twice as detailed and up to 4 times as
-		large; the default is 11, with a height every 20 m. Downloads are kept in data/cache.
-		Catalonia: terrain 40.5 0.1 42.9 3.4 data/terrain/catalonia.terrain
+		large; the default is 11, with a height every 20 m. A file without a folder goes where the game finds it.
+		Catalonia: terrain 40.5 0.1 42.9 3.4 catalonia.terrain
 
 	terrain world
-		Makes assets/world.terrain and world_colors.bin, the coarse Earth that is built into the game.
+		Makes assets/world.terrain and world_colors.bin, the coarse Earth that is built into the game. Only in the source code folder.
 
 	terrain airports
-		Makes assets/airports.txt, the list of all airports that is built into the game.
+		Makes assets/airports.txt, the list of all airports that is built into the game. Only in the source code folder.
 
 	terrain info <file> [<latitude> <longitude>]
 		Shows what is in a region file, and the height and ground cover of a place.
 `
 
-CACHE         :: "data/cache/copernicus-30m"
+CACHE         :: "copernicus-30m"
 DEFAULT_LEVEL :: 11
 
 // Less detailed levels cover so much that they come from the whole Earth in the game itself.
 MIN_LEVEL :: terrain.WORLD_MAX_LEVEL + 1
 
+// Where all downloads stay. The constants called CACHE are folders in it.
+cache_folder: string
+
 main :: proc() {
+	folder, found := folders.cache()
+	if !found {
+		fmt.eprintln("There is no data folder next to this program. Did you move it out of the folder of the game?")
+		os.exit(1)
+	}
+	cache_folder = strings.clone(folder)
 	ok, understood := run(os.args[1:])
 	if !understood { fmt.eprint(USAGE) }
 	if !ok { os.exit(1) }
@@ -48,7 +58,7 @@ main :: proc() {
 run :: proc(args: []string) -> (ok, understood: bool) {
 	switch {
 	case (len(args) == 2 || len(args) == 4) && args[0] == "info":
-		ok = info(args[1], args[2:])
+		ok = info(args[1] if os.exists(args[1]) else region_path(args[1]), args[2:])
 		return ok, ok
 	case len(args) == 1 && args[0] == "world":
 		return generate_world(), true
@@ -65,9 +75,23 @@ run :: proc(args: []string) -> (ok, understood: bool) {
 			fmt.eprintln("The area or level is not valid.\n")
 			return
 		}
-		return generate(a, args[4], u8(level)), true
+		// Kept until the end, because making it frees everything temporary.
+		path := strings.clone(region_path(args[4]))
+		return make_folder_for(path) && generate(a, path, u8(level)), true
 	}
 	return
+}
+
+// The path of a downloaded file.
+cached :: proc(name: string) -> string {
+	return fmt.tprintf("%s/%s", cache_folder, name)
+}
+
+// Just a name means the folder where the game finds its terrain.
+region_path :: proc(path: string) -> string {
+	if strings.contains_any(path, "/\\") { return path }
+	folder, ok := folders.terrain_new()
+	return fmt.tprintf("%s/%s", folder, path) if ok else path
 }
 
 // Calls `work` for 0 to count - 1, on several threads at the same time, and waits until all are done.
@@ -248,10 +272,10 @@ tiles_in :: proc(area: terrain.Area, max_level: u8) -> []terrain.Tile {
 
 // Downloads and reads all squares of the area.
 load :: proc(source: Source, area: terrain.Area, level: u8) -> (ok: bool) {
-	download(SERVER   + "/tileList.txt", CACHE + "/list.txt")     or_return
-	download(SERVER90 + "/tileList.txt", CACHE + "/list-90m.txt") or_return
-	list, list_err     := os.read_entire_file(CACHE + "/list.txt", context.allocator)
-	list90, list90_err := os.read_entire_file(CACHE + "/list-90m.txt", context.allocator)
+	download(SERVER   + "/tileList.txt", cached(CACHE + "/list.txt"))     or_return
+	download(SERVER90 + "/tileList.txt", cached(CACHE + "/list-90m.txt")) or_return
+	list, list_err     := os.read_entire_file(cached(CACHE + "/list.txt"), context.allocator)
+	list90, list90_err := os.read_entire_file(cached(CACHE + "/list-90m.txt"), context.allocator)
 	if list_err != nil || list90_err != nil { return }
 	defer { delete(list); delete(list90) }
 
@@ -287,7 +311,7 @@ load :: proc(source: Source, area: terrain.Area, level: u8) -> (ok: bool) {
 
 	fmt.printfln("Getting %d squares of source data, about 40 MB each and 70 MB in memory...", len(job.wanted))
 	path :: proc(square: [2]int) -> string {
-		return fmt.tprintf(CACHE + "/%s.tif", square_name(square[0], square[1], 10))
+		return cached(fmt.tprintf(CACHE + "/%s.tif", square_name(square[0], square[1], 10)))
 	}
 	parallel(len(job.wanted), 4, &job, proc(job: ^Job, index: int) {
 		square := job.wanted[index]

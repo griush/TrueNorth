@@ -20,7 +20,7 @@ pieces together, and fills in what is missing.
 */
 @(rodata)
 OVERPASS := [?]string{"https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter"} // by volunteers
-OSM_CACHE  :: "data/cache/openstreetmap"
+OSM_CACHE  :: "openstreetmap"
 OSM_NOTICE :: `Coastlines and airports: © OpenStreetMap contributors, available under the Open Database License. See openstreetmap.org/copyright.`
 
 SHORTEST_RUNWAY :: 250 // m. Shorter ones are for model planes.
@@ -79,8 +79,8 @@ Piece :: struct {
 osm_airports :: proc(area: terrain.Area) -> (list: []airports.Airport, ok: bool) {
 	fmt.println("Getting airports...")
 	name := fmt.tprintf("%v_%v_%v_%v", area.south, area.west, area.north, area.east)
-	ways   := osm_download(`way["aeroway"="runway"]`,      fmt.tprintf(OSM_CACHE + "/runways_%s.json", name),  area) or_return
-	places := osm_download(`nwr["aeroway"="aerodrome"]`,   fmt.tprintf(OSM_CACHE + "/airports_%s.json", name), area) or_return
+	ways   := osm_download(`way["aeroway"="runway"]`,      cached(fmt.tprintf(OSM_CACHE + "/runways_%s.json", name)),  area) or_return
+	places := osm_download(`nwr["aeroway"="aerodrome"]`,   cached(fmt.tprintf(OSM_CACHE + "/airports_%s.json", name)), area) or_return
 	known  := our_airports() or_return // by others, to fill in what is missing
 
 	pieces: [dynamic]Piece

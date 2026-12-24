@@ -10,6 +10,7 @@ package folders
 
 import "core:fmt"
 import "core:os"
+import "core:strings"
 
 // From the folder of the executable. The first one that exists is used.
 @(private, rodata)
@@ -45,6 +46,36 @@ settings :: proc() -> (folder: string, ok: bool) {
 		config, err := os.user_config_dir(context.temp_allocator)
 		return fmt.tprintf("%s/fsim", config), err == nil
 	}
+}
+
+// Where new terrain goes.
+terrain_new :: proc() -> (folder: string, ok: bool) {
+	folder = data() or_return
+	when ODIN_OS != .Windows {
+		if installed(folder) {
+			user, err := os.user_data_dir(context.temp_allocator)
+			return fmt.tprintf("%s/fsim/terrain", user), err == nil
+		}
+	}
+	return fmt.tprintf("%s/terrain", folder), true
+}
+
+// What the terrain generator downloads.
+cache :: proc() -> (folder: string, ok: bool) {
+	folder = data() or_return
+	when ODIN_OS != .Windows {
+		if installed(folder) {
+			user, err := os.user_cache_dir(context.temp_allocator)
+			return fmt.tprintf("%s/fsim", user), err == nil
+		}
+	}
+	return fmt.tprintf("%s/cache", folder), true
+}
+
+// Then the data folder may belong to the system, so we don't write in it.
+@(private)
+installed :: proc(data: string) -> bool {
+	return strings.has_suffix(data, PLACES[2])
 }
 
 // Everywhere that may have terrain. Not all of them have to exist.

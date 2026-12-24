@@ -2,7 +2,8 @@
 rem Like build.sh, for Windows. See there for what each option is for.
 rem Usage: build.bat [release] [run]
 rem        build.bat test
-rem        build.bat terrain     (the generator: build\terrain.exe)
+rem        build.bat terrain            (the generator: build\terrain.exe)
+rem        build.bat bundle [--tools]   (build\fsim\: a folder that works anywhere, there is nothing to install)
 setlocal
 cd /d "%~dp0"
 if not exist build\shaders mkdir build\shaders
@@ -17,9 +18,12 @@ if "%~1"=="test" (
 
 if "%~1"=="terrain" (
 	if not exist data\terrain mkdir data\terrain
-	odin build tools/terrain -out:build/terrain.exe -vet -strict-style -o:speed
+	call :make_data data || exit /b 1
+	call :build_tools build/terrain.exe
 	exit /b
 )
+
+if "%~1"=="bundle" goto bundle
 
 set flags=-debug
 set run=
@@ -37,20 +41,53 @@ shift
 goto next
 
 :build
-rem What the game reads when it starts. Terrain is generated, see the README.
-if not exist data\devices mkdir data\devices
 if not exist data\terrain mkdir data\terrain
-copy /y assets\devices\*.ini data\devices >nul || exit /b 1
+call :make_data data || exit /b 1
+call :build_game build/fsim-dev.exe || exit /b 1
+if defined run build\fsim-dev.exe
+exit /b
+
+:bundle
+if not "%~2"=="" if not "%~2"=="--tools" (
+	echo unknown argument: %~2
+	exit /b 1
+)
+rem Only replaces our own files: somebody may have played in it, and have terrain and settings there.
+if exist build\fsim\fsim.exe del build\fsim\fsim.exe
+if exist build\fsim\terrain.exe del build\fsim\terrain.exe
+if exist build\fsim\data\devices rmdir /s /q build\fsim\data\devices
+call :make_data build\fsim\data || exit /b 1
+copy /y README.md build\fsim >nul || exit /b 1
+rem Without this subsystem, a black window would open behind the game.
+set flags=-o:speed -define:BUNDLE=true -subsystem:windows
+call :build_game build/fsim/fsim.exe || exit /b 1
+if "%~2"=="--tools" call :build_tools build/fsim/terrain.exe || exit /b 1
+echo The bundle is in build\fsim
+if exist build\fsim\data\terrain echo It also has data\terrain from before. Remove that if you want to share it.
+if exist build\fsim\data\settings echo It also has data\settings from before. Remove that if you want to share it.
+if exist build\fsim\data\cache echo It also has data\cache from before. Remove that if you want to share it.
+exit /b 0
+
+rem What the game reads when it starts, in this folder. Terrain is generated, see the README.
+:make_data
+if not exist %1\devices mkdir %1\devices
+copy /y assets\devices\*.ini %1\devices >nul || exit /b 1
+exit /b 0
+
+rem Makes the file %1, with %flags%. Those are not an argument, because cmd would split -define:BUNDLE=true at the =.
+:build_game
 for %%s in (shaders\*.slang) do (
 	call :compile_shader %%s build\shaders\%%~ns.spv
 	if errorlevel 1 exit /b 1
 )
 call forge\build.bat
 if errorlevel 1 exit /b 1
+odin build . -collection:forge=forge -out:%1 -vet -strict-style %flags% || exit /b 1
+exit /b 0
 
-odin build . -collection:forge=forge -out:build/fsim.exe -vet -strict-style %flags% || exit /b 1
-if defined run build\fsim.exe
-exit /b
+:build_tools
+odin build tools/terrain -out:%1 -vet -strict-style -o:speed || exit /b 1
+exit /b 0
 
 :compile_shader
 slangc %1 -o %2 -I forge/gpu -I shaders/common -target spirv -profile spirv_1_6 ^

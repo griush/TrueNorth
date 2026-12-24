@@ -24,6 +24,7 @@ test_data_folder :: proc(t: ^testing.T) {
 		testing.expect(t, os.make_directory_all(strings.concatenate({data, "/devices"}, context.temp_allocator)) == nil)
 		found, ok := data_from(executable)
 		testing.expect(t, ok, c.executable)
+		testing.expect(t, installed(found) == (c.executable == "/usr/bin"), c.executable)
 		a, a_err := os.stat(found, context.temp_allocator)
 		b, b_err := os.stat(data, context.temp_allocator)
 		testing.expect(t, a_err == nil && b_err == nil && a.fullpath == b.fullpath, c.executable)

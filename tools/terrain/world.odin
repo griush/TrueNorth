@@ -15,8 +15,8 @@ say what is sea, as some land is lower than that. So coastlines come from Natura
 */
 WORLD_FILE      :: "assets/world.terrain"
 WORLD_MAX_LEVEL :: terrain.WORLD_MAX_LEVEL
-WORLD_HEIGHTS   :: "data/cache/etopo-2022/ETOPO_2022_v1_60s_N90W180_surface.tif"
-WORLD_COASTS    :: "data/cache/natural-earth/ne_10m_land.zip"
+WORLD_HEIGHTS   :: "etopo-2022/ETOPO_2022_v1_60s_N90W180_surface.tif"
+WORLD_COASTS    :: "natural-earth/ne_10m_land.zip"
 
 WORLD_HEIGHTS_URL :: "https://www.ngdc.noaa.gov/mgg/global/relief/ETOPO2022/data/60s/60s_surface_elev_gtif/ETOPO_2022_v1_60s_N90W180_surface.tif"
 WORLD_COASTS_URL  :: "https://naciscdn.org/naturalearth/10m/physical/ne_10m_land.zip"
@@ -36,8 +36,8 @@ World :: struct {
 generate_world :: proc() -> (ok: bool) {
 	start := time.tick_now()
 	fmt.println("Getting the source data, 470 MB...")
-	download(WORLD_HEIGHTS_URL, WORLD_HEIGHTS) or_return
-	download(WORLD_COASTS_URL,  WORLD_COASTS)  or_return
+	download(WORLD_HEIGHTS_URL, cached(WORLD_HEIGHTS)) or_return
+	download(WORLD_COASTS_URL,  cached(WORLD_COASTS))  or_return
 
 	world := World{
 		heights = make([]f32,  WORLD_WIDTH * WORLD_HEIGHT),
@@ -45,7 +45,7 @@ generate_world :: proc() -> (ok: bool) {
 	}
 	defer { delete(world.heights); delete(world.land) }
 	if !world_load(world) {
-		fmt.eprintfln("cannot read %s or %s. If you delete them, they will be downloaded again.", WORLD_HEIGHTS, WORLD_COASTS)
+		fmt.eprintfln("cannot read %s or %s. If you delete them, they will be downloaded again.", cached(WORLD_HEIGHTS), cached(WORLD_COASTS))
 		return
 	}
 
@@ -73,14 +73,14 @@ generate_world :: proc() -> (ok: bool) {
 
 world_load :: proc(world: World) -> (ok: bool) {
 	{
-		file, err := os.read_entire_file(WORLD_HEIGHTS, context.allocator)
+		file, err := os.read_entire_file(cached(WORLD_HEIGHTS), context.allocator)
 		if err != nil { return }
 		defer delete(file)
 		tiff_decode(file, WORLD_WIDTH, WORLD_HEIGHT, 256, world.heights) or_return
 	}
 
 	// Needs the program `unzip`.
-	state, shapes, _, err := os.process_exec({command = {"unzip", "-p", WORLD_COASTS, "ne_10m_land.shp"}}, context.allocator)
+	state, shapes, _, err := os.process_exec({command = {"unzip", "-p", cached(WORLD_COASTS), "ne_10m_land.shp"}}, context.allocator)
 	defer delete(shapes)
 	if err != nil || state.exit_code != 0 { return }
 	draw_land(shapes, world.land) or_return

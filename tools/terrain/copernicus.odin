@@ -78,7 +78,9 @@ download :: proc(url, path: string) -> (ok: bool) {
 }
 
 make_folder_for :: proc(path: string) -> (ok: bool) {
-	folder := path[:strings.last_index_byte(path, '/')]
+	end := strings.last_index_any(path, "/\\")
+	if end < 0 { return true }
+	folder := path[:end]
 	if err := os.make_directory_all(folder); err != nil && err != .Exist {
 		fmt.eprintfln("cannot make the folder %s: %v", folder, err)
 		return false

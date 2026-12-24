@@ -15,7 +15,7 @@ The colors of the land, from NASA's Blue Marble: photos by the Terra satellite, 
 image for each month of 2004. The game draws its own snow and sea, so we take those out.
 */
 COLORS_FILE   :: "assets/world_colors.bin"
-COLORS_CACHE  :: "data/cache/blue-marble"
+COLORS_CACHE  :: "blue-marble"
 COLORS_SERVER :: "https://assets.science.nasa.gov/content/dam/science/esd/eo/images/bmng/bmng-base"
 MONTHS        := [12]string{
 	"january", "february", "march", "april", "may", "june",
@@ -42,7 +42,7 @@ generate_world_colors :: proc(land: []bool) -> (ok: bool) {
 
 	fmt.println("Getting satellite images, 21 MB...")
 	parallel(12, 4, &job, proc(job: ^Job, month: int) {
-		path := fmt.tprintf("%s/2004%02d.jpg", COLORS_CACHE, month + 1)
+		path := cached(fmt.tprintf(COLORS_CACHE + "/2004%02d.jpg", month + 1))
 		if download(fmt.tprintf("%s/%s/world.2004%02d.3x5400x2700.jpg", COLORS_SERVER, MONTHS[month], month + 1), path) {
 			if file, err := os.read_entire_file(path, context.temp_allocator); err == nil {
 				image, image_err := jpeg.load_from_bytes(file)

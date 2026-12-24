@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=fsim
+GenericName=Flight simulator
+Comment=Fly real vehicles in real places
+Exec="@PREFIX@/bin/fsim"
+Icon=fsim
+Terminal=false
+Categories=Game;Simulation;
+Keywords=flight;plane;aircraft;cessna;

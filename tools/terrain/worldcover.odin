@@ -14,7 +14,7 @@ Ground cover from ESA WorldCover: what was at each place in 2021, every 10 m, wo
 There is a file for every square of 3 by 3 degrees with land in it. Rows go from north to south.
 */
 COVER_SERVER :: "https://esa-worldcover.s3.eu-central-1.amazonaws.com"
-COVER_CACHE  :: "data/cache/worldcover"
+COVER_CACHE  :: "worldcover"
 
 // The licence, CC BY 4.0, requires saying who made it.
 COVER_NOTICE :: `© ESA WorldCover project / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium.`
@@ -59,9 +59,9 @@ cover_from_code :: proc(code: u8) -> terrain.Cover {
 
 // Downloads all squares of the area, and reads the part of them that is in it.
 cover_load :: proc(source: Cover_Source, area: terrain.Area, level: u8) -> (ok: bool) {
-	LIST :: COVER_CACHE + "/list.geojson"
-	download(COVER_SERVER + "/esa_worldcover_grid.geojson", LIST) or_return
-	list, list_err := os.read_entire_file(LIST, context.allocator)
+	list_path := cached(COVER_CACHE + "/list.geojson")
+	download(COVER_SERVER + "/esa_worldcover_grid.geojson", list_path) or_return
+	list, list_err := os.read_entire_file(list_path, context.allocator)
 	if list_err != nil { return }
 	defer delete(list)
 
@@ -118,7 +118,7 @@ cover_load :: proc(source: Cover_Source, area: terrain.Area, level: u8) -> (ok: 
 	fmt.printfln("Getting %d squares of ground cover, up to 120 MB each and %.1f GB in memory...", len(job.wanted), f64(len(job.blocks)) * COVER_BLOCK * COVER_BLOCK / 1e9)
 	parallel(len(job.wanted), 4, &job, proc(job: ^Job, index: int) {
 		w    := &job.wanted[index]
-		path := fmt.tprintf(COVER_CACHE + "/%s.tif", w.name)
+		path := cached(fmt.tprintf(COVER_CACHE + "/%s.tif", w.name))
 		if download(fmt.tprintf(COVER_SERVER + "/v200/2021/map/ESA_WorldCover_10m_2021_v200_%s_Map.tif", w.name), path) {
 			err:  os.Error
 			good: bool
@@ -136,7 +136,7 @@ cover_load :: proc(source: Cover_Source, area: terrain.Area, level: u8) -> (ok: 
 		if w.square.blocks[block.index] != nil { return }
 		bytes: [dynamic]u8
 		if !tiff_block(w.tiff, block.index, &bytes) {
-			print_broken(fmt.tprintf(COVER_CACHE + "/%s.tif", w.name))
+			print_broken(cached(fmt.tprintf(COVER_CACHE + "/%s.tif", w.name)))
 			sync.atomic_store(&job.failed, true)
 			return
 		}

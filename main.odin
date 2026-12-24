@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:log"
 import "core:math"
 import "core:math/linalg"
+@(require) import "core:os" // only for the log of a bundle on Windows
 @(require) import "core:mem" // only used in debug builds
 import "core:time"
 import "earth"
@@ -39,9 +40,37 @@ PANEL_NUMBERS := [Panel]platform.Key{
 	.Airports    = .Num_6,
 }
 
+// Set by the build when it makes a bundle, for players.
+BUNDLE :: #config(BUNDLE, false)
+
+// A bundle on Windows has no console to write to, so there the log is a file next to the game.
+@(private="file") LOG_TO_FILE :: BUNDLE && ODIN_OS == .Windows
+
+@(private="file")
+logger_create :: proc() -> log.Logger {
+	level: log.Level = .Debug when ODIN_DEBUG else .Info
+	when LOG_TO_FILE {
+		folder, _ := os.get_executable_directory(context.temp_allocator)
+		file, err := os.create(fmt.tprintf("%s/log.txt", folder))
+		if err != nil { return log.nil_logger() } // such as in a folder that we can't write to
+		return log.create_file_logger(file, level)
+	} else {
+		return log.create_console_logger(level)
+	}
+}
+
+@(private="file")
+logger_destroy :: proc(logger: log.Logger) {
+	when LOG_TO_FILE {
+		if logger.data != nil { log.destroy_file_logger(logger) }
+	} else {
+		log.destroy_console_logger(logger)
+	}
+}
+
 main :: proc() {
-	context.logger = log.create_console_logger(.Debug when ODIN_DEBUG else .Info)
-	defer log.destroy_console_logger(context.logger)
+	context.logger = logger_create()
+	defer logger_destroy(context.logger)
 
 	// Report leaks and bad frees in debug builds.
 	when ODIN_DEBUG {
