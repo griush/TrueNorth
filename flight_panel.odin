@@ -41,7 +41,7 @@ plane_forces :: proc(f: flight.Forces) -> [Force][3]f64 {
 
 draw_forces :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation, ground: ^Ground, plane: flight.State) {
 	if !view.visible && !view.strips { return }
-	f := flight.forces(plane, &sim.model, plane.surfaces, environment_at(plane, ground))
+	f := flight.forces(plane, &sim.model, plane.surfaces, environment_at(sim, plane, ground))
 	weight := sim.model.mass * flight.GRAVITY
 
 	// All together, as if they acted on the center of mass.
@@ -79,7 +79,7 @@ draw_air :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation, g
 		wake^ = {}
 		return
 	}
-	environment := environment_at(plane, ground)
+	environment := environment_at(sim, plane, ground)
 
 	if view.wake {
 		if !sim.stopped { flight.wake_update(wake, plane, &sim.model, environment, dt) }
@@ -132,7 +132,7 @@ plane_origin :: proc(model: flight.Model, plane: flight.State) -> [3]f64 {
 // Shows what the plane is doing, and changes how it flies while flying. Drag a slider, or shift + click to type.
 flight_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view: ^Force_View) {
 	ctx := &ui.ctx
-	f := flight.forces(sim.current, &sim.model, sim.current.surfaces, environment_at(sim.current, ground))
+	f := flight.forces(sim.current, &sim.model, sim.current.surfaces, environment_at(sim, sim.current, ground))
 	weight := sim.model.mass * flight.GRAVITY
 
 	// The window ends together with this block, so everything in it must be inside.
@@ -142,13 +142,15 @@ flight_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, vie
 
 		if .ACTIVE in mu.header(ctx, "State", {.EXPANDED}) {
 			state := sim.current
-			r := flight.readings(state, environment_at(state, ground).air)
+			r := flight.readings(state, environment_at(sim, state, ground).air)
 			felt := linalg.dot(f.lift + f.drag + f.thrust + f.ground, flight.to_world(state, {0, 0, 1}))
 			altitude     := earth.height(state.position)
 			above_ground := altitude - ground_height(ground, state.position)
 			climb        := linalg.dot(state.velocity, earth.axes(state.position).up)
 
 			debug_ui.value(ui, "Airspeed",        "%.1f m/s (%.0f kt)", r.airspeed, r.airspeed * KNOTS)
+			over_ground := linalg.length(state.velocity - earth.axes(state.position).up * climb)
+			debug_ui.value(ui, "Over the ground", "%.1f m/s (%.0f kt)", over_ground, over_ground * KNOTS)
 			debug_ui.value(ui, "Altitude",        "%.0f m (%.0f ft)", altitude, altitude * FEET)
 			debug_ui.value(ui, "Above ground",    "%.0f m (%.0f ft)", above_ground, above_ground * FEET)
 			debug_ui.value(ui, "Climb",           "%+.1f m/s (%+.0f ft/min)", climb, climb * FEET * 60)

@@ -156,7 +156,7 @@ forces :: proc(state: State, model: ^Model, controls: Controls, environment: Env
 // How a part of the plane moves through the air around it, in body axes. Turning adds to it: wing tips move the most.
 @(private)
 velocity_through_air :: proc(state: State, part: [3]f64, environment: Environment) -> (velocity: [3]f64, air: Air) {
-	air = air_at(environment, state.position + to_world(state, part))
+	air = air_at(environment, to_world(state, part))
 	velocity = to_body(state, state.velocity - air.velocity)
 	velocity += linalg.cross(state.angular_velocity, part)
 	return

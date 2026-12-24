@@ -60,8 +60,6 @@ graphics_panel :: proc(ui: ^debug_ui.State, g: ^Graphics) {
 	if mu.window(ctx, "Graphics", {900, 20, 340, 675}, {.NO_CLOSE}) {
 		if .ACTIVE in mu.header(ctx, "Sea", {.EXPANDED}) {
 			debug_ui.value(ui, "Height of the waves", "%.1f m", sea_wave_height(g.sea))
-			debug_ui.slider(ui, "Wind",       &g.sea.wind,       0, 25,  "%.1f m/s")
-			debug_ui.slider(ui, "Wind from",  &g.sea.wind_from,  0, 360, "%.0f deg")
 			debug_ui.slider(ui, "Swell",      &g.sea.swell,      0, 5,   "%.1f m")
 			debug_ui.slider(ui, "Swell from", &g.sea.swell_from, 0, 360, "%.0f deg")
 			debug_ui.slider(ui, "Exaggerate", &g.sea.height,     0, 3,   "%.2f x")

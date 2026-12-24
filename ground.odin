@@ -314,8 +314,7 @@ ground_height :: proc(ground: ^Ground, position: [3]f64) -> (height: f64, ok: bo
 	return
 }
 
-// From the most detailed tile in memory. Not ok if there is none: then it's the open sea, or not loaded yet.
-@(private="file")
+// The same without runways, from the most detailed tile in memory. Not ok if there is none: then it's the open sea, or not loaded yet.
 terrain_height :: proc(ground: ^Ground, position: [3]f64) -> (height: f64, ok: bool) #optional_ok {
 	location := earth.location(position)
 	for level := i32(terrain.MAX_LEVEL); level >= 0; level -= 1 {

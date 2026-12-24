@@ -8,7 +8,7 @@ cd /d "%~dp0"
 if not exist build\shaders mkdir build\shaders
 
 if "%~1"=="test" (
-	for %%p in (flight earth astronomy terrain airports) do (
+	for %%p in (flight earth astronomy terrain airports weather) do (
 		odin test %%p -collection:forge=forge -out:build/%%~np_test.exe -vet -strict-style || exit /b 1
 	)
 	call forge\build.bat test

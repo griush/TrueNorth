@@ -8,8 +8,7 @@ import "earth"
 import "forge:gpu"
 
 /*
-How the sea is now. For the whole world, and set in the graphics panel. Once there is weather, it will decide the wind and the
-swell instead: everything else follows from them.
+How the sea is now, for the whole world. The wind comes from the weather, and the rest from the graphics panel.
 */
 Sea_State :: struct {
 	wind:           f64, // m/s, at 10 m above the water

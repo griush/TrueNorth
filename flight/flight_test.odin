@@ -676,3 +676,21 @@ lands_with_flaps :: proc(t: ^testing.T) {
 	testing.expectf(t, touched > 0 && sink < 1.5, "it touched the ground at %.1f m/s", sink)
 	near(t, stopped, 175, 60, "distance to stop") // 175 m by the handbook
 }
+
+@(test)
+test_wind_and_airspeed :: proc(t: ^testing.T) {
+	model := model_make(CESSNA_172)
+	state := state_make({0, 0, 1000}, 1, 50) // 50 m/s over the ground, to the north
+	for wind in ([]f64{-10, 0, 15}) {
+		r := readings(state, {velocity = {0, wind, 0}, density = 1.1})
+		near(t, r.airspeed, 50 - wind, 1e-9, "airspeed with this tailwind")
+	}
+
+	// More air goes up at the right wing than at the left one, so the plane rolls to the left.
+	environment := Environment{gravity = {0, 0, -GRAVITY}, air = standard_air(1000)}
+	settle(&state, &model, {}, environment)
+	before := forces(state, &model, {}, environment).torque.y
+	environment.air.change[2, 0] = 0.2
+	settle(&state, &model, {}, environment)
+	testing.expect(t, forces(state, &model, {}, environment).torque.y < before - 1000, "a gust on the right rolls to the left")
+}

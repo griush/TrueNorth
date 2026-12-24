@@ -5,6 +5,7 @@ import "core:math/linalg"
 import "core:time"
 import "earth"
 import "flight"
+import "weather"
 
 /*
 Runs the physics in steps of exactly STEP seconds, however fast we draw. Otherwise planes would fly
@@ -24,6 +25,8 @@ Simulation :: struct {
 	previous, current: flight.State,
 	unspent:           f64,   // time that has passed but is too short for a step, in seconds
 	time:              astronomy.Time, // decides where the Sun, Moon and stars are
+	weather:           weather.Weather,
+	air_map:           Air_Map,
 	stopped:           bool,  // the plane hangs still in the air, while time goes on
 	start:             Place,
 	starts:            int,   // how many times we jumped to `start`, for those who need to notice
@@ -42,6 +45,7 @@ simulation_create :: proc(design: flight.Design, place: Place) -> (sim: Simulati
 	sim.design   = design
 	sim.original = design
 	sim.time     = noon_today(place)
+	sim.weather  = weather.NORMAL
 	simulation_redesign(&sim)
 	simulation_teleport(&sim, place)
 	return
@@ -59,23 +63,26 @@ simulation_teleport :: proc(sim: ^Simulation, place: Place) {
 	sim.start    = place
 	sim.starts  += 1
 	sim.unspent  = 0
+	sim.air_map.position = place_position(place)
 	if place.on_ground {
 		sim.current  = flight.state_make(place_position(place), place_orientation(place), 0)
 		sim.controls = {}
 		sim.placing  = PLACING_TIME
 		sim.parked   = true
-		flight.settle(&sim.current, &sim.model, sim.controls, environment_at(sim.current, nil))
+		flight.settle(&sim.current, &sim.model, sim.controls, environment_at(sim, sim.current, nil))
 		sim.previous = sim.current
 		return
 	}
 	sim.placing  = 0
 	sim.parked   = false
 	sim.current  = flight.state_make(place_position(place), place_orientation(place), START_AIRSPEED)
-	level, ok   := flight.level_flight(&sim.model, START_AIRSPEED, flight.standard_air(place.height))
+	level, ok   := flight.level_flight(&sim.model, START_AIRSPEED, {density = environment_at(sim, sim.current, nil).air.density})
 	if !ok { level = {throttle = 0.75} }
 	sim.current.orientation *= linalg.quaternion_angle_axis_f64(level.angle, {1, 0, 0}) * linalg.quaternion_angle_axis_f64(level.bank, {0, 1, 0})
 	sim.controls = {throttle = min(level.throttle, 1), trim = level.trim}
-	flight.settle(&sim.current, &sim.model, sim.controls, environment_at(sim.current, nil))
+	environment := environment_at(sim, sim.current, nil)
+	sim.current.velocity += environment.air.velocity // it flies in air that moves
+	flight.settle(&sim.current, &sim.model, sim.controls, environment)
 	sim.previous = sim.current
 }
 
@@ -87,6 +94,7 @@ simulation_restart :: proc(sim: ^Simulation) {
 simulation_advance :: proc(sim: ^Simulation, ground: ^Ground, dt: f64) {
 	if sim.stopped {
 		sim.time += astronomy.Time(dt)
+		weather.advance(&sim.weather, sim.current.position.z < 0, dt)
 		return
 	}
 
@@ -99,12 +107,14 @@ simulation_advance :: proc(sim: ^Simulation, ground: ^Ground, dt: f64) {
 		sim.unspent -= STEP
 		sim.time    += STEP
 		sim.previous = sim.current
+		weather.advance(&sim.weather, sim.current.position.z < 0, STEP)
+		air_map_move(&sim.air_map, sim.current.position)
 		if sim.placing > 0 {
 			sim.placing -= STEP if ground.loading == 0 else STEP * 0.1 // or wait longer, but not forever
 			simulation_put_on_ground(sim, ground)
 			continue
 		}
-		environment := environment_at(sim.current, ground)
+		environment := environment_at(sim, sim.current, ground)
 		flight.step(&sim.current, &sim.model, sim.controls, environment, STEP)
 
 		// Anything but the wheels: that's a crash, which starts over.
@@ -131,13 +141,13 @@ simulation_put_on_ground :: proc(sim: ^Simulation, ground: ^Ground) {
 	sim.previous = sim.current
 }
 
-// What the world does to a plane. The weather belongs here, once we have it.
+// What the world does to a plane.
 // Without `ground`, it's as if there was none nearby.
-environment_at :: proc(state: flight.State, ground: ^Ground) -> (environment: flight.Environment) {
+environment_at :: proc(sim: ^Simulation, state: flight.State, ground: ^Ground) -> (environment: flight.Environment) {
 	height := earth.height(state.position)
 	environment.gravity  = earth.gravity(state.position)
 	environment.coriolis = earth.coriolis(state.velocity)
-	environment.air      = flight.standard_air(height)
+	environment.air      = air_to_world(weather.air_at(sim.weather, surroundings_at(sim, ground, state.position)), earth.axes(state.position))
 	if ground != nil {
 		above := height - ground_height(ground, state.position)
 		up    := earth.axes(state.position).up

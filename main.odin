@@ -16,7 +16,7 @@ import "forge:platform"
 
 FSIM_VERSION :: "0.1.0"
 
-Panel :: enum { Flight, World, Performance, Controls, Graphics }
+Panel :: enum { Flight, World, Performance, Controls, Graphics, Weather }
 
 @(rodata)
 PANEL_KEYS := [Panel]platform.Key{
@@ -25,6 +25,7 @@ PANEL_KEYS := [Panel]platform.Key{
 	.Performance = .F3,
 	.Controls    = .F4,
 	.Graphics    = .F5,
+	.Weather     = .F6,
 }
 
 // For keyboards where some of those keys do something else.
@@ -35,6 +36,7 @@ PANEL_NUMBERS := [Panel]platform.Key{
 	.Performance = .Num_3,
 	.Controls    = .Num_4,
 	.Graphics    = .Num_5,
+	.Weather     = .Num_6,
 }
 
 main :: proc() {
@@ -115,6 +117,9 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		debug_draw.destroy(lines)
 	}
 	force_view := Force_View{size = 8}
+	weather_view := new(Weather_View)
+	weather_view.spacing = 100
+	defer free(weather_view)
 
 	plane_look := new(Plane_Mesh) // too large for the stack
 	defer free(plane_look)
@@ -170,6 +175,8 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		if .Performance in panels { performance_panel(ui, performance) }
 		if .Controls    in panels { controls_panel(ui, controls) }
 		if .Graphics    in panels { graphics_panel(ui, &graphics) }
+		if .Weather     in panels { weather_panel(ui, &sim, &ground, weather_view) }
+		graphics.sea.wind, graphics.sea.wind_from = sim.weather.wind, sim.weather.wind_from
 		debug_ui.end(ui)
 		camera.fov_y = math.to_radians(graphics.field_of_view)
 		typing := debug_ui.wants_keyboard(ui)
@@ -231,7 +238,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		ground_update(&ground, camera, plane.position)
 
 		if !sim.stopped { propeller_angle = math.mod(propeller_angle + plane.propeller_speed * dt, math.TAU) }
-		wheels := flight.wheel_contacts(plane, &sim.model, plane.surfaces, environment_at(plane, &ground))
+		wheels := flight.wheel_contacts(plane, &sim.model, plane.surfaces, environment_at(&sim, plane, &ground))
 		plane_mesh(plane_look, &sim.design, &sim.model, plane.surfaces, wheels, propeller_angle, plane.propeller_speed)
 		scene_draw(&scene, &ground, frame, {
 			camera            = camera,
@@ -245,6 +252,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		}) or_return
 		gpu.cmd_time(frame.cmd, "Lines")
 		draw_forces(lines, force_view, &sim, &ground, plane)
+		draw_weather(lines, weather_view, &sim, &ground, plane)
 		draw_air(lines, force_view, &sim, &ground, wake, plane, dt)
 		debug_draw.draw(lines, frame, scene.depth, camera_matrix(camera, aspect_ratio(frame.size)), camera.position)
 		gpu.cmd_time(frame.cmd, "UI")
@@ -259,11 +267,11 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 // Valid until the end of the frame.
 instruments :: proc(sim: ^Simulation, ground: ^Ground) -> string {
 	state := sim.current
-	environment := environment_at(state, ground)
+	environment := environment_at(sim, state, ground)
 	r := flight.readings(state, environment.air)
 	stalled := is_stalled(flight.forces(state, &sim.model, state.surfaces, environment), r)
 	return fmt.tprintf(
-		"%s | speed %.0f m/s | altitude %.0f m | climb %+.1f m/s | throttle %.0f%% | angle of attack %.1f deg%s",
+		"%s | airspeed %.0f m/s | altitude %.0f m | climb %+.1f m/s | throttle %.0f%% | angle of attack %.1f deg%s",
 		sim.design.name, r.airspeed, earth.height(state.position), linalg.dot(state.velocity, earth.axes(state.position).up),
 		sim.controls.throttle * 100, math.to_degrees(r.angle_of_attack), " | STALL" if stalled else "",
 	)

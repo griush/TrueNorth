@@ -22,14 +22,17 @@ Ground :: struct {
 
 // The air around the plane.
 Air :: struct {
-	velocity: [3]f64, // m/s, world: the wind
+	velocity: [3]f64, // m/s, world: the wind at the center of mass
 	density:  f64,    // kg/m³
+	change:   matrix[3, 3]f64, // 1/s, world: how much `velocity` changes for every meter to the x, y and z
 }
 
-// The air at some position in the world. It's the same everywhere for now, but this is where gusts, and the air that
-// other planes leave behind, would come from: every part of the plane asks for its own.
-air_at :: proc(environment: Environment, position: [3]f64) -> Air {
-	return environment.air
+// The air at a part of the plane, `offset` meters from its center of mass, in world axes. When more air goes up at one wing than at
+// the other, the plane rolls. Air that other planes leave behind could come from here too.
+air_at :: proc(environment: Environment, offset: [3]f64) -> Air {
+	air := environment.air
+	air.velocity += air.change * offset
+	return air
 }
 
 /*
