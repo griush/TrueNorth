@@ -181,14 +181,20 @@ weather_sections :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground,
 		debug_ui.slider(ui, "Turbulence",  &w.gusts,       0,   3,   "%.2f x")
 		debug_ui.slider(ui, "Over hills",  &w.hills,       0,   2,   "%.2f x")
 		debug_ui.slider(ui, "Thermals",    &w.thermals,    0,   3,   "%.2f x")
-		debug_ui.slider(ui, "Temperature", &w.temperature, -40, 50,  "%.0f C")
+		if .CHANGE in debug_ui.slider(ui, "Temperature", &w.temperature, -40, 50, "%.0f C") {
+			sim.snow_warmer = w.temperature - simulation_planet_temperature(sim)
+		}
 		debug_ui.slider(ui, "Pressure",    &w.pressure,    930, 1060, "%.0f hPa", 0.01)
+		at   := earth.location(sim.current.position)
+		line := weather.snow_line(&sim.snow, weather.direction(at.latitude, at.longitude)) + sim.snow_warmer / weather.LAPSE
+		debug_ui.value(ui, "Snow above", "%.0f m", max(line, 0))
 		mu.layout_row(ctx, {165, -1})
 		normal := .SUBMIT in mu.button(ctx, "Back to normal")
 		calm   := .SUBMIT in mu.button(ctx, "Calm and clear")
 		if normal || calm {
 			w^ = weather.NORMAL if normal else weather.CALM
 			w.drift, w.age = before.drift, before.age
+			sim.snow_warmer = 0
 		}
 		mu.layout_row(ctx, {-1})
 	}

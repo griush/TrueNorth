@@ -156,6 +156,8 @@ public struct Frame_Constants {
 	public float    haze;           // how much dust and droplets there are, 1 is a very clear day
 	public uint     adapted;        // texture, see exposure.slang
 	public float2   shift;          // of the camera for smooth edges, as a part of the screen. 0 without them. See antialias.slang.
+	public float   *snow;           // see snow_line in ground_color.slang
+	public float    snow_shift;     // m
 };
 
 // For shaders that need nothing else.

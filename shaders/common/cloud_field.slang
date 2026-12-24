@@ -108,7 +108,7 @@ the clouds, so follow the light until there. It's only for what is near. Further
 */
 public float cloud_shadow(Frame_Constants *f, float3 relative) {
 	Clouds *c = f->clouds;
-	if (c->cover <= 0) return 1;
+	if (c->cover <= 0 && clouds_visible(f) >= 1) return 1;
 	float height = altitude(f, relative);
 	if (height >= c->base + c->thickness) return 1;
 

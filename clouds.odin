@@ -45,6 +45,7 @@ Cloud_Renderer :: struct {
 	gathered:        [2]Cloud_Image,
 	current:         int,
 	number:          u32, // of the frame
+	from_space:      bool,
 	has_last:        bool,
 	last_camera:     matrix[4, 4]f32,
 	last_position:   [3]f64,
@@ -272,7 +273,8 @@ clouds_prepare :: proc(c: ^Cloud_Renderer, frame: gpu.Frame, view: Cloud_View, c
 
 	height := earth.height(camera.position)
 	planet := c.planet_buffers[frame.index]
-	if height > 15_000 { // a bit before we see it
+	c.from_space = height > 15_000 // a bit before we see the clouds of the whole planet
+	if c.from_space {
 		clouds_update_planet(c, view)
 		copy(gpu.buffer_bytes(c.device, planet), mem.slice_to_bytes(c.planet[:]))
 	}
@@ -335,7 +337,7 @@ clouds_draw :: proc(c: ^Cloud_Renderer, frame: gpu.Frame, picture, depth: gpu.Te
 		c.last_camera = camera
 		c.number     += 1
 	}
-	if c.drawn.cover <= 0 && c.drawn.high <= 0 {
+	if c.drawn.cover <= 0 && c.drawn.high <= 0 && !c.from_space {
 		c.has_last = false
 		return
 	}

@@ -2,7 +2,9 @@ package fsim
 
 import "astronomy"
 import "core:log"
+import "core:math"
 import "core:math/linalg"
+import "core:slice"
 import "core:time"
 import "earth"
 import "flight"
@@ -27,8 +29,13 @@ Simulation :: struct {
 	unspent:           f64,   // time that has passed but is too short for a step, in seconds
 	time:              astronomy.Time, // decides where the Sun, Moon and stars are
 	planet:            weather.Planet, // before `weather`, as after that this name is the field
+	snow:              weather.Snow, // on the ground, from the weather of the last days
 	weather:           weather.Weather,
 	weather_by_hand:   bool, // the player chose it. Otherwise it's that of the planet, where the plane is.
+	snow_warmer:       f64,  // °C, how much warmer than the planet it was when they chose a temperature. Moves the snow, all year.
+	valleys:           f64,  // m above the sea, of the lower half of the land around the plane. Clouds start above that.
+	valleys_start:     int,  // `starts` when we last looked
+	valleys_time:      f64,  // s, how long we have been looking since then
 	air_map:           Air_Map,
 	stopped:           bool,  // the plane hangs still in the air, while time goes on
 	start:             Place,
@@ -98,12 +105,48 @@ simulation_restart :: proc(sim: ^Simulation) {
 // Brings the weather up to date with the time and the place. It changes slowly, so once per frame is more than enough.
 simulation_weather :: proc(sim: ^Simulation) {
 	sim.planet = weather.planet_make(f64(sim.time))
+	if sim.snow.turn != weather.snow_turn(f64(sim.time)) { weather.snow_make(&sim.snow, f64(sim.time)) }
 	if sim.weather_by_hand { return }
+	sim.snow_warmer = 0
 	at := earth.location(sim.air_map.position)
-	weather.conditions_apply(&sim.weather, weather.conditions_at(&sim.planet, weather.direction(at.latitude, at.longitude)), at.latitude < 0)
+	conditions := weather.conditions_at(&sim.planet, weather.direction(at.latitude, at.longitude))
+	// The weather only knows how high they are above low, flat land. Low clouds fill the valleys, wherever those are. The higher they are,
+	// the less it matters, as that air comes from further away.
+	conditions.base += sim.valleys * (1 - 0.5 * math.smoothstep(500.0, 3000.0, conditions.base))
+	weather.conditions_apply(&sim.weather, conditions, at.latitude < 0)
+}
+
+// Follows how high the valleys around the plane are. Slowly, as all clouds in sight move with it.
+@(private="file")
+simulation_look_at_valleys :: proc(sim: ^Simulation, ground: ^Ground, dt: f64) {
+	RINGS      :: 3
+	DIRECTIONS :: 8
+	DISTANCE   :: 8000.0 // m, between rings
+	SLOWNESS   :: 60.0   // s
+	position := sim.air_map.position
+	axes     := earth.axes(position)
+	heights: [RINGS * DIRECTIONS]f64
+	for &height, i in heights {
+		sin, cos := math.sincos(f64(i % DIRECTIONS) * math.TAU / DIRECTIONS)
+		height    = max(terrain_height(ground, position + (axes.east * sin + axes.north * cos) * DISTANCE * f64(1 + i / DIRECTIONS)), 0)
+	}
+	slice.sort(heights[:])
+	LOWEST  :: RINGS * DIRECTIONS / 2
+	valleys := math.sum(heights[:LOWEST]) / LOWEST
+	if sim.valleys_start != sim.starts { sim.valleys_start, sim.valleys_time = sim.starts, 0 }
+	// Fast in the first seconds at a new place, as its terrain is still loading.
+	sim.valleys_time += dt
+	sim.valleys = math.lerp(valleys, sim.valleys, math.exp(-dt / clamp(sim.valleys_time / 4, 0.001, SLOWNESS)))
+}
+
+// How warm the planet's own weather is at the plane now, in °C at sea level.
+simulation_planet_temperature :: proc(sim: ^Simulation) -> f64 {
+	at := earth.location(sim.air_map.position)
+	return weather.conditions_at(&sim.planet, weather.direction(at.latitude, at.longitude)).temperature
 }
 
 simulation_advance :: proc(sim: ^Simulation, ground: ^Ground, dt: f64) {
+	simulation_look_at_valleys(sim, ground, dt)
 	simulation_weather(sim)
 	if sim.stopped {
 		sim.time += astronomy.Time(dt)

@@ -9,6 +9,7 @@ import "core:math/linalg"
 import "core:time"
 import "earth"
 import "flight"
+import "weather"
 import "forge:debug_draw"
 import "forge:debug_ui"
 import "forge:gpu"
@@ -281,6 +282,8 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			graphics          = graphics,
 			dt                = dt,
 			jumped            = jumped,
+			snow              = &sim.snow,
+			snow_shift        = sim.snow_warmer / weather.LAPSE,
 			clouds            = {
 				weather = sim.weather,
 				place   = air_map_place(sim.air_map, earth.axes(sim.air_map.position), camera.position),

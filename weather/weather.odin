@@ -94,7 +94,6 @@ air above it, pressure goes down with height, faster in cold air, as that is hea
 engines have less to work with.
 */
 state_at :: proc(w: Weather, height: f64) -> (temperature, pressure, density: f64) {
-	LAPSE      :: 0.0065   // K/m
 	GAS        :: 287.0529 // J/(kg K), of dry air
 	GRAVITY    :: 9.80665
 	TROPOPAUSE :: 11_000   // m, where it stops getting colder

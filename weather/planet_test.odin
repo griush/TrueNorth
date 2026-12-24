@@ -81,3 +81,44 @@ test_planet_is_smooth :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// Real skies are mostly clear or mostly gray, and not half covered every day.
+@(test)
+test_clear_days :: proc(t: ^testing.T) {
+	Case :: struct { name: string, latitude, longitude, clear_low, clear_high, gray_low, gray_high: f64 }
+	for c in ([]Case{
+		{"Pyrenees", 42.5, 1,  0.2, 0.55, 0.08, 0.35},
+		{"Norway",   62,   7,  0,   0.2,  0.4,  0.8},
+		{"Sahara",   24,   10, 0.6, 1,    0,    0.1},
+	}) {
+		DAYS :: 1000
+		clear, gray: f64
+		for i in 0..<DAYS {
+			p := planet_make((f64(i) * 9.13 + 16000.5) * DAY)
+			cover := conditions_at(&p, direction(math.to_radians(c.latitude), math.to_radians(c.longitude))).cover
+			if cover < 0.15 { clear += 1.0 / DAYS }
+			if cover > 0.8  { gray  += 1.0 / DAYS }
+		}
+		testing.expectf(t, clear > c.clear_low && clear < c.clear_high, "%s: %.0f%% of the days are clear", c.name, clear * 100)
+		testing.expectf(t, gray  > c.gray_low  && gray  < c.gray_high,  "%s: %.0f%% of the days are gray",  c.name, gray * 100)
+	}
+}
+
+// Clouds start low on some days and high on others, and higher in summer than in winter.
+@(test)
+test_cloud_heights :: proc(t: ^testing.T) {
+	at := direction(math.to_radians(42.5), math.to_radians(1.0))
+	low, high, days, winter, winters, summer, summers: f64
+	for i in 0..<2000 {
+		p := planet_make((f64(i) * 9.13 + 16000.5) * DAY)
+		c := conditions_at(&p, at)
+		if c.cover < 0.15 { continue }
+		days += 1
+		if c.base < 1000 { low  += 1 }
+		if c.base > 2000 { high += 1 }
+		if p.season < -0.5 { winter += c.base; winters += 1 }
+		if p.season >  0.5 { summer += c.base; summers += 1 }
+	}
+	testing.expectf(t, low / days > 0.1 && high / days > 0.1, "%.0f%% start low, and %.0f%% high", low / days * 100, high / days * 100)
+	testing.expectf(t, summer / summers > winter / winters + 300, "summer %.0f m, winter %.0f m", summer / summers, winter / winters)
+}

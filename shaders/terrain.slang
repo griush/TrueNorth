@@ -249,7 +249,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 
 		Ground_Cover cover = cover_at(f, input, dx, dy);
 		float water  = 0;
-		float3 color = ground_color(f, input.relative, satellite_color(f, point), cover, input.height, slope, shade, normalize(input.up).z, water);
+		float3 color = ground_color(f, input.relative, satellite_color(f, point), snow_line(f, point), cover, input.height, slope, shade, normalize(input.up).z, water);
 
 		// Sand next to the sea, darker where waves make it wet. Not in harbors.
 		float town  = dot(cover.amounts, float4(cover.types == TOWN));

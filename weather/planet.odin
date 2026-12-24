@@ -32,7 +32,7 @@ Conditions :: struct {
 	layered:     f64,    // 0 to 1: how much of them are gray layers (stratus)
 	flat:        f64,    // 0 to 1: how much of the rest are flat rolls (stratocumulus) instead of cumulus
 	thickness:   f64,    // m
-	base:        f64,    // m
+	base:        f64,    // m, above the sea where the land is low
 	high:        f64,    // 0 to 1, of the thin ones
 	visibility:  f64,    // m
 	unstable:    f64,    // 0 to 1: how easily air goes up on its own. Makes tall cumulus and gusts.
@@ -155,29 +155,18 @@ noise_at :: proc(p: ^Planet, at: [3]f64, size: f64, seed: int) -> (sum: f64) {
 	return sum * 2 - 1
 }
 
-conditions_at :: proc(p: ^Planet, at: [3]f64) -> (c: Conditions) {
-	latitude := math.to_degrees(math.asin(clamp(at.z, -1, 1)))
-	belt     := latitude - 5 * p.season + 9 * noise_at(p, at, 2_500_000, 4) // they are never straight
-	east, north := flat_axes(at)
+// What the lows do to a place, all from 0 to about 1.
+@(private)
+Fronts :: struct {
+	front:     f64, // one is here: thick clouds, and rain or snow
+	warm_side: f64, // °C, how much warmer it is on this side
+	near_low:  f64,
+	rising:    f64, // showers and thunderstorms
+	streaks:   f64, // thin clouds, far ahead of a warm front
+}
 
-	// ---- Pressure and wind
-	STEP :: 20_000.0 // m
-	c.pressure = pressure_at(p, at)
-	slope     := [2]f64{
-		(pressure_at(p, linalg.normalize(at + east  * (STEP / RADIUS))) - c.pressure) / STEP,
-		(pressure_at(p, linalg.normalize(at + north * (STEP / RADIUS))) - c.pressure) / STEP,
-	}
-	c.pressure += SEA_LEVEL_PRESSURE
-	// The turning effect of the rotation, "Coriolis", is 0 at the equator. There this rule doesn't work, and there is little wind.
-	TURNING :: 2 * 7.292115e-5 // 1/s
-	f      := TURNING * at.z
-	turns  := f / (f * f + 2.5e-5 * 2.5e-5)
-	c.wind  = {-slope.y, slope.x} * turns / 1.2
-	speed  := linalg.length(c.wind)
-	FASTEST :: 32.0 // m/s. In sharp turns around a low, it's slower than the rule says.
-	if speed > 0.01 { c.wind *= FASTEST * math.tanh(speed / FASTEST) / speed }
-
-	// ---- Fronts
+@(private)
+fronts_at :: proc(p: ^Planet, at: [3]f64) -> Fronts {
 	front, warm_side, near_low, rising, streaks: f64
 	for s in p.systems {
 		if s.depth > 0 || s.strength < 0.02 { continue }
@@ -208,7 +197,38 @@ conditions_at :: proc(p: ^Planet, at: [3]f64) -> (c: Conditions) {
 		warm_side += deep * reach * (4 * between - 5 * behind)
 		rising    += 0.6 * deep * behind // cold air over warm ground or sea
 	}
-	front = 1 - math.exp(-1.6 * front)
+	return {1 - math.exp(-1.6 * front), warm_side, near_low, rising, streaks}
+}
+
+// °C at sea level, on an average day of the season.
+climate :: proc(at: [3]f64, season: f64) -> f64 {
+	return 30 - 36 * math.pow(abs(at.z), 2.5) + 12 * at.z * season
+}
+
+conditions_at :: proc(p: ^Planet, at: [3]f64) -> (c: Conditions) {
+	latitude := math.to_degrees(math.asin(clamp(at.z, -1, 1)))
+	belt     := latitude - 5 * p.season + 9 * noise_at(p, at, 2_500_000, 4) // they are never straight
+	east, north := flat_axes(at)
+
+	// ---- Pressure and wind
+	STEP :: 20_000.0 // m
+	c.pressure = pressure_at(p, at)
+	slope     := [2]f64{
+		(pressure_at(p, linalg.normalize(at + east  * (STEP / RADIUS))) - c.pressure) / STEP,
+		(pressure_at(p, linalg.normalize(at + north * (STEP / RADIUS))) - c.pressure) / STEP,
+	}
+	c.pressure += SEA_LEVEL_PRESSURE
+	// The turning effect of the rotation, "Coriolis", is 0 at the equator. There this rule doesn't work, and there is little wind.
+	TURNING :: 2 * 7.292115e-5 // 1/s
+	f      := TURNING * at.z
+	turns  := f / (f * f + 2.5e-5 * 2.5e-5)
+	c.wind  = {-slope.y, slope.x} * turns / 1.2
+	speed  := linalg.length(c.wind)
+	FASTEST :: 32.0 // m/s. In sharp turns around a low, it's slower than the rule says.
+	if speed > 0.01 { c.wind *= FASTEST * math.tanh(speed / FASTEST) / speed }
+
+	fronts := fronts_at(p, at)
+	front, warm_side, near_low, rising, streaks := fronts.front, fronts.warm_side, fronts.near_low, fronts.rising, fronts.streaks
 
 	// ---- Clouds
 	large  := noise_at(p, at, 900_000, 1) * 0.6 + noise_at(p, at, 350_000, 2) * 0.4
@@ -221,17 +241,32 @@ conditions_at :: proc(p: ^Planet, at: [3]f64) -> (c: Conditions) {
 	c.unstable  = clamp(0.3 + 0.45 * equator + 0.5 * rising - 0.3 * high + 0.2 * small, 0, 1)
 	c.layered   = clamp(front * 1.3 - 0.15, 0, 1)
 	c.flat      = clamp(0.1 + 0.6 * high + 0.5 * large + 0.3 * math.smoothstep(50, 70, abs(latitude)) - c.unstable * 0.6, 0, 1)
-	c.cover     = math.lerp(wet, 1.0, front)
+	// A sky is rarely half covered: dry air has no clouds at all, and humid air quickly fills with them. Less so near the equator, where
+	// they are towers with clear air in between.
+	covered    := 0.92 * math.smoothstep(0.21, math.lerp(0.61, 0.85, equator), wet)
+	c.cover     = math.lerp(covered, 1.0, front)
 	c.thickness = math.lerp(math.lerp(500 + 1900 * c.unstable, 350.0, c.flat), 2400.0, c.layered)
-	c.base      = math.lerp(math.lerp(2300.0, 700.0, clamp(wet * 1.3, 0, 1)), 700.0, c.layered)
-	c.high      = clamp(0.15 + 0.35 * large + 0.8 * streaks + 0.3 * equator + 0.4 * front, 0, 1)
+	c.high      = clamp(0.1 + 0.4 * large + 0.8 * streaks + 0.3 * equator + 0.4 * front, 0, 1)
 	c.visibility = math.lerp(100_000.0, 35_000.0, high) * math.lerp(1.0, 0.25, front) * (1 + 0.8 * min(rising, 1))
 
-	// ---- Temperature. The same climate as the snow in shaders/common/ground_color.slang, but air changes more than snow does.
-	c.temperature = 30 - 36 * math.pow(abs(at.z), 2.5) + 12 * at.z * p.season + warm_side + 2 * large
+	// ---- Temperature
+	c.temperature = climate(at, p.season) + warm_side + 2 * large
 	longitude := math.atan2(at.y, at.x)
 	hour      := math.mod(p.time / 3600 + longitude * 12 / math.PI + 48, 24)
-	c.temperature += 4 * math.cos(math.TAU * (hour - 15) / 24) * (1 - 0.7 * c.cover) // the warmest at 3 in the afternoon
+	daily     := 4 * math.cos(math.TAU * (hour - 15) / 24) * (1 - 0.7 * c.cover) // the warmest at 3 in the afternoon
+	c.temperature += daily
+
+	// ---- How high the clouds start
+	// Rising air gets colder, until its water condenses. The drier it was at the ground, the higher that is: 125 m for every °C that it
+	// would have to cool down there to become fog. So clouds are lower in winter and in the morning, and higher on a summer afternoon.
+	summer  := p.season * at.z // from about -1 to 1
+	dryness := 0.7 * noise_at(p, at, 700_000, 5) + 0.3 * noise_at(p, at, 200_000, 6)
+	spread  := 11 + 7 * summer - 14 * (wet - 0.45) + 13 * dryness + daily - 3 * equator + 9 * bell((abs(belt) - 24) / 9) // °C, the last one for the deserts
+	heaps   := 125 * clamp(spread, 3, 30)
+	// The flat ones are below a lid of warm air, which a high pushes down. In winter that is so low that they fill the valleys.
+	rolls   := 1500 + 900 * dryness - 700 * high * clamp(0.5 - summer, 0, 1)
+	layers  := 750 + 900 * dryness
+	c.base   = clamp(math.lerp(math.lerp(heaps, rolls, c.flat), layers, c.layered), 200, 4000)
 	return
 }
 

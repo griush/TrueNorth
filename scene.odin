@@ -10,6 +10,7 @@ import "core:slice"
 import "earth"
 import "forge:gpu"
 import "terrain"
+import "weather"
 
 // Structs from here to `Scene` must match those with the same names in shaders/.
 Plane_Constants :: struct {
@@ -90,6 +91,8 @@ Frame_Constants :: struct {
 	haze:             f32,
 	adapted:          u32,
 	shift:            [2]f32,
+	snow:             gpu.Address,
+	snow_shift:       f32,
 }
 
 // Of a full Moon, compared to the Sun.
@@ -130,6 +133,7 @@ Scene :: struct {
 	clouds:             Cloud_Renderer,
 	picture:            Picture,
 	antialias:          Antialias,
+	snow:               Snow_Map,
 	depth:              gpu.Texture,
 	depth_size:         [2]int,
 }
@@ -186,6 +190,7 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format) -> (scene: 
 	air_create(&scene.air, device) or_return
 	clouds_create(&scene.clouds, device) or_return
 	picture_create(&scene.picture, device, screen_format) or_return
+	snow_create(&scene.snow, device) or_return
 	antialias_create(&scene.antialias, device) or_return
 	for &buffer in scene.frame_constants {
 		buffer = gpu.buffer_create(device, size_of(Frame_Constants)) or_return
@@ -207,6 +212,8 @@ Scene_View :: struct {
 	dt:                f64,  // s, since the last frame
 	jumped:            bool, // somewhere else, since the last frame
 	clouds:            Cloud_View,
+	snow:              ^weather.Snow,
+	snow_shift:        f64, // m, how much higher it starts than that says
 }
 
 scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, view: Scene_View) -> gpu.Error {
@@ -232,6 +239,8 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, view: Scene
 	if view.graphics.antialias { shift = antialias_shift(&scene.antialias, &constants) }
 	constants.sunlight = gpu.buffer_address(scene.device, scene.sunlight)
 	constants.skylight = constants.sunlight + gpu.Address(offset_of(Light_Tables, sky))
+	constants.snow     = snow_update(&scene.snow, frame, view.snow)
+	constants.snow_shift = f32(view.snow_shift)
 	constants.adapted  = picture_begin(&scene.picture, frame.cmd)
 	constants.moon_map = gpu.texture_index(scene.device, scene.moon)
 	constants.colors   = gpu.texture_index(scene.device, scene.colors)
@@ -396,7 +405,7 @@ frame_constants_make :: proc(camera: Camera, now: astronomy.Time, screen: [2]int
 	full        := (1 - linalg.dot(sun, moon)) / 2
 	c.moon_light = f32(MOONLIGHT * full * full * full)
 
-	c.season = f32(season(now))
+	c.season = f32(weather.snow_season(f64(now)))
 	for i in 0..<3 {
 		c.noise_offset[i] = f32(camera.position[i] - math.floor(camera.position[i] / NOISE_PERIOD) * NOISE_PERIOD)
 	}
@@ -436,14 +445,6 @@ moon_create :: proc(device: ^gpu.Device) -> (texture: gpu.Texture, err: gpu.Erro
 		pixels  = slice.to_bytes(pixels[:]),
 		mipmaps = mipmaps,
 	})
-}
-
-// From 1, when there is most snow in the north, to -1, when there is most in the south. That is about 8 weeks
-// after the shortest day, as snow piles up during the whole winter.
-season :: proc(now: astronomy.Time) -> f64 {
-	YEAR          :: 365.2425 * SECONDS_PER_DAY
-	FEBRUARY_15TH :: 45 * SECONDS_PER_DAY // since January 1st, 1970
-	return math.cos((f64(now) - FEBRUARY_15TH) / YEAR * math.TAU)
 }
 
 // Draws over all of these textures, without looking at what is in them. The shader decides what to draw where.

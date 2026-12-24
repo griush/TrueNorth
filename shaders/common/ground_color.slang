@@ -13,30 +13,19 @@ static const float3 SNOW = float3(0.8, 0.8, 0.85);
 static const float3 FOREST = float3(0.55, 0.7, 0.6);
 static const float3 DRY    = float3(1.5, 1.35, 1.15);
 
-/*
-The height above which there is snow, in meters. `sin_latitude` is negative in the southern hemisphere, which
-turns the seasons around there.
-
-A simple model of the climate, with numbers chosen to match real mountains:
-
-	Pyrenees   (43 N):  1600 m in February, and only the highest summits in August
-	Alps       (47 N):  1000 m in February, 3200 m in August
-	Svalbard   (78 N):  down to the sea in February, 700 m in August
-	Kilimanjaro (3 S):  4600 m, all year
-*/
-float snow_line(float season, float sin_latitude) {
-	// At sea level, in degrees Celsius. Snow takes long to pile up and melt, so this swings less than the air does.
-	float temperature = 30 - 36 * pow(abs(sin_latitude), 2.5) - 9 * sin_latitude * season;
-
-	// Snow also has to fall. Around 25 degrees from the equator it's dry: that's where most deserts are. In
-	// summer this belt is closer to the pole, and reaches the Mediterranean.
-	float latitude = degrees(asin(abs(sin_latitude)));
-	float winter   = sin_latitude > 0 ? season : -season;
-	float from_dry_belt = (latitude - (25 - 5 * winter)) / 9;
-	float dry = exp(-from_dry_belt * from_dry_belt);
-
-	// Air gets 6.5 degrees colder per kilometer.
-	return temperature / 0.0065 + dry * 1500;
+// The height above which there is snow, in meters. It comes from the weather of the last days, see weather/snow.odin.
+public float snow_line(Frame_Constants *f, Sea_Point point) {
+	const int2 SIZE = int2(256, 128); // as in snow.odin
+	float2 at   = float2((f->place.x + point.map.x + 180) / 360, (90 - f->place.y - point.map.y) / 180) * SIZE - 0.5;
+	int2   low  = int2(floor(at));
+	float2 part = at - low;
+	float  line = 0;
+	for (int i = 0; i < 4; i++) {
+		int2   o = int2(i & 1, i >> 1);
+		float2 w = lerp(1 - part, part, float2(o));
+		line += f->snow[clamp(low.y + o.y, 0, SIZE.y - 1) * SIZE.x + ((low.x + o.x) & (SIZE.x - 1))] * w.x * w.y;
+	}
+	return line + f->snow_shift;
 }
 
 // What the land around here looks like from space, without snow. One pixel of it is about 7 km.
@@ -117,6 +106,7 @@ The color of the ground, for every pixel of terrain.
 
 	relative:  position relative to the camera, for `ground_noise`
 	satellite: what `satellite_color` returns
+	line:      what `snow_line` returns
 	cover:     what is on it
 	height:    in meters above the sea
 	slope:     how steep it is, in radians. 0 is flat, 0.8 is about 45 degrees, and 1.57 a vertical wall.
@@ -125,7 +115,7 @@ The color of the ground, for every pixel of terrain.
 	water:     becomes how much of it is water, which is not a color but a mirror: see `water_light`
 */
 public float3 ground_color(
-	Frame_Constants *f, float3 relative, float3 satellite, Ground_Cover cover,
+	Frame_Constants *f, float3 relative, float3 satellite, float line, Ground_Cover cover,
 	float height, float slope, float shade, float sin_latitude, out float water
 ) {
 	float patches = ground_noise(f, relative, 1024);
@@ -133,8 +123,7 @@ public float3 ground_color(
 
 	/* no snow line is perfectly level: it's lower in the shade, and a bit random */
 	/* at the equator the sun is overhead, so no side is in the shade */
-	float snow_height = height + shade * 450 * abs(sin_latitude) + patches * 120;
-	float line = snow_line(f->season, sin_latitude);
+	float snow_height = height + shade * 350 * abs(sin_latitude) + patches * 120;
 	float t_height = smoothstep(line - 100, line + 100, snow_height);
 	float t_slope = smoothstep(0.4, 0.9, slope + patches * 0.06);
 
