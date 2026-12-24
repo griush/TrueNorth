@@ -15,7 +15,7 @@ import screen;
 
 // Must match picture.odin.
 struct Picture_Constants {
-	float4 *bloom;     // see bloom.slang
+	uint2  *bloom;     // see bloom.slang
 	float2  bloom_size;
 	float   strength;  // the part of the light that goes astray
 	uint   image;
@@ -187,13 +187,13 @@ float4 bloom_at(float2 uv) {
 	uint2  a    = uint2(p), b = min(a + 1, uint2(constants.bloom_size) - 1);
 	float2 part = p - a;
 	return lerp(
-		lerp(constants.bloom[cell_at(a.x, a.y)], constants.bloom[cell_at(b.x, a.y)], part.x),
-		lerp(constants.bloom[cell_at(a.x, b.y)], constants.bloom[cell_at(b.x, b.y)], part.x), part.y);
+		lerp(unpack_cell(constants.bloom[cell_at(a.x, a.y)]), unpack_cell(constants.bloom[cell_at(b.x, a.y)]), part.x),
+		lerp(unpack_cell(constants.bloom[cell_at(a.x, b.y)]), unpack_cell(constants.bloom[cell_at(b.x, b.y)]), part.x), part.y);
 }
 
 [shader("fragment")]
 float4 show_fragment(Screen_Varyings input) : SV_Target {
-	float3 color = sample_texture_mipmap(constants.image, Sampler.Nearest_Clamp, input.uv, 0).rgb;
+	float3 color = sample_texture_mipmap(constants.image, Sampler.Linear_Clamp, input.uv, 0).rgb;
 
 	// What goes astray is missing where it came from. Near the edge of the screen, less comes in from outside, as we don't know
 	// what is there. So take away less too, or the edges would be darker.
@@ -237,4 +237,10 @@ float4 show_fragment(Screen_Varyings input) : SV_Target {
 	// smaller than one step, hides them.
 	float noise = pixel_noise(input.position.xy) - 0.5;
 	return float4(color + noise * max(2 * sqrt(color), 0.08) / 255, 1);
+}
+
+// See picture_draw_depth.
+[shader("fragment")]
+float depth_fragment(Screen_Varyings input) : SV_Depth {
+	return sample_texture_mipmap(constants.image, Sampler.Nearest_Clamp, input.uv, 0).x;
 }

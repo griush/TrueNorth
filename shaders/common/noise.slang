@@ -1,16 +1,20 @@
 module noise;
 
 import frame;
+import bindless;
 
 /*
 Random but smooth patches, fixed to the ground. Every corner of a grid of cubes gets a random number, and
 between corners we mix them. One grid looks like blurry blocks, so we add up several, each with cubes of a
 quarter of the size and less influence. Together those look natural, like clouds.
+
+The random numbers are in a small 3D texture that repeats, as the GPU can mix the 8 corners of a cube faster than we can.
 */
 
 // The noise repeats after this many meters, as positions on the Earth are too large to be precise in f32.
 // Must match NOISE_PERIOD in scene.odin, and be a multiple of all cube sizes.
-static const int PERIOD = 65536;
+static const int PERIOD = 131072;
+static const int NOISE_SIZE = 128; // cubes, in each direction
 
 // Any mess of multiplications and shifts will do, as long as the result looks random. From 0 to 1.
 public float random(int3 corner) {
@@ -20,23 +24,17 @@ public float random(int3 corner) {
 	return (h & 0xFFFFFF) / 16777216.0;
 }
 
-float blocks(float3 position, int size) {
+float blocks(Frame_Constants *f, float3 position, int size) {
 	float3 p      = position / size;
-	int3   corner = int3(floor(p));
+	float3 corner = floor(p);
 	float3 t      = p - corner;
 	t = t * t * (3 - 2 * t); // no visible edges between cubes
-
-	int  mask = PERIOD / size - 1; // starts over at the end of the period
-	int3 a = corner & mask, b = (corner + 1) & mask;
-	float4 near = float4(random(int3(a.x, a.y, a.z)), random(int3(b.x, a.y, a.z)), random(int3(a.x, b.y, a.z)), random(int3(b.x, b.y, a.z)));
-	float4 far  = float4(random(int3(a.x, a.y, b.z)), random(int3(b.x, a.y, b.z)), random(int3(a.x, b.y, b.z)), random(int3(b.x, b.y, b.z)));
-	float4 z = lerp(near, far, t.z);
-	return lerp(lerp(z.x, z.y, t.x), lerp(z.z, z.w, t.x), t.y);
+	return sample_volume(f->noise, Sampler.Linear_Repeat, (corner + t + 0.5) / NOISE_SIZE, 0).x;
 }
 
 // From -1 to 1: only the largest patches of `ground_noise`, for bending straight lines.
 public float ground_waves(Frame_Constants *f, float3 relative, int size) {
-	return blocks(f->noise_offset + relative, size) * 2 - 1;
+	return blocks(f, f->noise_offset + relative, size) * 2 - 1;
 }
 
 /*
@@ -64,7 +62,7 @@ public float ground_noise(Frame_Constants *f, float3 relative, int size) {
 		// Patches smaller than a pixel would flicker, and we can't see them anyway.
 		float visible = saturate(2 - 4 * pixel / size);
 		if (visible == 0) { break; }
-		sum += (blocks(position, size) * 2 - 1) * influence * visible;
+		sum += (blocks(f, position, size) * 2 - 1) * influence * visible;
 		influence *= 0.6;
 		size      /= 4;
 	}

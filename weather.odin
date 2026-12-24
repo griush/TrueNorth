@@ -178,6 +178,7 @@ weather_sections :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground,
 		if .CHANGE in mu.checkbox(ctx, "Weather of the planet", &from_planet) { sim.weather_by_hand = !from_planet }
 		debug_ui.slider(ui, "Wind",        &w.wind,        0,   30,  "%.1f m/s")
 		debug_ui.slider(ui, "Wind from",   &w.wind_from,   0,   360, "%.0f deg")
+		debug_ui.value(ui, "Waves at sea",  "%.1f m", sea_wave_height(sea_state(w^)))
 		debug_ui.slider(ui, "Turbulence",  &w.gusts,       0,   3,   "%.2f x")
 		debug_ui.slider(ui, "Over hills",  &w.hills,       0,   2,   "%.2f x")
 		debug_ui.slider(ui, "Thermals",    &w.thermals,    0,   3,   "%.2f x")

@@ -12,12 +12,27 @@ Graphics :: struct {
 	automatic:       bool, // adapts to how bright it is
 	exposure:        f64,  // stops: each doubles the light
 	field_of_view:   f64,  // degrees, from top to bottom
+	beams:           f64,  // of sunlight between clouds. 0 is how it looks in dry air.
+	using quality:   Quality,
+}
+
+// What makes it look better, but takes time.
+Quality :: struct {
+	resolution:      Resolution,
+	terrain_detail:  f64, // how far away it still has small triangles: 1 is normal
 	terrain_shadows: bool,
 	plane_shadows:   bool,
 	antialias:       bool,
-	beams:           f64, // of sunlight between clouds. 0 is how it looks in dry air.
-	sea:             Sea_State,
+	show_bloom:      bool,
 }
+QUALITY_NORMAL :: Quality{terrain_detail = 1, terrain_shadows = true, plane_shadows = true, antialias = true, show_bloom = true}
+
+// Of the world, compared to the window. Text and lines are always sharp.
+Resolution :: enum { Full, High, Medium, Low, Half }
+@(rodata)
+RESOLUTIONS := [Resolution]f64{.Full = 1, .High = 0.85, .Medium = 0.75, .Low = 0.67, .Half = 0.5}
+@(rodata)
+RESOLUTION_NAMES := [Resolution]string{.Full = "100%", .High = "85%", .Medium = "75%", .Low = "67%", .Half = "50%"}
 
 View :: enum { Eye, Camera }
 
@@ -54,56 +69,57 @@ LOOKS := [View]Look{
 }
 
 graphics_default :: proc() -> Graphics {
-	return {look = LOOKS[.Eye], automatic = true, field_of_view = 60, terrain_shadows = true, plane_shadows = true, antialias = true, beams = 6, sea = SEA_NORMAL}
+	return {look = LOOKS[.Eye], automatic = true, field_of_view = 60, beams = 6, quality = QUALITY_NORMAL}
 }
 
 graphics_panel :: proc(ui: ^debug_ui.State, g: ^Graphics) {
 	ctx := &ui.ctx
-	if mu.window(ctx, "Graphics", {900, 20, 340, 675}, {.NO_CLOSE}) {
-		if .ACTIVE in mu.header(ctx, "Sea", {.EXPANDED}) {
-			debug_ui.value(ui, "Height of the waves", "%.1f m", sea_wave_height(g.sea))
-			debug_ui.slider(ui, "Swell",      &g.sea.swell,      0, 5,   "%.1f m")
-			debug_ui.slider(ui, "Swell from", &g.sea.swell_from, 0, 360, "%.0f deg")
-			debug_ui.slider(ui, "Exaggerate", &g.sea.height,     0, 3,   "%.2f x")
-			debug_ui.slider(ui, "Sharpness",  &g.sea.sharpness,  0, 1.3, "%.2f")
-			debug_ui.slider(ui, "Foam",       &g.sea.foam,       0, 2,   "%.2f")
-			mu.layout_row(ctx, {-1})
-		}
-		if .ACTIVE in mu.header(ctx, "Picture", {.EXPANDED}) {
+	if mu.window(ctx, "Graphics", {900, 20, 340, 790}, {.NO_CLOSE}) {
+		if .ACTIVE in mu.header(ctx, "Camera", {.EXPANDED}) {
 			if debug_ui.dropdown(ui, "Seen by", &g.view, VIEW_NAMES) { g.look = LOOKS[g.view] }
-			debug_ui.dropdown(ui, "Light curve", &g.curve, CURVE_NAMES)
-			debug_ui.slider(ui, "Contrast",      &g.contrast,   0.5, 2, "%.2f")
-			debug_ui.slider(ui, "Color",         &g.saturation, 0,   2, "%.2f")
-			debug_ui.slider(ui, "Warmth",        &g.warmth,     -1,  1, "%+.2f")
-			debug_ui.slider(ui, "Dark corners",  &g.vignette,   0,   1, "%.2f")
 			debug_ui.slider(ui, "Field of view", &g.field_of_view, 2, 110, "%.0f deg")
 			mu.layout_row(ctx, {-1})
 		}
-		if .ACTIVE in mu.header(ctx, "Exposure", {.EXPANDED}) {
-			debug_ui.slider(ui, "Brightness", &g.exposure, -5, 5, "%+.1f stops")
+		if .ACTIVE in mu.header(ctx, "Quality", {.EXPANDED}) {
+			debug_ui.dropdown(ui, "Resolution", &g.resolution, RESOLUTION_NAMES)
+			debug_ui.slider(ui, "Terrain detail", &g.terrain_detail, 0.5, 1.5, "%.2f x")
 			mu.layout_row(ctx, {-1})
-			mu.checkbox(ctx, "Adapt to the light", &g.automatic)
-			debug_ui.slider(ui, "How much",       &g.adaptation, 0,    1,  "%.2f")
-			debug_ui.slider(ui, "To brighter",    &g.brighter,   0.05, 5,  "%.1f s")
-			debug_ui.slider(ui, "To darker",      &g.darker,     0.05, 20, "%.1f s")
-			debug_ui.slider(ui, "By region",      &g.local,      0,    1,  "%.2f")
-			debug_ui.slider(ui, "Gray at night",  &g.night,      0,    1,  "%.2f")
-			mu.layout_row(ctx, {-1})
-		}
-		if .ACTIVE in mu.header(ctx, "Bloom", {.EXPANDED}) {
-			debug_ui.slider(ui, "Strength", &g.bloom, 0, 0.5, "%.3f")
-			if g.view == .Camera {
-				debug_ui.slider(ui, "Blades",    &g.blades,    3, 12, "%.0f")
-				debug_ui.slider(ui, "Roundness", &g.roundness, 0, 1,  "%.2f")
-			}
-			mu.layout_row(ctx, {-1})
-		}
-		if .ACTIVE in mu.header(ctx, "World", {.EXPANDED}) {
 			mu.checkbox(ctx, "Shadows of the terrain", &g.terrain_shadows)
 			mu.checkbox(ctx, "Shadow of the plane",    &g.plane_shadows)
 			mu.checkbox(ctx, "Smooth edges (anti-aliasing)", &g.antialias)
-			debug_ui.slider(ui, "Sunbeams", &g.beams, 0, 20, "%.1f x")
-			mu.layout_row(ctx, {-1})
+			mu.checkbox(ctx, "Glow around lights (bloom)",   &g.show_bloom)
+		}
+		if .ACTIVE in mu.header(ctx, "Effects", {.EXPANDED}) {
+			if .ACTIVE in mu.treenode(ctx, "Exposure", {.EXPANDED}) {
+				debug_ui.slider(ui, "Brightness", &g.exposure, -5, 5, "%+.1f stops")
+				mu.layout_row(ctx, {-1})
+				mu.checkbox(ctx, "Adapt to the light", &g.automatic)
+				if g.automatic {
+					debug_ui.slider(ui, "How much",      &g.adaptation, 0,    1,  "%.2f")
+					debug_ui.slider(ui, "To brighter",   &g.brighter,   0.05, 5,  "%.1f s")
+					debug_ui.slider(ui, "To darker",     &g.darker,     0.05, 20, "%.1f s")
+					debug_ui.slider(ui, "By region",     &g.local,      0,    1,  "%.2f")
+					debug_ui.slider(ui, "Gray at night", &g.night,      0,    1,  "%.2f")
+				}
+				mu.layout_row(ctx, {-1})
+			}
+			if .ACTIVE in mu.treenode(ctx, "Colors", {.EXPANDED}) {
+				debug_ui.dropdown(ui, "Light curve", &g.curve, CURVE_NAMES)
+				debug_ui.slider(ui, "Contrast", &g.contrast,   0.5, 2, "%.2f")
+				debug_ui.slider(ui, "Color",    &g.saturation, 0,   2, "%.2f")
+				debug_ui.slider(ui, "Warmth",   &g.warmth,     -1,  1, "%+.2f")
+				mu.layout_row(ctx, {-1})
+			}
+			if .ACTIVE in mu.treenode(ctx, "Light", {.EXPANDED}) {
+				debug_ui.slider(ui, "Sunbeams", &g.beams, 0, 20, "%.1f x")
+				if g.show_bloom { debug_ui.slider(ui, "Bloom", &g.bloom, 0, 0.5, "%.3f") }
+				if g.show_bloom && g.view == .Camera {
+					debug_ui.slider(ui, "Blades",    &g.blades,    3, 12, "%.0f")
+					debug_ui.slider(ui, "Roundness", &g.roundness, 0, 1,  "%.2f")
+				}
+				debug_ui.slider(ui, "Dark corners", &g.vignette, 0, 1, "%.2f")
+				mu.layout_row(ctx, {-1})
+			}
 		}
 		if .SUBMIT in mu.button(ctx, "Back to normal") { g^ = graphics_default() }
 	}
@@ -116,7 +132,8 @@ Picture :: struct {
 	blur_pipeline:  gpu.Pipeline,
 	adapt_pipeline: gpu.Pipeline,
 	show_pipeline:  gpu.Pipeline,
-	image:          gpu.Texture, // what the world is drawn to, as large as the window
+	depth_pipeline: gpu.Pipeline,
+	image:          gpu.Texture, // what the world is drawn to
 	meter:          gpu.Texture,
 	regions:        gpu.Texture, // the same, but blurry
 	adapted:        [2]gpu.Texture, // this frame and the last one, in turns
@@ -167,6 +184,13 @@ picture_create :: proc(p: ^Picture, device: ^gpu.Device, screen_format: gpu.Form
 	p.blur_pipeline  = create(device, "blur_fragment",  .R32_Float) or_return
 	p.adapt_pipeline = create(device, "adapt_fragment", .R32_Float) or_return
 	p.show_pipeline  = create(device, "show_fragment",  screen_format) or_return
+	p.depth_pipeline = gpu.pipeline_create(device, {
+		shader         = #load("build/shaders/picture.spv", []u32),
+		fragment_entry = "depth_fragment",
+		depth_format   = .D32_Float,
+		depth_compare  = .Always,
+		depth_write    = true,
+	}) or_return
 	bloom_create(&p.bloom, device) or_return
 	p.meter   = gpu.texture_create(device, {size = METER_SIZE, format = .R32_Float}) or_return
 	p.regions = gpu.texture_create(device, {size = METER_SIZE, format = .R32_Float}) or_return
@@ -174,7 +198,7 @@ picture_create :: proc(p: ^Picture, device: ^gpu.Device, screen_format: gpu.Form
 	return nil
 }
 
-// Call when the size of the window changes. The GPU must be done with the old one.
+// Call when the size of what we draw changes. The GPU must be done with the old one.
 picture_resize :: proc(p: ^Picture, size: [2]int) -> (err: gpu.Error) {
 	if p.image != {} { gpu.texture_destroy(p.device, p.image) }
 	p.image = {}
@@ -196,8 +220,8 @@ picture_begin :: proc(p: ^Picture, cmd: ^gpu.Command_Buffer) -> u32 {
 	return gpu.texture_index(p.device, p.adapted[p.current])
 }
 
-// `image` to the screen. With `jumped`, the eyes don't need time to adapt, for when we jump somewhere else.
-picture_draw :: proc(p: ^Picture, frame: gpu.Frame, image: gpu.Texture, g: Graphics, dt: f64, jumped: bool) {
+// `image`, which is `size` pixels large, to the screen. With `jumped`, the eyes don't need time to adapt, for when we jump somewhere else.
+picture_draw :: proc(p: ^Picture, frame: gpu.Frame, image: gpu.Texture, size: [2]int, g: Graphics, dt: f64, jumped: bool) {
 	cmd    := frame.cmd
 	before := p.current
 	// The image was made for what the eye was used to before. If that was very different, it takes a few frames to find the right one.
@@ -207,7 +231,7 @@ picture_draw :: proc(p: ^Picture, frame: gpu.Frame, image: gpu.Texture, g: Graph
 	p.current = 1 - before
 
 	constants := Picture_Constants{
-		strength   = f32(g.bloom),
+		strength   = f32(g.bloom) if g.show_bloom else 0,
 		image      = gpu.texture_index(p.device, image),
 		meter      = gpu.texture_index(p.device, p.meter),
 		regions    = gpu.texture_index(p.device, p.regions),
@@ -230,10 +254,20 @@ picture_draw :: proc(p: ^Picture, frame: gpu.Frame, image: gpu.Texture, g: Graph
 	draw_full_screen(cmd, p.blur_pipeline,  &constants, METER_SIZE, p.regions)
 	draw_full_screen(cmd, p.adapt_pipeline, &constants, 1, p.adapted[p.current])
 	constants.adapted = gpu.texture_index(p.device, p.adapted[p.current])
-	if g.bloom > 0 {
+	if constants.strength > 0 {
 		gpu.cmd_time(cmd, "Bloom")
-		constants.bloom = bloom_draw(&p.bloom, cmd, image, frame.size, g)
+		constants.bloom = bloom_draw(&p.bloom, cmd, image, size, g)
 		gpu.cmd_time(cmd, "Picture")
 	}
 	draw_full_screen(cmd, p.show_pipeline, &constants, frame.size, frame.target)
+}
+
+// Makes `depth` as large as the screen. Lines that we draw there later need it, to know what is in front of them.
+picture_draw_depth :: proc(p: ^Picture, frame: gpu.Frame, depth, screen_depth: gpu.Texture) {
+	constants := Picture_Constants{image = gpu.texture_index(p.device, depth)}
+	gpu.cmd_begin_rendering(frame.cmd, frame.size, {}, gpu.Depth_Target{texture = screen_depth, load_op = .Dont_Care})
+	gpu.cmd_set_pipeline(frame.cmd, p.depth_pipeline)
+	gpu.cmd_push_constants(frame.cmd, &constants)
+	gpu.cmd_draw(frame.cmd, 3)
+	gpu.cmd_end_rendering(frame.cmd)
 }

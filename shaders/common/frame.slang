@@ -51,7 +51,6 @@ public struct Sea {
 	public float  time;        // s
 	public float  wave_height; // m, from trough to crest, of the highest third of the waves: the usual way to say it
 	public float  roughness;   // of the ripples that are too small for the squares, as in Wave_Surface
-	public float  foam;
 	public float  reach;       // m. Until there, the water is a real surface with waves. Beyond, it's only a color on the terrain.
 	public uint   mirror;      // texture: the sky, see shaders/sky_mirror.slang
 	public float  use_mirror;  // 0 in space, where the sky above the water isn't what is above the camera
@@ -150,6 +149,7 @@ public struct Frame_Constants {
 	public uint     air_light;      // textures
 	public uint     air_passed;
 	public uint     air_sky;
+	public float    air_scale;      // light in the first and the last is this many times as bright, as nights are too dark for 16 bits
 	public float    view_middle;    // direction where the camera looks, in radians from north to east
 	public float    view_width;     // and how far the screen goes to both sides
 	public float    beams;          // how much humid air below clouds shows the beams of sunlight in it
@@ -158,6 +158,7 @@ public struct Frame_Constants {
 	public float2   shift;          // of the camera for smooth edges, as a part of the screen. 0 without them. See antialias.slang.
 	public float   *snow;           // see snow_line in ground_color.slang
 	public float    snow_shift;     // m
+	public uint     noise;          // 3D texture, see noise.slang
 };
 
 // For shaders that need nothing else.

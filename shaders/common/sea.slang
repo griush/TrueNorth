@@ -190,7 +190,7 @@ public float surf_height(Frame_Constants *f, float3 relative, float offshore) {
 public float surf(Frame_Constants *f, float3 relative, float offshore, float exposed, float pixel) {
 	Sea  *sea   = f->sea;
 	float width = surf_width(sea);
-	if (offshore > width * 1.4 || exposed <= 0 || sea->foam <= 0) return 0;
+	if (offshore > width * 1.4 || exposed <= 0) return 0;
 
 	Surf_Wave wave = surf_wave(f, relative + ground_waves(f, relative, 8) * 0.8, offshore);
 	// Every wave is higher in other places. Higher ones already break in deeper water.
@@ -207,7 +207,7 @@ public float surf(Frame_Constants *f, float3 relative, float offshore, float exp
 		float edge = offshore + surf_reach(f, relative) * 0.75;
 		foam = max(foam * smoothstep(-8, 0, offshore), 0.75 * exp(-abs(edge) / 0.9) * min(1.5 / pixel, 1));
 	}
-	return saturate(foam * smoothstep(0.3, 0.9, exposed) * min(sea->wave_height * 1.6, 1) * sea->foam);
+	return saturate(foam * smoothstep(0.3, 0.9, exposed) * min(sea->wave_height * 1.6, 1));
 }
 
 /*
@@ -262,7 +262,7 @@ public Water_Surface water_surface(Frame_Constants *f, float3 relative, float2 p
 	Fresh foam is a thick layer. Getting older it opens up: first the holes get larger, and in the end only the thickest walls are
 	left. Where it's thin you see the water through it.
 	*/
-	float amount = saturate(waves.foam * f->sea->foam + more_foam);
+	float amount = saturate(waves.foam + more_foam);
 	float cover  = 0;
 	float3 white = 0;
 	float3 lit   = sunlight * max(slope, 0) + skylight;

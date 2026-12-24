@@ -207,7 +207,6 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		if .Controls    in panels { controls_panel(ui, controls) }
 		if .Graphics    in panels { graphics_panel(ui, &graphics) }
 		if .Airports    in panels { airports_panel(ui, &sim, &ground.airports) }
-		graphics.sea.wind, graphics.sea.wind_from = sim.weather.wind, sim.weather.wind_from
 		debug_ui.end(ui)
 		camera.fov_y = math.to_radians(graphics.field_of_view)
 		typing := debug_ui.wants_keyboard(ui)
@@ -251,7 +250,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			if input.pressed(controls, Action.Look_Reset) { chase_look = 0 }
 			camera_chase(&camera, &chase_direction, plane, chase_look, dt)
 		}
-		camera_stay_above(&camera, &ground, graphics.sea)
+		camera_stay_above(&camera, &ground, sea_state(sim.weather))
 		if !free_camera { camera_aim(&camera, plane) }
 
 		// Our only instruments, as there is no cockpit.
@@ -268,7 +267,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			time.sleep(10 * time.Millisecond) // minimized: don't use a whole CPU core for nothing
 			continue
 		}
-		ground_update(&ground, camera, plane.position)
+		ground_update(&ground, camera, plane.position, graphics.terrain_detail)
 
 		if !sim.stopped { propeller_angle = math.mod(propeller_angle + plane.propeller_speed * dt, math.TAU) }
 		wheels := flight.wheel_contacts(plane, &sim.model, plane.surfaces, environment_at(&sim, plane, &ground))
@@ -282,6 +281,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			graphics          = graphics,
 			dt                = dt,
 			jumped            = jumped,
+			sea               = sea_state(sim.weather),
 			snow              = &sim.snow,
 			snow_shift        = sim.snow_warmer / weather.LAPSE,
 			clouds            = {
@@ -294,7 +294,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		draw_forces(lines, force_view, &sim, &ground, plane)
 		draw_weather(lines, weather_view, &sim, &ground, plane)
 		draw_air(lines, force_view, &sim, &ground, wake, plane, dt)
-		debug_draw.draw(lines, frame, scene.depth, camera_matrix(camera, aspect_ratio(frame.size)), camera.position)
+		debug_draw.draw(lines, frame, scene.screen_depth if scene.screen_depth != {} else scene.depth, camera_matrix(camera, aspect_ratio(frame.size)), camera.position)
 		gpu.cmd_time(frame.cmd, "UI")
 		debug_ui.draw(ui, frame)
 		wait_start = time.tick_now()

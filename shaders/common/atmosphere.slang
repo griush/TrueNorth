@@ -301,7 +301,7 @@ Air air_in_slice(Frame_Constants *f, float2 at, int slice) {
 	if (slice == 0) return { 0, 1 }; // right at the camera
 	int2   tile = int2((slice - 1) % AIR_TILES.x, (slice - 1) / AIR_TILES.x);
 	float2 uv   = (tile * AIR_GRID.xy + at) / (AIR_TILES * AIR_GRID.xy);
-	return { sample_texture_mipmap(f->air_light, Sampler.Linear_Clamp, uv, 0).rgb, sample_texture_mipmap(f->air_passed, Sampler.Linear_Clamp, uv, 0).rgb };
+	return { sample_texture_mipmap(f->air_light, Sampler.Linear_Clamp, uv, 0).rgb / f->air_scale, sample_texture_mipmap(f->air_passed, Sampler.Linear_Clamp, uv, 0).rgb };
 }
 
 // Between the camera and a place on the screen, `relative` to it.
@@ -354,7 +354,7 @@ float2 sky_place(Frame_Constants *f, float3 direction) {
 // Light of the air in a direction where nothing is behind it but space, and of the faintest stars.
 public float3 empty_sky(Frame_Constants *f, float3 direction) {
 	float2 at = (sky_place(f, direction) * (SKY_SIZE - 1) + 0.5) / SKY_SIZE;
-	return sample_texture_mipmap(f->air_sky, Sampler.Linear_Clamp, at, 0).rgb;
+	return sample_texture_mipmap(f->air_sky, Sampler.Linear_Clamp, at, 0).rgb / f->air_scale;
 }
 
 /*

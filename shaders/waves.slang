@@ -22,10 +22,7 @@ struct Waves_Constants {
 	float2  swell;         // direction where it goes to, times its height in meters
 	float3  sizes;         // of the squares, in meters
 	float   time;          // s
-	float   height;        // of the waves: 1 is what the wind makes
-	float   sharpness;     // how much water moves towards the crests
 	float   keep;          // part of the foam of the last frame that is still there
-	float   foam;
 	uint    square;        // for `maps`
 	uint    before;        // texture: slopes of the last frame
 };
@@ -77,7 +74,7 @@ float energy(float2 k) {
 		float spread = sqrt(narrow + 0.3) / (2 * sqrt(PI)) * pow(max(toward, 1e-6), narrow);
 		// From "per frequency" to "per square of k": see how much the frequency changes with k.
 		float change = GRAVITY * (1 + 3 * size * size / (363.0 * 363.0)) / (2 * w);
-		sum += s * spread * change / size * constants.height * constants.height;
+		sum += s * spread * change / size;
 	}
 
 	float swell = length(constants.swell);
@@ -152,7 +149,7 @@ void rows(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
 	float2 h = multiply(start(wave, square), t) + multiply(float2(there.x, -there.y), float2(t.x, -t.y));
 
 	// Multiplying by i * k gives the slope. The movement to the side is a quarter of a wave behind the height.
-	float2 side = times_i(h) / size * constants.sharpness;
+	float2 side = times_i(h) / size;
 	float2 east = side * k.x, north = side * k.y;
 	float2 slope_x = times_i(h) * k.x, slope_y = times_i(h) * k.y;
 	float2 xx = times_i(east) * k.x, yy = times_i(north) * k.y, xy = times_i(east) * k.y;
@@ -203,7 +200,7 @@ Maps maps_fragment(float4 position : SV_Position) {
 	// How much space a piece of water has left, after moving to the crest. If it's too little, the wave breaks.
 	// Strong wind blows the tops off, so then it happens sooner.
 	float space  = (1 + b.z) * (1 + b.w) - a.w * a.w;
-	float breaks = saturate((0.61 + 0.022 * length(constants.wind) - space) * 2.5) * constants.foam;
+	float breaks = saturate((0.61 + 0.022 * length(constants.wind) - space) * 2.5);
 	float before = sample_texture_mipmap(constants.before, Sampler.Nearest_Clamp, position.xy / N, 0).w;
 
 	Maps maps;

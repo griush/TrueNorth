@@ -6,25 +6,24 @@ import "core:math/linalg"
 import "core:mem"
 import "earth"
 import "forge:gpu"
+import "weather"
 
-/*
-How the sea is now, for the whole world. The wind comes from the weather, and the rest from the graphics panel.
-*/
+// How the sea is now, for the whole world.
 Sea_State :: struct {
-	wind:           f64, // m/s, at 10 m above the water
-	wind_from:      f64, // degrees, like a compass: 0 comes from the north
-	swell:          f64, // m, height of the waves from storms far away
-	swell_from:     f64, // degrees
-	height:         f64, // of the waves: 1 is what this wind makes in reality
-	sharpness:      f64, // of the crests: 0 is round, 1 is real
-	foam:           f64, // 1 is real
+	wind:       f64, // m/s, at 10 m above the water
+	wind_from:  f64, // degrees, like a compass: 0 comes from the north
+	swell:      f64, // m, height of the waves from storms far away
+	swell_from: f64, // degrees
 }
 
-SEA_NORMAL :: Sea_State{wind = 7, wind_from = 150, swell = 0.4, swell_from = 110, height = 1, sharpness = 1, foam = 1}
+// We don't follow storms over the ocean. But when it's windy here, it probably is there too, only from another direction.
+sea_state :: proc(w: weather.Weather) -> Sea_State {
+	return {wind = w.wind, wind_from = w.wind_from, swell = 0.2 + 0.03 * w.wind, swell_from = w.wind_from - 40}
+}
 
 // Height of the waves in m, from trough to crest, on average for the highest third. Sailors call it the "significant wave height".
 sea_wave_height :: proc(s: Sea_State) -> f64 {
-	wind := 0.24 * s.wind * s.wind / 9.81 * s.height // after blowing for a day or so
+	wind := 0.24 * s.wind * s.wind / 9.81 // after blowing for a day or so
 	return math.sqrt(wind * wind + s.swell * s.swell)
 }
 
@@ -54,7 +53,6 @@ Sea :: struct {
 	time:        f32,
 	wave_height: f32,
 	roughness:   f32,
-	foam:        f32,
 	reach:       f32,
 	mirror:      u32,
 	use_mirror:  f32,
@@ -68,10 +66,7 @@ Waves_Constants :: struct {
 	swell:     [2]f32,
 	sizes:     [3]f32,
 	time:      f32,
-	height:    f32,
-	sharpness: f32,
 	keep:      f32,
-	foam:      f32,
 	square:    u32,
 	before:    u32,
 }
@@ -182,10 +177,7 @@ sea_update :: proc(
 		swell     = toward(state.swell_from, state.swell),
 		sizes     = {f32(WAVE_SIZES[0]), f32(WAVE_SIZES[1]), f32(WAVE_SIZES[2])},
 		time      = f32(math.mod(f64(now), PERIOD)),
-		height    = f32(state.height),
-		sharpness = f32(state.sharpness),
 		keep      = f32(math.exp(-dt / FOAM_LIFE)),
-		foam      = 1 if state.foam > 0 else 0,
 	}
 	gpu.cmd_set_pipeline(cmd, s.rows)
 	gpu.cmd_push_constants(cmd, &constants)
@@ -219,7 +211,6 @@ sea_update :: proc(
 	sea.time        = constants.time
 	sea.wave_height = f32(sea_wave_height(state))
 	sea.roughness   = f32(0.0008 + 0.0006 * state.wind) // Cox and Munk measured 0.003 + 0.005 * wind for all waves together
-	sea.foam        = f32(state.foam)
 	sea.reach       = f32(s.reach)
 	sea.mirror      = gpu.texture_index(s.device, s.mirror)
 	sea.wind        = toward(state.wind_from, 1)

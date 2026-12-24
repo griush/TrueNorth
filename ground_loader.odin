@@ -127,6 +127,7 @@ ground_load :: proc(ground: ^Ground, slot: ^Slot, out: ^Terrain_Tile) -> terrain
 	for &quadrant, i in slot.quadrants {
 		quadrant = ground_sphere(header, slot.tile, &out.heights, [2]int{i % 2, i / 2} * QUADRANT_QUADS, QUADRANT_QUADS)
 	}
+	for &block, i in slot.blocks { block = ground_sphere(header, slot.tile, &out.heights, block_corner(i), BLOCK_QUADS) }
 	return nil
 }
 

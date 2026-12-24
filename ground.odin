@@ -26,7 +26,9 @@ the graphics card. Until the detailed ones are there, we draw the coarse one. Se
 Ground :: struct {
 	device:   ^gpu.Device,
 	pipeline: gpu.Pipeline,
+	detail:   f64, // 1 is normal, see Graphics
 	indices:  gpu.Buffer,
+	starts:   [4 * QUADRANT_BLOCKS + 1]int, // of each block in `indices`
 	regions:  [dynamic]terrain.Region, // the first is the whole Earth
 	airports: Airports,
 
@@ -62,6 +64,7 @@ Slot :: struct {
 	last_used: int,        // frame
 	center:    [3]f64,
 	quadrants: [4]Sphere, // around each of its parts
+	blocks:    [4 * QUADRANT_BLOCKS]Sphere, // and around the parts of those
 }
 
 Sphere :: struct {
@@ -116,9 +119,14 @@ QUADS_PER_CELL :: terrain.QUADS / (TILE_POINTS - 1)
 Each tile is drawn in 4 quadrants, as sometimes only some of them have more detail. A quadrant is 128 x 128
 quads, and a skirt: a wall straight down from its edges. Where a detailed tile meets a coarse one their edges
 don't match exactly, and the skirts hide the gaps.
+
+We choose how much detail there is per quadrant, but skip what is not on the screen in smaller blocks.
 */
 QUADRANT_QUADS   :: terrain.QUADS / 2
 QUADRANT_INDICES :: (QUADRANT_QUADS * QUADRANT_QUADS + 4 * QUADRANT_QUADS) * 6
+BLOCK_QUADS      :: 32
+BLOCK_ROW        :: QUADRANT_QUADS / BLOCK_QUADS // how many next to each other
+QUADRANT_BLOCKS  :: BLOCK_ROW * BLOCK_ROW
 
 ground_create :: proc(ground: ^Ground, device: ^gpu.Device) -> gpu.Error {
 	ground.device = device
@@ -130,9 +138,11 @@ ground_create :: proc(ground: ^Ground, device: ^gpu.Device) -> gpu.Error {
 		depth_format  = .D32_Float,
 		depth_write   = true,
 		depth_compare = .Greater,
+		one_sided     = true, // the back of a mountain is always hidden by its front
 	}) or_return
 
-	indices := ground_indices()
+	indices: []u32
+	indices, ground.starts = ground_indices()
 	defer delete(indices)
 	ground.indices = gpu.buffer_create_from(device, indices) or_return
 
@@ -171,29 +181,36 @@ ground_destroy :: proc(ground: ^Ground) {
 	delete(ground.queue)
 }
 
-ground_indices :: proc() -> []u32 {
+// All triangles of a tile, block after block. The last start is the end.
+ground_indices :: proc() -> (all: []u32, starts: [4 * QUADRANT_BLOCKS + 1]int) {
 	indices := make([dynamic]u32, 0, 4 * QUADRANT_INDICES)
-	SKIRT :: u32(terrain.SAMPLES * terrain.SAMPLES) // added to the number of a vertex
 
-	vertex :: proc(x, y: int) -> u32 { return u32(y * terrain.SAMPLES + x) }
-
-	for quadrant in 0..<4 {
-		x0, y0 := quadrant % 2 * QUADRANT_QUADS, quadrant / 2 * QUADRANT_QUADS
-		x1, y1 := x0 + QUADRANT_QUADS, y0 + QUADRANT_QUADS
-
-		append_grid(&indices, terrain.SAMPLES, {x0, y0}, {x1, y1})
-		for i in 0..<QUADRANT_QUADS {
-			edges := [4][2]u32{
-				{vertex(x0 + i, y0), vertex(x0 + i + 1, y0)},
-				{vertex(x0 + i, y1), vertex(x0 + i + 1, y1)},
-				{vertex(x0, y0 + i), vertex(x0, y0 + i + 1)},
-				{vertex(x1, y0 + i), vertex(x1, y0 + i + 1)},
-			}
-			for e in edges { append(&indices, e[0], e[1], e[0] + SKIRT, e[0] + SKIRT, e[1], e[1] + SKIRT) }
+	// Between vertices `a` and `b`. Seen from outside of the tile, `a` is on the left.
+	skirt :: proc(indices: ^[dynamic]u32, a, b: [2]int) {
+		SKIRT :: terrain.SAMPLES * terrain.SAMPLES // added to the number of a vertex
+		i, j  := u32(a.y * terrain.SAMPLES + a.x), u32(b.y * terrain.SAMPLES + b.x)
+		append(indices, i, j, i + SKIRT, i + SKIRT, j, j + SKIRT)
+	}
+	for block in 0..<len(starts) - 1 {
+		low  := block_corner(block)
+		high := low + BLOCK_QUADS
+		append_grid(&indices, terrain.SAMPLES, low, high)
+		for i in 0..<BLOCK_QUADS {
+			if low.y  % QUADRANT_QUADS == 0 { skirt(&indices, {low.x + i + 1, low.y}, {low.x + i, low.y}) }
+			if high.y % QUADRANT_QUADS == 0 { skirt(&indices, {low.x + i, high.y}, {low.x + i + 1, high.y}) }
+			if low.x  % QUADRANT_QUADS == 0 { skirt(&indices, {low.x, low.y + i},  {low.x, low.y + i + 1}) }
+			if high.x % QUADRANT_QUADS == 0 { skirt(&indices, {high.x, low.y + i + 1}, {high.x, low.y + i}) }
 		}
+		starts[block + 1] = len(indices)
 	}
 	assert(len(indices) == 4 * QUADRANT_INDICES)
-	return indices[:]
+	return indices[:], starts
+}
+
+// Where a block starts in its tile. All blocks of a quadrant come after each other.
+block_corner :: proc(block: int) -> [2]int {
+	quadrant, i := block / QUADRANT_BLOCKS, block % QUADRANT_BLOCKS
+	return [2]int{quadrant % 2, quadrant / 2} * QUADRANT_QUADS + [2]int{i % BLOCK_ROW, i / BLOCK_ROW} * BLOCK_QUADS
 }
 
 // Copies new tiles to the graphics card. Not all at once, as that would take longer than a frame.
@@ -215,7 +232,8 @@ ground_upload :: proc(ground: ^Ground, frame: gpu.Frame) {
 Decides what to draw this frame, and starts loading what is missing. There is always full detail at `focus`,
 for the plane to touch, even when the camera is far from it.
 */
-ground_update :: proc(ground: ^Ground, camera: Camera, focus: [3]f64) {
+ground_update :: proc(ground: ^Ground, camera: Camera, focus: [3]f64, detail: f64) {
+	ground.detail = detail
 	ground.frame += 1
 	clear(&ground.draws)
 
@@ -248,7 +266,7 @@ ground_visit :: proc(ground: ^Ground, index: int, camera: [3]f64, focus: earth.L
 	for quadrant in 0..<4 {
 		child := terrain.Tile{tile.face, tile.level + 1, tile.x * 2 + u32(quadrant % 2), tile.y * 2 + u32(quadrant / 2)}
 		around := slot.quadrants[quadrant]
-		close  := linalg.distance(around.center, camera) - around.radius < width * DETAIL_DISTANCE
+		close  := linalg.distance(around.center, camera) - around.radius < width * DETAIL_DISTANCE * ground.detail
 		if (close || child == focus_tile) && ground_has(ground, child) {
 			if child_slot, ready := ground_request(ground, child); ready {
 				ground_visit(ground, child_slot, camera, focus)
@@ -370,12 +388,16 @@ ground_draw :: proc(ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Addres
 	HIGHEST       :: 9000 // m, Mount Everest
 	beyond := math.acos(min(earth.POLE_RADIUS / camera_radius, 1)) + math.acos(f64(earth.POLE_RADIUS) / (earth.EQUATOR_RADIUS + HIGHEST))
 
-	outer: for draw in ground.draws {
+	visible :: proc(around: Sphere, camera: [3]f64, planes: [4][3]f64) -> bool {
+		for plane in planes {
+			if linalg.dot(around.center - camera, plane) > around.radius { return false }
+		}
+		return true
+	}
+	for draw in ground.draws {
 		slot   := &ground.slots[draw.slot]
 		around := slot.quadrants[draw.quadrant]
-		for plane in planes {
-			if linalg.dot(around.center - camera.position, plane) > around.radius { continue outer }
-		}
+		if !visible(around, camera.position, planes) { continue }
 		distance := linalg.length(around.center)
 		angle    := math.acos(clamp(linalg.dot(around.center / distance, camera_up), -1, 1))
 		if angle - math.asin(min(around.radius / distance, 1)) > beyond { continue }
@@ -386,11 +408,17 @@ ground_draw :: proc(ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Addres
 			if parent, found := ground.loaded[terrain.tile_parent(slot.tile)]; found {
 				constants.parent          = tile_address(ground, parent)
 				constants.corner          = {i32(slot.tile.x % 2), i32(slot.tile.y % 2)} * terrain.QUADS
-				constants.switch_distance = f32(terrain.level_spacing(slot.tile.level - 1) * terrain.QUADS * DETAIL_DISTANCE)
+				constants.switch_distance = f32(terrain.level_spacing(slot.tile.level - 1) * terrain.QUADS * DETAIL_DISTANCE * ground.detail)
 			}
 		}
 		gpu.cmd_push_constants(cmd, &constants)
-		gpu.cmd_draw_indexed(cmd, ground.indices, draw.quadrant * QUADRANT_INDICES, QUADRANT_INDICES)
+		// All visible blocks that are next to each other at once.
+		first := draw.quadrant * QUADRANT_BLOCKS
+		for i := first; i < first + QUADRANT_BLOCKS; i += 1 {
+			start := i
+			for i < first + QUADRANT_BLOCKS && visible(slot.blocks[i], camera.position, planes) { i += 1 }
+			if i > start { gpu.cmd_draw_indexed(cmd, ground.indices, ground.starts[start], ground.starts[i] - ground.starts[start]) }
+		}
 	}
 }
 

@@ -5,6 +5,7 @@ import "base:runtime"
 import "core:image/jpeg"
 import "core:math"
 import "core:math/linalg"
+import "core:math/rand"
 import "core:mem"
 import "core:slice"
 import "earth"
@@ -85,6 +86,7 @@ Frame_Constants :: struct {
 	air_light:        u32,
 	air_passed:       u32,
 	air_sky:          u32,
+	air_scale:        f32,
 	view_middle:      f32,
 	view_width:       f32,
 	beams:            f32,
@@ -93,6 +95,7 @@ Frame_Constants :: struct {
 	shift:            [2]f32,
 	snow:             gpu.Address,
 	snow_shift:       f32,
+	noise:            u32,
 }
 
 // Of a full Moon, compared to the Sun.
@@ -103,7 +106,9 @@ Light_Tables :: struct {
 	sky: Skylight_Table,
 }
 
-NOISE_PERIOD :: 65536.0 // m, see noise.slang
+// See noise.slang.
+NOISE_PERIOD :: 131072.0 // m
+NOISE_SIZE   :: 128
 
 // Every star visible to the naked eye. Made by tools/stars.
 STARS := #load("assets/stars.bin", []Star)
@@ -124,6 +129,7 @@ Scene :: struct {
 	sunlight:           gpu.Buffer, // Light_Tables
 	colors:             gpu.Texture, // WORLD_COLORS
 	moon:               gpu.Texture, // MOON
+	noise:              gpu.Texture, // random numbers
 	// One for each frame that can be in flight, as the GPU may still be reading the previous one.
 	frame_constants:    [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
 	plane_vertices:     [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
@@ -136,6 +142,8 @@ Scene :: struct {
 	snow:               Snow_Map,
 	depth:              gpu.Texture,
 	depth_size:         [2]int,
+	screen_depth:       gpu.Texture, // the same, as large as the window. Only when that is another size
+	screen_size:        [2]int,
 }
 
 // Nothing to clean up on errors: destroying the device takes care of it.
@@ -185,6 +193,7 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format) -> (scene: 
 
 	scene.moon = moon_create(device) or_return
 
+	scene.noise = noise_create(device) or_return
 	shadows_create(&scene.shadows, device) or_return
 	sea_create(&scene.sea, device) or_return
 	air_create(&scene.air, device) or_return
@@ -212,25 +221,33 @@ Scene_View :: struct {
 	dt:                f64,  // s, since the last frame
 	jumped:            bool, // somewhere else, since the last frame
 	clouds:            Cloud_View,
+	sea:               Sea_State,
 	snow:              ^weather.Snow,
 	snow_shift:        f64, // m, how much higher it starts than that says
 }
 
-scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, view: Scene_View) -> gpu.Error {
+scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scene_View) -> gpu.Error {
 	camera, plane := view.camera, view.plane
 
-	// These must be as large as the window.
-	if scene.depth_size != frame.size {
+	// Everything until `picture_draw` has this size, which can be less than that of the window.
+	frame := screen
+	part  := RESOLUTIONS[view.graphics.resolution]
+	for &n in frame.size { n = max(int(math.round(f64(n) * part)), 1) }
+
+	if scene.depth_size != frame.size || scene.screen_size != screen.size {
 		if scene.depth != {} {
 			gpu.device_wait_idle(scene.device) // the previous frame may still be using it
 			gpu.texture_destroy(scene.device, scene.depth)
 			scene.depth = {}
+			if scene.screen_depth != {} { gpu.texture_destroy(scene.device, scene.screen_depth) }
+			scene.screen_depth = {}
 		}
 		picture_resize(&scene.picture, frame.size) or_return
 		antialias_resize(&scene.antialias, frame.size) or_return
 		clouds_resize(&scene.clouds, frame.size) or_return
 		scene.depth      = gpu.texture_create(scene.device, {size = frame.size, format = .D32_Float}) or_return
-		scene.depth_size = frame.size
+		if frame.size != screen.size { scene.screen_depth = gpu.texture_create(scene.device, {size = screen.size, format = .D32_Float}) or_return }
+		scene.depth_size, scene.screen_size = frame.size, screen.size
 	}
 
 	constants   := frame_constants_make(camera, view.time, frame.size)
@@ -243,6 +260,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, view: Scene
 	constants.snow_shift = f32(view.snow_shift)
 	constants.adapted  = picture_begin(&scene.picture, frame.cmd)
 	constants.moon_map = gpu.texture_index(scene.device, scene.moon)
+	constants.noise    = gpu.texture_index(scene.device, scene.noise)
 	constants.colors   = gpu.texture_index(scene.device, scene.colors)
 	buffer        := scene.frame_constants[frame.index]
 	frame_address := gpu.buffer_address(scene.device, buffer)
@@ -272,7 +290,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, view: Scene
 	constants.shadows = shadows_draw(&scene.shadows, ground, frame, camera, sun, plane_constants, plane, view.graphics)
 
 	gpu.cmd_time(cmd, "Waves")
-	constants.sea = sea_update(&scene.sea, frame, constants, camera, view.time, view.graphics.sea, view.dt)
+	constants.sea = sea_update(&scene.sea, frame, constants, camera, view.time, view.sea, view.dt)
 
 	gpu.cmd_time(cmd, "Air")
 	air_update(&scene.air, frame, &constants, frame_address, real_camera, camera.position, view.jumped)
@@ -338,7 +356,8 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, view: Scene
 	} else {
 		scene.antialias.has_last = false
 	}
-	picture_draw(&scene.picture, frame, image, view.graphics, view.dt, view.jumped)
+	picture_draw(&scene.picture, screen, image, frame.size, view.graphics, view.dt, view.jumped)
+	if scene.screen_depth != {} { picture_draw_depth(&scene.picture, screen, scene.depth, scene.screen_depth) }
 	return nil
 }
 
@@ -412,6 +431,14 @@ frame_constants_make :: proc(camera: Camera, now: astronomy.Time, screen: [2]int
 
 	c.stars_rotation = quaternion_f32(astronomy.stars_orientation(now))
 	return
+}
+
+noise_create :: proc(device: ^gpu.Device) -> (gpu.Texture, gpu.Error) {
+	state := rand.create(1) // the same patches every time
+	context.random_generator = rand.default_random_generator(&state)
+	numbers := make([]u8, NOISE_SIZE * NOISE_SIZE * NOISE_SIZE, context.temp_allocator)
+	_ = rand.read(numbers)
+	return gpu.texture_create(device, {size = NOISE_SIZE, depth = NOISE_SIZE, format = .R8_Unorm, pixels = numbers})
 }
 
 moon_create :: proc(device: ^gpu.Device) -> (texture: gpu.Texture, err: gpu.Error) {

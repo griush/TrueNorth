@@ -55,7 +55,7 @@ bloom_create :: proc(b: ^Bloom, device: ^gpu.Device) -> gpu.Error {
 	b.columns         = create(device, "columns")         or_return
 	b.back            = create(device, "back")            or_return
 
-	bytes := BLOOM_GRID.x * BLOOM_GRID.y * size_of([4]f32)
+	bytes := BLOOM_GRID.x * BLOOM_GRID.y * size_of([4]f16)
 	b.cells   = gpu.buffer_create(device, bytes, gpu_only = true) or_return
 	b.pattern = gpu.buffer_create(device, bytes, gpu_only = true) or_return
 	return nil

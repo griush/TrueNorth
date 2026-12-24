@@ -26,8 +26,8 @@ import numbers;
 
 // Must match bloom.odin.
 struct Bloom_Constants {
-	float4 *cells;     // WIDTH * HEIGHT. An image is red, green, blue and how much of the picture is there.
-	float4 *pattern;   // the same, after transforming
+	uint2  *cells;     // WIDTH * HEIGHT, see bloom_cells.slang. An image is red, green, blue and how much of the picture is there.
+	uint2  *pattern;   // the same, after transforming
 	uint2   size;      // of the small picture, in cells
 	uint    image;     // texture
 	uint    is_eye;
@@ -142,14 +142,14 @@ void opening_rows(uint thread : SV_GroupIndex, uint3 group : SV_GroupID) {
 		line[x] = float4(constants.is_eye != 0 ? pupil(p) : diaphragm(p), 0, 0, 0);
 	}
 	forward(thread, WIDTH);
-	for (uint x = thread; x < WIDTH; x += THREADS) constants.cells[cell_at(x, group.x)] = line[x];
+	for (uint x = thread; x < WIDTH; x += THREADS) constants.cells[cell_at(x, group.x)] = pack_cell(line[x]);
 }
 
 // Two columns per group. For the opening and for the pattern.
-void transform_columns(float4 *cells, uint thread, uint group) {
-	for (uint i = thread; i < WIDTH; i += THREADS) line[i] = cells[cell_at(group * 2 + i / HEIGHT, i % HEIGHT)];
+void transform_columns(uint2 *cells, uint thread, uint group) {
+	for (uint i = thread; i < WIDTH; i += THREADS) line[i] = unpack_cell(cells[cell_at(group * 2 + i / HEIGHT, i % HEIGHT)]);
 	forward(thread, HEIGHT);
-	for (uint i = thread; i < WIDTH; i += THREADS) cells[cell_at(group * 2 + i / HEIGHT, i % HEIGHT)] = line[i];
+	for (uint i = thread; i < WIDTH; i += THREADS) cells[cell_at(group * 2 + i / HEIGHT, i % HEIGHT)] = pack_cell(line[i]);
 }
 
 [shader("compute")]
@@ -162,7 +162,7 @@ void opening_columns(uint thread : SV_GroupIndex, uint3 group : SV_GroupID) {
 
 float power(int2 wave) {
 	uint2  w     = uint2(wave) & uint2(WIDTH - 1, HEIGHT - 1); // negative waves are at the end
-	float2 value = constants.cells[cell_at(place(w.x, WIDTH), place(w.y, HEIGHT))].xy;
+	float2 value = unpack_cell(constants.cells[cell_at(place(w.x, WIDTH), place(w.y, HEIGHT))]).xy;
 	return dot(value, value);
 }
 
@@ -207,7 +207,7 @@ void pattern_rows(uint thread : SV_GroupIndex, uint3 group : SV_GroupID) {
 				float  light      = lerp(
 					lerp(power(corner),              power(corner + int2(1, 0)), part.x),
 					lerp(power(corner + int2(0, 1)), power(corner + int2(1, 1)), part.x), part.y);
-				sum += light * scale * scale * wavelength_color(wavelength);
+				sum += light * scale * scale / 1024 * wavelength_color(wavelength); // smaller, for `pack_cell`
 			}
 			// Most light goes straight on, to the center. That's the picture itself, and here we only want the rest.
 			sum = max(sum, 0) * smoothstep(1, 4, distance) * smoothstep(1, 0.7, distance / constants.reach);
@@ -215,7 +215,7 @@ void pattern_rows(uint thread : SV_GroupIndex, uint3 group : SV_GroupID) {
 		line[x] = float4(sum, 0);
 	}
 	forward(thread, WIDTH);
-	for (uint x = thread; x < WIDTH; x += THREADS) constants.pattern[cell_at(x, group.x)] = line[x];
+	for (uint x = thread; x < WIDTH; x += THREADS) constants.pattern[cell_at(x, group.x)] = pack_cell(line[x]);
 }
 
 [shader("compute")]
@@ -249,7 +249,7 @@ void picture_rows(uint thread : SV_GroupIndex, uint3 group : SV_GroupID) {
 		line[x] = cell;
 	}
 	forward(thread, WIDTH);
-	for (uint x = thread; x < WIDTH; x += THREADS) constants.cells[cell_at(x, group.x)] = line[x];
+	for (uint x = thread; x < WIDTH; x += THREADS) constants.cells[cell_at(x, group.x)] = pack_cell(line[x]);
 }
 
 // ---- 4
@@ -266,15 +266,15 @@ void columns(uint thread : SV_GroupIndex, uint3 group : SV_GroupID) {
 
 	for (uint i = thread; i < WIDTH; i += THREADS) {
 		uint y = i % HEIGHT;
-		line[i] = y < constants.size.y ? constants.cells[cell_at(i < HEIGHT ? a : b, y)] : 0;
+		line[i] = y < constants.size.y ? unpack_cell(constants.cells[cell_at(i < HEIGHT ? a : b, y)]) : 0;
 	}
 	forward(thread, HEIGHT);
 
 	// The first wave of the pattern is the sum of all its light. Dividing by it makes the pattern pass on as much as it gets.
-	float3 total = constants.pattern[0].xyz * (float(WIDTH) * float(HEIGHT));
+	float3 total = unpack_cell(constants.pattern[0]).xyz * (float(WIDTH) * float(HEIGHT));
 	for (uint y = thread; y < HEIGHT; y += THREADS) {
 		uint   i = place(y, HEIGHT), j = place((HEIGHT - y) % HEIGHT, HEIGHT);
-		float3 p = constants.pattern[cell_at(a, i)].xyz / total;
+		float3 p = unpack_cell(constants.pattern[cell_at(a, i)]).xyz / total;
 
 		float4 one = line[i], other = line[HEIGHT + j];
 		float2 mirrored = float2(other.x, -other.y);
@@ -287,7 +287,7 @@ void columns(uint thread : SV_GroupIndex, uint3 group : SV_GroupID) {
 
 	for (uint i = thread; i < (a == b ? HEIGHT : WIDTH); i += THREADS) {
 		uint y = i % HEIGHT;
-		if (y < constants.size.y) constants.cells[cell_at(i < HEIGHT ? a : b, y)] = line[i];
+		if (y < constants.size.y) constants.cells[cell_at(i < HEIGHT ? a : b, y)] = pack_cell(line[i]);
 	}
 }
 
@@ -296,7 +296,7 @@ void columns(uint thread : SV_GroupIndex, uint3 group : SV_GroupID) {
 [shader("compute")]
 [numthreads(THREADS, 1, 1)]
 void back(uint thread : SV_GroupIndex, uint3 group : SV_GroupID) {
-	for (uint x = thread; x < WIDTH; x += THREADS) line[x] = constants.cells[cell_at(x, group.x)];
+	for (uint x = thread; x < WIDTH; x += THREADS) line[x] = unpack_cell(constants.cells[cell_at(x, group.x)]);
 	inverse(thread, WIDTH);
-	for (uint x = thread; x < constants.size.x; x += THREADS) constants.cells[cell_at(x, group.x)] = max(line[x], 0);
+	for (uint x = thread; x < constants.size.x; x += THREADS) constants.cells[cell_at(x, group.x)] = pack_cell(max(line[x], 0));
 }

@@ -10,13 +10,14 @@ import atmosphere;
 import screen;
 import shadow;
 import cloud_field;
+import numbers;
 
 struct Air_Constants {
 	float4x4         last_camera;
 	Frame_Constants *frame;
-	float4          *cells;    // two for each place: light, and which part passes
-	float2          *lit;      // which part of the sunlight gets past the clouds, and past the mountains
-	float2          *last_lit; // of the last frame
+	uint2           *cells;    // two for each place: light, and which part passes
+	uint            *lit;      // which part of the sunlight gets past the clouds, and past the mountains
+	uint            *last_lit; // of the last frame
 	float3           camera_moved;
 	float            last_reach;
 	uint             number;   // of the frame
@@ -32,6 +33,10 @@ float3 random3(uint3 v) {
 	v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
 	return float3(v >> 8) / 16777216.0;
 }
+
+// Two numbers from 0 to 1.
+uint   pack_lit(float2 v) { return uint(v.x * 65535 + 0.5) | uint(v.y * 65535 + 0.5) << 16; }
+float2 unpack_lit(uint v) { return float2(v & 0xFFFF, v >> 16) / 65535; }
 
 int cell_index(int3 at) { return ((at.z * AIR_GRID.y + at.y) * AIR_GRID.x + at.x) * 2; }
 
@@ -56,7 +61,7 @@ float2 lit_before(Frame_Constants *f, float3 relative) { // -1 if we don't know
 	for (int i = 0; i < 8; i++) {
 		int3   o = int3(i & 1, (i >> 1) & 1, i >> 2);
 		float3 w = lerp(1 - part, part, float3(o));
-		sum += constants.last_lit[cell_index(low + o) / 2] * (w.x * w.y * w.z);
+		sum += unpack_lit(constants.last_lit[cell_index(low + o) / 2]) * (w.x * w.y * w.z);
 	}
 	return sum;
 }
@@ -94,9 +99,9 @@ void columns(uint3 thread : SV_DispatchThreadID) {
 			line.lit = before.x < 0 ? now : lerp(before, now, 0.05);
 			line.go(from, to);
 		}
-		constants.lit[cell / 2]   = to > from ? line.lit : 1;
-		constants.cells[cell]     = float4(line.light, 0);
-		constants.cells[cell + 1] = float4(line.passed(), 0);
+		constants.lit[cell / 2]   = pack_lit(to > from ? saturate(line.lit) : 1);
+		constants.cells[cell]     = pack_halves(float4(line.light * f->air_scale, 0));
+		constants.cells[cell + 1] = pack_halves(float4(line.passed(), 0));
 	}
 }
 
@@ -112,7 +117,7 @@ struct Copy {
 Copy copy_fragment(Screen_Varyings input) {
 	int2 pixel = int2(input.position.xy), tile = pixel / AIR_GRID.xy;
 	int  cell  = cell_index(int3(pixel - tile * AIR_GRID.xy, tile.y * AIR_TILES.x + tile.x));
-	return { constants.cells[cell], constants.cells[cell + 1] };
+	return { unpack_halves(constants.cells[cell]), unpack_halves(constants.cells[cell + 1]) };
 }
 
 [shader("fragment")]
@@ -120,5 +125,5 @@ float4 sky_fragment(Screen_Varyings input) : SV_Target {
 	Frame_Constants *f = constants.frame;
 	float2 at = (input.position.xy - 0.5) / (SKY_SIZE - 1); // the outer pixels are exactly at the edges
 	Air   air = look_through(f, sky_direction(f, at), 1e12, 24);
-	return float4(air.light + air.transmitted * night_sky(f), 1);
+	return float4((air.light + air.transmitted * night_sky(f)) * f->air_scale, 1);
 }

@@ -1,6 +1,7 @@
 package fsim
 
 import "core:math"
+import "core:math/linalg"
 import "forge:gpu"
 
 // The light that air adds and takes away, for everything on the screen. Explained in shaders/common/atmosphere.slang.
@@ -46,14 +47,13 @@ air_create :: proc(a: ^Air_Renderer, device: ^gpu.Device) -> gpu.Error {
 	a.device  = device
 	shader   := #load("build/shaders/air.spv", []u32)
 	a.columns = gpu.compute_pipeline_create(device, shader, "columns") or_return
-	a.copy    = gpu.pipeline_create(device, {shader = shader, fragment_entry = "copy_fragment", color_formats = {.RGBA32_Float, .RGBA16_Float}}) or_return
-	a.fill    = gpu.pipeline_create(device, {shader = shader, fragment_entry = "sky_fragment",  color_formats = {.RGBA32_Float}}) or_return
-	a.cells   = gpu.buffer_create(device, AIR_GRID.x * AIR_GRID.y * AIR_GRID.z * 2 * size_of([4]f32), gpu_only = true) or_return
-	for &b in a.lit { b = gpu.buffer_create(device, AIR_GRID.x * AIR_GRID.y * AIR_GRID.z * size_of([2]f32), gpu_only = true) or_return }
-	// 32 bits, as nights are too dark for less. See WORLD_FORMAT.
-	a.light   = gpu.texture_create(device, {size = AIR_GRID.xy * AIR_TILES, format = .RGBA32_Float}) or_return
+	a.copy    = gpu.pipeline_create(device, {shader = shader, fragment_entry = "copy_fragment", color_formats = {.RGBA16_Float, .RGBA16_Float}}) or_return
+	a.fill    = gpu.pipeline_create(device, {shader = shader, fragment_entry = "sky_fragment",  color_formats = {.RGBA16_Float}}) or_return
+	a.cells   = gpu.buffer_create(device, AIR_GRID.x * AIR_GRID.y * AIR_GRID.z * 2 * size_of([4]f16), gpu_only = true) or_return
+	for &b in a.lit { b = gpu.buffer_create(device, AIR_GRID.x * AIR_GRID.y * AIR_GRID.z * size_of([2]u16), gpu_only = true) or_return }
+	a.light   = gpu.texture_create(device, {size = AIR_GRID.xy * AIR_TILES, format = .RGBA16_Float}) or_return
 	a.passed  = gpu.texture_create(device, {size = AIR_GRID.xy * AIR_TILES, format = .RGBA16_Float}) or_return
-	a.sky     = gpu.texture_create(device, {size = SKY_SIZE, format = .RGBA32_Float}) or_return
+	a.sky     = gpu.texture_create(device, {size = SKY_SIZE, format = .RGBA16_Float}) or_return
 	return nil
 }
 
@@ -72,6 +72,8 @@ air_update :: proc(
 	frame.air_light  = gpu.texture_index(a.device, a.light)
 	frame.air_passed = gpu.texture_index(a.device, a.passed)
 	frame.air_sky    = gpu.texture_index(a.device, a.sky)
+	// About how much darker it is after sunset. The night sky has less than a millionth of the light of the day.
+	frame.air_scale  = math.pow(10, 6 * clamp(-linalg.dot(frame.sun_direction, frame.local_up) / 0.3, 0, 1))
 
 	cmd := target.cmd
 	constants := Air_Constants{
