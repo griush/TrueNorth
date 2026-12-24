@@ -54,7 +54,7 @@ public Wave_Surface wave_surface(Sea *sea, float2 place, float2 dx, float2 dy, f
 		float4 texel  = sample_texture_gradient(square.slopes, Sampler.Sharp_Repeat, square.start + place / square.size, dx / square.size, dy / square.size);
 		surface.slope     += texel.xy * amount;
 		surface.roughness += max(texel.z - dot(texel.xy, texel.xy), 0) * amount * amount;
-		surface.foam      += texel.w * amount;
+		surface.foam      += texel.w * amount * (i == WAVE_SQUARES - 1 ? 0.5 : 1); // the smallest waves only make a few bubbles
 	}
 	return surface;
 }

@@ -60,13 +60,18 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	output.place = place;
 	output.coast = coast_at(f, relative, 0);
 
-	// In how many of 8 directions is there only water? In a harbor there are few, and then there is no space for waves.
+	// In how many of 8 directions is there only water? In a harbor there are few, and then there is no space for waves. We know how far
+	// the closest coast is, so every step can be that long without missing even a narrow breakwater. This is "sphere tracing".
 	float open = 0;
 	for (int i = 0; i < 8; i++) {
 		float  turn = i * 2 * PI / 8 + 0.2;
 		float3 way  = f->east * sin(turn) + f->north * cos(turn);
-		float  free = 1;
-		for (int j = 0; j < 4; j++) free = min(free, smoothstep(0, -30, coast_at(f, relative + way * (200 << j), j < 2 ? 0 : 1)));
+		float  free = 1, distance = 30 + max(output.coast, 0);
+		for (int j = 0; j < 10 && distance < 1600 && free > 0; j++) {
+			float water = max(-coast_at(f, relative + way * distance, 0), 0);
+			free = min(free, water * 6 / distance); // a coast that we only just miss also stops some of the waves
+			distance += max(water, 20);
+		}
 		open += free / 8;
 	}
 	output.exposed = smoothstep(0.12, 0.4, open);
@@ -78,6 +83,8 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	float3 offset = amount > 0 ? wave_offset(sea, place, spacing) * amount : 0;
 	offset.z += (1 - amount) * exp(-offshore / 40) * min(sea->wave_height, 1.5) * 0.22 * output.exposed
 	          * (0.6 + sin(sea->time * 0.9 + ground_waves(f, relative, 128) * 4));
+
+	offset.z += surf_height(f, relative, offshore) * output.exposed * saturate(2 - spacing / 2); // if there are enough points for it
 
 	float3 up = up_at(f, relative);
 	output.relative = relative + f->east * offset.x + f->north * offset.y + up * offset.z;
@@ -92,8 +99,8 @@ float4 fragment_main(Varyings input) : SV_Target {
 	float2 dx = ddx(input.place), dy = ddy(input.place);
 	float  pixel = min(length(dx), length(dy));
 	// Land that is lower than the sea stays dry, but waves may go up the beach.
-	float beach = 5 + 4 * f->sea->wave_height * (1 + 0.5 * sin(f->sea->time * 0.9 + ground_waves(f, input.relative, 32) * 3));
-	float thin  = smoothstep(beach, beach * 0.3, input.coast); // the film of water that runs up the sand
+	float beach = input.coast > 0 ? surf_reach(f, input.relative) : 1;
+	float thin  = smoothstep(beach, beach * 0.4, input.coast); // the film of water that runs up the sand
 	if (thin <= 0) return 0; // `discard` would be slower: then the GPU can't skip what is behind a mountain
 
 	float offshore = max(-input.coast, 0);
@@ -103,7 +110,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 	// The wind doesn't blow evenly, which you can see on the water.
 	waves.roughness *= 1 + 0.35 * ground_waves(f, input.relative, 1024) + 0.25 * ground_waves(f, input.relative, 256);
 
-	Water_Surface surface = water_surface(f, input.relative, input.place, waves, surf(f, input.relative, input.place, -input.coast, input.exposed, pixel), pixel);
+	Water_Surface surface = water_surface(f, input.relative, input.place, waves, surf(f, input.relative, -input.coast, input.exposed, pixel), pixel);
 
 	// Light goes through the thin top of a wave, which makes it green.
 	float3 up = up_at(f, input.relative);

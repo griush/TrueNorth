@@ -113,40 +113,101 @@ float3 mirrored_sky(Frame_Constants *f, float3 direction, float3 up, float3 skyl
 	return lerp(skylight / PI, mirror, f->sea->use_mirror);
 }
 
-// Bubbles: the lines between them are where two centers are equally far. From 0 to 1, with 0.5 on average when it's far away.
-float bubbles(float2 place, float size, float pixel) {
+/*
+Foam seen from above is a net: walls of tiny bubbles around holes with clear water. To draw one, every square of a grid gets a point
+at a random place. The walls are where the two closest points are equally far, and the holes are around the points.
+
+x is how thick the foam is, from 0 in a hole to 1 on a wall. yz is how fast that changes to the east and north, for the light on it.
+*/
+float3 foam_net(float2 place, float size, float pixel) {
+	const float AVERAGE = 0.45;
 	float visible = saturate(2 - 5 * pixel / size);
-	if (visible == 0) return 0.5;
+	if (visible == 0) return float3(AVERAGE, 0, 0);
 	float2 p = place / size, cell = floor(p);
 	float  first = 9, second = 9;
+	float2 to_first = 0, to_second = 0;
 	for (int y = -1; y <= 1; y++) {
 		for (int x = -1; x <= 1; x++) {
-			int2   c = int2(cell) + int2(x, y);
-			float2 center = float2(c) + float2(random(int3(c & 1023, 5)), random(int3(c & 1023, 9)));
-			float  d = length(p - center);
-			if (d < first) { second = first; first = d; } else if (d < second) { second = d; }
+			int2   c    = int2(cell) + int2(x, y);
+			float2 from = p - float2(c) - float2(random(int3(c & 1023, 5)), random(int3(c & 1023, 9)));
+			float  d    = length(from);
+			if (d < first) { second = first; to_second = to_first; first = d; to_first = from / d; }
+			else if (d < second) { second = d; to_second = from / d; }
 		}
 	}
-	return lerp(0.5, 1 - smoothstep(0.02, 0.45, second - first), visible);
+	float  t     = saturate((second - first) / 0.6);
+	float2 slope = -(to_second - to_first) * (2 * (1 - t) / 0.6 / size);
+	return float3(lerp(AVERAGE, (1 - t) * (1 - t), visible), slope * visible);
+}
+
+// Three nets of different sizes, and the larger ones are bent, as real ones have no straight walls.
+float3 foam_nets(float2 place, float pixel) {
+	float2 bend = float2(sin(place.y * 1.9 + 1.3 * sin(place.x * 0.7)), sin(place.x * 2.3 + 1.7 * sin(place.y * 0.9)));
+	return foam_net(place + bend * 0.22, 2.9, pixel) * 0.45
+	     + foam_net(place + bend * 0.08 + 31, 0.95, pixel) * 0.35
+	     + foam_net(place + 77, 0.27, pixel) * float3(0.2, 0.06, 0.06); // too fine for much light and shadow
 }
 
 /*
 Waves that reach a beach. The bottom slows them down, so they get higher and closer together, always turn towards the beach, and in
-the end fall over. `offshore` is how far the beach is, in meters. Negative is on the beach, where water runs up and back.
+the end fall over. There they make a thick roll of foam, and leave a net of it behind that slowly disappears. What is left of the
+wave runs up the sand, and slides back.
 */
-public float surf(Frame_Constants *f, float3 relative, float2 place, float offshore, float exposed, float pixel) {
-	Sea  *sea   = f->sea;
-	float width = 8 + 18 * sea->wave_height;
-	if (offshore > width * 1.5 || exposed <= 0 || sea->foam <= 0) return 0;
+static const float SURF_LENGTH = 22;            // m, between two waves
+static const float SURF_PERIOD = 2048.0 / 292;  // s. After 2048 the time starts over, so a whole number of waves must fit in it.
 
-	const float LENGTH = 22, PERIOD = 7; // m, s
-	float bend   = ground_waves(f, relative, 128) * 0.9 + ground_waves(f, relative, 32) * 0.25; // no wave is perfectly straight
-	float phase  = frac(offshore / LENGTH + sea->time / PERIOD + bend);
-	float line   = pow(1 - phase, 3) * smoothstep(0, 0.06, phase); // a sharp front, and it fades behind it
-	float broken = 0.55 + 0.45 * ground_waves(f, relative + 57, 64);
-	float zone   = smoothstep(width * 1.4, width * 0.3, offshore);
-	float edge   = 0.45 * exp(-abs(offshore) / 2.5); // what stays on the sand
-	return saturate((line * zone * broken * 1.1 + edge) * exposed * min(sea->wave_height * 1.6, 1) * sea->foam * min(15 / pixel, 1));
+public struct Surf_Wave {
+	public float number; // of the wave that came by last
+	public float since;  // how long ago: 0 is now, and at 1 the next one comes
+};
+
+// `offshore` is how far the beach is, in meters. Negative is on the beach.
+public Surf_Wave surf_wave(Frame_Constants *f, float3 relative, float offshore) {
+	float bend = ground_waves(f, relative, 128) * 0.9 + ground_waves(f, relative, 32) * 0.25; // no wave is perfectly straight
+	float way  = offshore / SURF_LENGTH + f->sea->time / SURF_PERIOD + bend;
+	return { floor(way), frac(way) };
+}
+
+// How far out waves break, in meters.
+public float surf_width(Sea *sea) { return 8 + 18 * sea->wave_height; }
+
+// How far water is up the beach now, in meters. It goes up fast, and back slowly.
+public float surf_reach(Frame_Constants *f, float3 relative) {
+	float since = surf_wave(f, relative, 0).since;
+	return 2.5 + (2 + 5 * f->sea->wave_height) * smoothstep(0, 0.3, since) * smoothstep(1.05, 0.3, since);
+}
+
+// How much higher the water is because of such a wave, in meters: a steep front, and a long back.
+public float surf_height(Frame_Constants *f, float3 relative, float offshore) {
+	float width = surf_width(f->sea);
+	if (offshore <= 0 || offshore > width * 2.2) return 0;
+	float since = surf_wave(f, relative, offshore).since;
+	float shape = max(exp(-since * 6), smoothstep(0.9, 1, since));
+	return shape * f->sea->wave_height * 0.55 * smoothstep(width * 2.2, width, offshore) * smoothstep(0, 10, offshore);
+}
+
+// How much foam there is, from 0 to 1. `pixel` is its size in meters.
+public float surf(Frame_Constants *f, float3 relative, float offshore, float exposed, float pixel) {
+	Sea  *sea   = f->sea;
+	float width = surf_width(sea);
+	if (offshore > width * 1.4 || exposed <= 0 || sea->foam <= 0) return 0;
+
+	Surf_Wave wave = surf_wave(f, relative + ground_waves(f, relative, 8) * 0.8, offshore);
+	// Every wave is higher in other places. Higher ones already break in deeper water.
+	float high  = smoothstep(-0.6, 0.7, ground_waves(f, relative + (int(wave.number) & 63) * float3(37, 91, 53), 64));
+	float broke = smoothstep(0, 5, width * lerp(0.35, 1.35, high) - offshore);
+	float roll  = smoothstep(0, 0.03, wave.since) * exp(-wave.since * 7);
+	float left  = 0.5 * exp(-wave.since * 1.6) * smoothstep(0, 0.03, wave.since);
+	float foam  = broke * lerp(0.7, 1, high) * (roll + left);
+	// From high up, a pixel has several waves.
+	foam = lerp(foam, broke * 0.35, smoothstep(0.2, 0.6, pixel / SURF_LENGTH));
+
+	// The edge of the water on the sand.
+	if (offshore < 2) {
+		float edge = offshore + surf_reach(f, relative) * 0.75;
+		foam = max(foam * smoothstep(-8, 0, offshore), 0.75 * exp(-abs(edge) / 0.9) * min(1.5 / pixel, 1));
+	}
+	return saturate(foam * smoothstep(0.3, 0.9, exposed) * min(sea->wave_height * 1.6, 1) * sea->foam);
 }
 
 /*
@@ -197,18 +258,36 @@ public Water_Surface water_surface(Frame_Constants *f, float3 relative, float2 p
 	}
 	light += glitter;
 
-	// Foam is white, but full of holes.
+	/*
+	Fresh foam is a thick layer. Getting older it opens up: first the holes get larger, and in the end only the thickest walls are
+	left. Where it's thin you see the water through it.
+	*/
 	float amount = saturate(waves.foam * f->sea->foam + more_foam);
 	float cover  = 0;
-	if (amount > 0.004) {
-		float holes = bubbles(place + waves.slope, 2.6, pixel) * 0.55 + bubbles(place + 31, 0.7, pixel) * 0.45;
-		cover = lerp(saturate((amount * 1.6 + holes - 1) * 2.5), amount * 0.8, saturate(pixel / 0.8));
+	float3 white = 0;
+	float3 lit   = sunlight * max(slope, 0) + skylight;
+	if (amount > 0.05) { // less is not visible
+		// The wind pulls foam at sea into streaks.
+		float2 along = f->sea->wind;
+		float2 there = place + waves.slope;
+		there -= along * dot(there, along) * 0.55 * (1 - more_foam);
+		float3 net   = foam_nets(there, pixel);
+		float  thick = max(amount * 1.5 + net.x - 1, 0);
+		cover = lerp((1 - exp(-3.5 * thick)) * smoothstep(0.05, 0.4, amount), amount * amount * (3 - 2 * amount), saturate(pixel / 1.2 - 0.25)); // far away, the average
+
+		// It's a soft pile of bubbles: light also comes in from the side, and its valleys are a bit darker.
+		float3 bumps  = normalize(float3(-waves.slope - net.yz * 0.16 * min(thick * 4, 1), 1));
+		float3 to_sun = float3(dot(sun, east), dot(sun, north), slope);
+		float  facing_sun = saturate((dot(bumps, to_sun) + 0.25) / 1.25);
+		white = (sunlight * facing_sun + skylight * lerp(0.6, 1, net.x)) * lerp(0.5, 0.8, saturate(thick)) / PI;
 	}
-	float3 white = 0.75 * (sunlight * max(slope, 0) + skylight) / PI;
+	// Breaking waves also push bubbles under water, where they don't make a net but a cloud: it scatters light like milk.
+	float  milk  = 0.6 * smoothstep(0, 1, amount) * (1 - mirror);
+	float3 milky = float3(0.2, 0.42, 0.42) * lit / PI;
 
 	Water_Surface surface;
-	surface.opacity = 1 - (1 - mirror) * (1 - cover);
-	surface.light   = (light * (1 - cover) + white * cover) / surface.opacity;
+	surface.opacity = 1 - (1 - cover) * (1 - mirror - milk);
+	surface.light   = (white * cover + (light + milky * milk) * (1 - cover)) / surface.opacity;
 	return surface;
 }
 

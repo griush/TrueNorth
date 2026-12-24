@@ -59,6 +59,7 @@ Sea :: struct {
 	reach:       f32,
 	mirror:      u32,
 	use_mirror:  f32,
+	wind:        [2]f32,
 }
 
 @(private="file")
@@ -222,6 +223,7 @@ sea_update :: proc(
 	sea.foam        = f32(state.foam)
 	sea.reach       = f32(s.reach)
 	sea.mirror      = gpu.texture_index(s.device, s.mirror)
+	sea.wind        = toward(state.wind_from, 1)
 	sea.use_mirror  = f32(1 - math.smoothstep(15_000.0, 40_000.0, height))
 
 	// The sky as seen from the water.

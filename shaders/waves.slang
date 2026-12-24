@@ -203,7 +203,7 @@ Maps maps_fragment(float4 position : SV_Position) {
 	// How much space a piece of water has left, after moving to the crest. If it's too little, the wave breaks.
 	// Strong wind blows the tops off, so then it happens sooner.
 	float space  = (1 + b.z) * (1 + b.w) - a.w * a.w;
-	float breaks = saturate((0.55 + 0.012 * length(constants.wind) - space) * 2.5) * constants.foam;
+	float breaks = saturate((0.61 + 0.022 * length(constants.wind) - space) * 2.5) * constants.foam;
 	float before = sample_texture_mipmap(constants.before, Sampler.Nearest_Clamp, position.xy / N, 0).w;
 
 	Maps maps;

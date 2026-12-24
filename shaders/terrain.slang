@@ -221,6 +221,8 @@ Ground_Cover cover_at(Frame_Constants *f, Varyings input, float2 dx, float2 dy) 
 	return cover;
 }
 
+static const float WET = 0.45; // how much light wet sand reflects, compared to dry sand
+
 [shader("fragment")]
 float4 fragment_main(Varyings input) : SV_Target {
 	Frame_Constants *f = constants.frame;
@@ -252,7 +254,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 		float town  = dot(cover.amounts, float4(cover.types == TOWN));
 		float beach = smoothstep(16, 5, input.shore) * smoothstep(4, 1.5, input.height) * (1 - smoothstep(0.15, 0.35, slope)) * input.detail * (1 - town);
 		if (beach > 0) {
-			color = lerp(color, sand() * lerp(0.45, 1, smoothstep(1, 6, input.shore)), beach);
+			color = lerp(color, sand() * lerp(WET, 1, smoothstep(1, 6, input.shore)), beach);
 			water *= 1 - beach;
 		}
 		light = surface_light(f, color, input.relative, normal);
@@ -261,10 +263,11 @@ float4 fragment_main(Varyings input) : SV_Target {
 			light = lerp(light, water_light(f, input.relative, below, place, place_x, place_y, 0.35, 0, pixel), water);
 		}
 	} else {
-		light = light_below(f, surface, max(-input.height, 0), sand(), true, point);
+		float3 bottom = sand() * lerp(WET, 1, smoothstep(0, -15, input.shore)); // the same as on land, where waves slide back over it
+		light = light_below(f, surface, max(-input.height, 0), bottom, true, point);
 		// Further than the surface with real waves (sea_surface.slang), we draw everything here.
 		if (length(place) > f->sea->reach) {
-			float foam = surf(f, surface, place, -input.shore, 1, pixel);
+			float foam = surf(f, surface, -input.shore, 1, pixel);
 			light = water_light(f, surface, light, place, place_x, place_y, 1, foam, pixel);
 		}
 	}
