@@ -12,6 +12,8 @@ A wave doesn't just go up and down. Water goes around in circles, so it also mov
 */
 import frame;
 import bindless;
+import numbers;
+import screen;
 
 // Must match Waves_Constants in sea.odin.
 struct Waves_Constants {
@@ -29,11 +31,9 @@ struct Waves_Constants {
 };
 [[vk::push_constant]] ConstantBuffer<Waves_Constants> constants;
 
-static const float PI      = 3.14159265;
 static const float GRAVITY = 9.81;
 static const uint  N       = WAVE_PIXELS;
 
-float2 multiply(float2 a, float2 b) { return float2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
 float2 times_i(float2 a) { return float2(-a.y, a.x); }
 
 // ---- 1
@@ -103,7 +103,6 @@ float2 start(int2 wave, uint square) {
 	float2 normal = sqrt(-2 * log(r.x)) * float2(cos(2 * PI * r.y), sin(2 * PI * r.y));
 	return normal * sqrt(energy(k)) * step / 2;
 }
-
 
 groupshared float4 line_a[N];
 groupshared float4 line_b[N];
@@ -184,7 +183,7 @@ void columns(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
 
 [shader("vertex")]
 float4 maps_vertex(uint index : SV_VulkanVertexID) : SV_Position {
-	return float4(index == 1 ? 3 : -1, index == 2 ? 3 : -1, 0, 1);
+	return float4(screen_corner(index), 0, 1);
 }
 
 struct Maps {

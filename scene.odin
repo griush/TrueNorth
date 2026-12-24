@@ -19,7 +19,7 @@ Plane_Constants :: struct {
 	position: [3]f32, // relative to the camera
 }
 
-Sky_Constants :: struct {
+Only_Frame :: struct {
 	frame: gpu.Address,
 }
 
@@ -238,7 +238,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Cam
 	airports_draw(&ground.airports, cmd, frame_address, camera)
 
 	gpu.cmd_time(cmd, "Sky")
-	sky_constants := Sky_Constants{frame = frame_address}
+	sky_constants := Only_Frame{frame = frame_address}
 	gpu.cmd_set_pipeline(cmd, scene.sky_pipeline)
 	gpu.cmd_push_constants(cmd, &sky_constants)
 	gpu.cmd_draw(cmd, 3)

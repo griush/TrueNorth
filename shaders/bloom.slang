@@ -22,6 +22,7 @@ Sun at the left would come back in at the right.
 */
 import bindless;
 import bloom_cells;
+import numbers;
 
 // Must match bloom.odin.
 struct Bloom_Constants {
@@ -36,8 +37,6 @@ struct Bloom_Constants {
 };
 [[vk::push_constant]] ConstantBuffer<Bloom_Constants> constants;
 
-static const float PI = 3.14159265;
-
 // ---- The transform
 
 /*
@@ -47,8 +46,6 @@ one row, or two columns after each other.
 */
 static const uint THREADS = 256;
 groupshared float4 line[WIDTH];
-
-float2 multiply(float2 a, float2 b) { return float2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
 
 float4 turn(float4 value, float angle) {
 	float2 t = float2(cos(angle), sin(angle));

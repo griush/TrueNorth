@@ -66,7 +66,7 @@ struct Look {
 	float  snow;      // how white it gets in winter
 };
 
-static const uint CROPS = 4, TOWN = 5, WATER = 8;
+public static const uint CROPS = 4, TOWN = 5, WATER = 8;
 
 // In the order of Cover in terrain/cover.odin.
 static const Look LOOKS[12] = {

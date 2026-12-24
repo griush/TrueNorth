@@ -11,6 +11,9 @@ public struct Shadow_Level {
 	public uint   shadow;
 };
 
+// Where in those textures. `at` is from -0.5 to 0.5, to the east and north.
+public float2 level_uv(float2 at) { return float2(0.5 + at.x, 0.5 - at.y); }
+
 // Must match shadows.odin.
 public struct Shadows {
 	// The squares are all on the same flat plane, and heights are measured from it.
@@ -104,6 +107,14 @@ public struct Frame_Constants {
 	public Shadows *shadows;        // see `sun_visible` in shadow.slang
 	public Sea     *sea;
 };
+
+// For shaders that need nothing else.
+public struct Only_Frame {
+	public Frame_Constants *frame;
+};
+
+public static const float EARTH_RADIUS = 6371000; // meters, on average
+public static const float SUN_SIZE     = 0.00465; // radians, from the center to the edge
 
 // Rotates `v` by quaternion `q`: the usual q * v * conjugate(q), simplified.
 public float3 rotate(float4 q, float3 v) {

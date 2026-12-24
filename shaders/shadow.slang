@@ -10,6 +10,7 @@ the answer from a place further on. So every level only goes a short way, and ta
 */
 import frame;
 import bindless;
+import screen;
 
 struct Shadow_Constants {
 	Shadows *shadows;
@@ -24,15 +25,11 @@ struct Varyings {
 
 [shader("vertex")]
 Varyings vertex_main(uint index : SV_VulkanVertexID) {
-	float2 corner = float2(index == 1 ? 3 : -1, index == 2 ? 3 : -1);
+	float2 corner = screen_corner(index);
 	Varyings output;
 	output.position = float4(corner, 0, 1);
 	output.at       = corner * constants.shadows->levels[constants.level].size / 2;
 	return output;
-}
-
-float2 to_uv(float2 at, float size) {
-	return float2(0.5 + at.x / size, 0.5 - at.y / size);
 }
 
 // How far below the ground to start. Any height will do that is lower than everything.
@@ -51,7 +48,7 @@ float2 fragment_main(Varyings input) : SV_Target {
 	for (int i = 0; i < STEPS; i++) {
 		float2 at = input.at + s->sun_across * t;
 		if (max(abs(at.x), abs(at.y)) > level.size / 2) { break; }
-		float height = sample_texture_mipmap(level.heights, Sampler.Linear_Clamp, to_uv(at, level.size), 0).x;
+		float height = sample_texture_mipmap(level.heights, Sampler.Linear_Clamp, level_uv(at / level.size), 0).x;
 		highest = max(highest, height - t * s->sun_slopes);
 		t += last ? pixel * (1 + i / 64.0) : pixel; // the last one has to go on for longer
 	}
@@ -61,7 +58,7 @@ float2 fragment_main(Varyings input) : SV_Target {
 		float  further = 54 * pixel;
 		float3 from    = level.center - next.center;
 		float2 at      = input.at + float2(dot(from, s->east), dot(from, s->north)) + s->sun_across * further;
-		highest = max(highest, sample_texture_mipmap(next.shadow, Sampler.Linear_Clamp, to_uv(at, next.size), 0).xy - further * s->sun_slopes);
+		highest = max(highest, sample_texture_mipmap(next.shadow, Sampler.Linear_Clamp, level_uv(at / next.size), 0).xy - further * s->sun_slopes);
 	}
 	return highest;
 }

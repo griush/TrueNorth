@@ -6,28 +6,25 @@ follow the line of sight, and calculate what it hits.
 import frame;
 import bindless;
 import atmosphere;
+import numbers;
+import screen;
 import sea;
 import waves;
 
 // The surface of the Sun. It should be 300000: 20 of sunlight, from such a small circle. But this is the most our image can
 // hold, with some space left for the rest.
-static const float SUN      = 60000;
-static const float SUN_SIZE = 0.00465; // radians, from the center to the edge
+static const float SUN = 60000;
 
-struct Sky_Constants {
-	Frame_Constants *frame;
-};
-[[vk::push_constant]] ConstantBuffer<Sky_Constants> constants;
+[[vk::push_constant]] ConstantBuffer<Only_Frame> constants;
 
 struct Varyings {
 	float4 position  : SV_Position;
 	float3 direction : DIRECTION; // line of sight. Advances 1 meter along `forward`, so it is not of length 1.
 };
 
-// One triangle, large enough to cover the whole screen: corners at (-1, -1), (3, -1) and (-1, 3).
 [shader("vertex")]
 Varyings vertex_main(uint index : SV_VulkanVertexID) {
-	float2 corner = float2(index == 1 ? 3 : -1, index == 2 ? 3 : -1);
+	float2 corner = screen_corner(index);
 
 	Varyings output;
 	output.position  = float4(corner, 0, 1);

@@ -21,8 +21,6 @@ static const int COVER_STRIDE   = QUADS * 2 + 1 + 2 * COVER_BORDER;
 
 static const int QUADS_PER_CELL = QUADS / (POINTS - 1);
 
-static const float EARTH_RADIUS = 6371000;
-
 // Must match Terrain_Tile in ground.odin.
 struct Terrain_Tile {
 	// Calculating where each vertex is needs f64, which is slow on a GPU. So the CPU does that for a few points
@@ -251,7 +249,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 		float3 color = ground_color(f, input.relative, satellite_color(f, point), cover, input.height, slope, shade, normalize(input.up).z, water);
 
 		// Sand next to the sea, darker where waves make it wet. Not in harbors.
-		float town  = dot(cover.amounts, float4(cover.types == 5));
+		float town  = dot(cover.amounts, float4(cover.types == TOWN));
 		float beach = smoothstep(16, 5, input.shore) * smoothstep(4, 1.5, input.height) * (1 - smoothstep(0.15, 0.35, slope)) * input.detail * (1 - town);
 		if (beach > 0) {
 			color = lerp(color, sand() * lerp(0.45, 1, smoothstep(1, 6, input.shore)), beach);
@@ -271,9 +269,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 		}
 	}
 
-	float distance = length(input.relative);
-	Air   air      = look_through(f, input.relative / distance, distance, 6);
-	return float4(light * air.transmitted + air.light, 1);
+	return float4(through_air(f, light, input.relative, 6), 1);
 }
 
 // For shadows: how high it is, seen from above. See shadows.odin.

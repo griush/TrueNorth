@@ -8,16 +8,14 @@ import sea;
 import waves;
 import bindless;
 import noise;
+import numbers;
 import shadow;
 
 // Must match sea.odin.
 static const int RINGS  = 640;
 static const int SPOKES = 448;
 
-struct Surface_Constants {
-	Frame_Constants *frame;
-};
-[[vk::push_constant]] ConstantBuffer<Surface_Constants> constants;
+[[vk::push_constant]] ConstantBuffer<Only_Frame> constants;
 
 struct Varyings {
 	float4 position : SV_Position;
@@ -32,12 +30,8 @@ struct Varyings {
 float coast_at(Frame_Constants *f, float3 relative, int first) {
 	Shadows *s = f->shadows;
 	for (int i = first; i < SHADOW_LEVELS; i++) {
-		Shadow_Level level = s->levels[i];
-		float3 from = relative - level.center;
-		float2 at   = float2(dot(from, s->east), dot(from, s->north)) / level.size;
-		if (max(abs(at.x), abs(at.y)) < 0.495) {
-			return sample_texture_mipmap(level.heights, Sampler.Linear_Clamp, float2(0.5 + at.x, 0.5 - at.y), 0).y;
-		}
+		Level_Point point = level_point(s, s->levels[i], relative);
+		if (point.counts > 0) return sample_texture_mipmap(s->levels[i].heights, Sampler.Linear_Clamp, point.uv, 0).y;
 	}
 	return -1000;
 }
@@ -57,7 +51,7 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	float spacing = max(sqrt(radius * radius + height * height) * steps / RINGS, radius * 2 * sea->width / SPOKES);
 
 	// The Earth is round. Aim a bit lower for that, and then look exactly where we hit the sea.
-	float3 direction = (f->east * sin(angle) + f->north * cos(angle)) * radius - f->local_up * (height + radius * radius / (2 * 6371000.0));
+	float3 direction = (f->east * sin(angle) + f->north * cos(angle)) * radius - f->local_up * (height + radius * radius / (2 * EARTH_RADIUS));
 	float  hit = hit_sea(f, direction);
 	float3 relative = direction * (hit > 0 ? hit : 1);
 	float2 place    = water_place(f, relative);
@@ -85,7 +79,7 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	offset.z += (1 - amount) * exp(-offshore / 40) * min(sea->wave_height, 1.5) * 0.22 * output.exposed
 	          * (0.6 + sin(sea->time * 0.9 + ground_waves(f, relative, 128) * 4));
 
-	float3 up = normalize(stretch(relative) + f->stretched_up * f->stretched_radius);
+	float3 up = up_at(f, relative);
 	output.relative = relative + f->east * offset.x + f->north * offset.y + up * offset.z;
 	output.position = mul(f->camera, float4(output.relative, 1));
 	output.crest    = offset.z / max(sea->wave_height, 0.1);
@@ -112,7 +106,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 	Water_Surface surface = water_surface(f, input.relative, input.place, waves, surf(f, input.relative, input.place, -input.coast, input.exposed, pixel), pixel);
 
 	// Light goes through the thin top of a wave, which makes it green.
-	float3 up = normalize(stretch(input.relative) + f->stretched_up * f->stretched_radius);
+	float3 up = up_at(f, input.relative);
 	float3 glow = float3(0.01, 0.05, 0.04) * saturate(input.crest) * skylight_at(f, 0, up) * (1 - surface.opacity);
 
 	// Harbors are too dirty to see the bottom.
@@ -122,8 +116,6 @@ float4 fragment_main(Varyings input) : SV_Target {
 	surface.light    = (surface.light * surface.opacity + dirty * dirt) / (surface.opacity + dirt);
 	surface.opacity += dirt;
 
-	float distance = length(input.relative);
-	Air   air      = look_through(f, input.relative / distance, distance, 6);
-	// Air is already in front of what is below, so only add it for our part.
-	return float4((surface.light + glow) * air.transmitted + air.light, surface.opacity * thin);
+	// Air is already in front of what is below, and `opacity` only adds it for our part.
+	return float4(through_air(f, surface.light + glow, input.relative, 6), surface.opacity * thin);
 }

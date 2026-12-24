@@ -2,6 +2,7 @@ module sea;
 
 import frame;
 import atmosphere;
+import numbers;
 import shadow;
 import waves;
 import noise;
@@ -33,12 +34,11 @@ In stretched space the Earth is a sphere, and this is the usual quadratic equati
 instead of subtracting it also avoids losing precision.
 */
 public float hit_sea(Frame_Constants *f, float3 direction) {
-	const float RADIUS = 6378137;
 	float3 d = stretch(direction);
 
 	// From space even that is not precise enough. There we use the point of the line that is closest to
 	// the center of the Earth, and go back from it.
-	if (f->stretched_height > 100000) {
+	if (f->stretched_height > TOP) {
 		float  l       = length(d);
 		float  slope   = dot(d / l, f->stretched_up);
 		float3 closest = (f->stretched_up - d / l * slope) * f->stretched_radius;
@@ -92,7 +92,7 @@ static const float3 SAND     = float3(0.26, 0.215, 0.145);
 
 // `depth` is in meters, and `bottom` the color of the ground there. On a lake it gets murky.
 public float3 light_below(Frame_Constants *f, float3 relative, float depth, float3 bottom, bool is_sea, Sea_Point point) {
-	float3 up       = normalize(stretch(relative) + f->stretched_up * f->stretched_radius);
+	float3 up       = up_at(f, relative);
 	float  slope    = dot(up, f->sun_direction);
 	float3 sunlight = sunlight_at(f, 0, slope) * sun_visible(f, relative) * max(slope, 0);
 	float3 light    = (sunlight + skylight_at(f, 0, up)) / PI;
@@ -158,7 +158,7 @@ wider with more wind.
 */
 public Water_Surface water_surface(Frame_Constants *f, float3 relative, float2 place, Wave_Surface waves, float more_foam, float pixel) {
 	float3 to_us = -normalize(relative);
-	float3 up    = normalize(stretch(relative) + f->stretched_up * f->stretched_radius);
+	float3 up    = up_at(f, relative);
 	float3 east  = normalize(f->east - up * dot(f->east, up)), north = cross(up, east);
 	float3 view  = float3(dot(to_us, east), dot(to_us, north), max(dot(to_us, up), 1e-4));
 	float  spread = sqrt(waves.roughness);
@@ -184,7 +184,7 @@ public Water_Surface water_surface(Frame_Constants *f, float3 relative, float2 p
 	for (int i = 0; i < 2; i++) {
 		float3 source = i == 0 ? sun : f->moon_direction;
 		float3 bright = i == 0 ? sunlight : 0;
-		if (i == 1 && slope < 0.05) bright = f->moon_light * sunlight_at(f, 0, dot(up, source));
+		if (i == 1 && is_dark(slope)) bright = f->moon_light * sunlight_at(f, 0, dot(up, source));
 		if (all(bright <= 0)) continue;
 		float3 l     = float3(dot(source, east), dot(source, north), dot(source, up));
 		float3 h     = normalize(l + view);

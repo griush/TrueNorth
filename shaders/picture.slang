@@ -10,6 +10,7 @@ as a shadow. A screen can't show that, and neither can an eye or a camera see it
 import frame;
 import bindless;
 import bloom_cells;
+import screen;
 
 // Must match picture.odin.
 struct Picture_Constants {
@@ -35,19 +36,8 @@ struct Picture_Constants {
 };
 [[vk::push_constant]] ConstantBuffer<Picture_Constants> constants;
 
-struct Varyings {
-	float4 position : SV_Position;
-	float2 uv       : UV;
-};
-
 [shader("vertex")]
-Varyings vertex_main(uint index : SV_VulkanVertexID) {
-	float2 corner = float2(index == 1 ? 3 : -1, index == 2 ? 3 : -1);
-	Varyings output;
-	output.position = float4(corner, 0, 1);
-	output.uv       = float2(0.5 + corner.x / 2, 0.5 - corner.y / 2);
-	return output;
-}
+Screen_Varyings vertex_main(uint index : SV_VulkanVertexID) { return screen_vertex(index); }
 
 // log2 of what the eye is used to.
 float used_to() { return sample_texture_mipmap(constants.adapted, Sampler.Nearest_Clamp, 0.5, 0).x; }
@@ -63,7 +53,7 @@ Eyes work with ratios: from 1 to 2 looks like as much as from 100 to 200. So we 
 keeps a tiny but extremely bright Sun from deciding everything.
 */
 [shader("fragment")]
-float meter_fragment(Varyings input) : SV_Target {
+float meter_fragment(Screen_Varyings input) : SV_Target {
 	float sum = 0, light = 0;
 	for (int y = 0; y < 4; y++) {
 		for (int x = 0; x < 4; x++) {
@@ -78,7 +68,7 @@ float meter_fragment(Varyings input) : SV_Target {
 }
 
 [shader("fragment")]
-float blur_fragment(Varyings input) : SV_Target {
+float blur_fragment(Screen_Varyings input) : SV_Target {
 	const int REACH = 9;
 	float sum = 0, weights = 0;
 	for (int y = -REACH; y <= REACH; y++) {
@@ -94,7 +84,7 @@ float blur_fragment(Varyings input) : SV_Target {
 // ---- 2
 
 [shader("fragment")]
-float adapt_fragment(Varyings input) : SV_Target {
+float adapt_fragment(Screen_Varyings input) : SV_Target {
 	float sum = 0, weights = 0;
 	for (int y = 0; y < METER_SIZE.y; y++) {
 		for (int x = 0; x < METER_SIZE.x; x++) {
@@ -200,7 +190,7 @@ float4 bloom_at(float2 uv) {
 }
 
 [shader("fragment")]
-float4 show_fragment(Varyings input) : SV_Target {
+float4 show_fragment(Screen_Varyings input) : SV_Target {
 	float3 color = sample_texture_mipmap(constants.image, Sampler.Nearest_Clamp, input.uv, 0).rgb;
 
 	// What goes astray is missing where it came from. Near the edge of the screen, less comes in from outside, as we don't know
@@ -242,6 +232,6 @@ float4 show_fragment(Varyings input) : SV_Target {
 
 	// Screens have only 256 steps of brightness, which is visible as bands in a smooth sky. A bit of noise,
 	// smaller than one step, hides them.
-	float noise = frac(52.9829189 * frac(dot(input.position.xy, float2(0.06711056, 0.00583715)))) - 0.5;
+	float noise = pixel_noise(input.position.xy) - 0.5;
 	return float4(color + noise * max(2 * sqrt(color), 0.08) / 255, 1);
 }

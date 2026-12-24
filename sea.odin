@@ -251,7 +251,7 @@ sea_update :: proc(s: ^Sea_Renderer, frame: gpu.Frame, frame_constants: Frame_Co
 	address := gpu.buffer_address(s.device, buffer)
 	copy(gpu.buffer_bytes(s.device, buffer), mem.ptr_to_bytes(&data))
 
-	mirror_constants := Sky_Constants{frame = address + gpu.Address(offset_of(Sea_Data, mirror))}
+	mirror_constants := Only_Frame{frame = address + gpu.Address(offset_of(Sea_Data, mirror))}
 	gpu.cmd_begin_rendering(cmd, MIRROR_SIZE, {{texture = s.mirror, load_op = .Dont_Care}})
 	gpu.cmd_set_pipeline(cmd, s.mirror_pipeline)
 	gpu.cmd_push_constants(cmd, &mirror_constants)
@@ -263,7 +263,7 @@ sea_update :: proc(s: ^Sea_Renderer, frame: gpu.Frame, frame_constants: Frame_Co
 // The surface with waves. After the terrain, which is what is below the water.
 sea_draw :: proc(s: ^Sea_Renderer, cmd: ^gpu.Command_Buffer, frame: gpu.Address) {
 	if s.reach <= 0 { return }
-	constants := Sky_Constants{frame = frame}
+	constants := Only_Frame{frame = frame}
 	gpu.cmd_set_pipeline(cmd, s.surface_pipeline)
 	gpu.cmd_push_constants(cmd, &constants)
 	gpu.cmd_draw_indexed(cmd, s.indices, 0, RINGS * SPOKES * 6)

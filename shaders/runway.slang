@@ -8,6 +8,7 @@ middle would make lines flicker. So we calculate which part of the pixel is pain
 import frame;
 import atmosphere;
 import noise;
+import screen;
 
 // Must match runways.odin.
 struct Runway_Point {
@@ -47,8 +48,7 @@ struct Varyings {
 // Between every two points are 3 rectangles: the slope on the left, the runway, and the slope on the right.
 [shader("vertex")]
 Varyings vertex_main(uint index : SV_VulkanVertexID) {
-	const uint2 CORNERS[6] = { uint2(0, 0), uint2(1, 0), uint2(0, 1), uint2(0, 1), uint2(1, 0), uint2(1, 1) };
-	uint2 corner = CORNERS[index % 6];
+	uint2 corner = square_corner(index);
 	uint  column = index / 6 % 3 + corner.x;
 	Runway_Point point = constants.points[index / 18 + corner.y];
 
@@ -253,8 +253,6 @@ float4 fragment_main(Varyings input) : SV_Target {
 	float edge = constants.layer == SLOPES ? 1 : 0;
 	color = lerp(color, float3(0.085, 0.085, 0.042) * (1 + 0.3 * spots), edge);
 
-	float3 light    = surface_light(f, color, input.relative, constants.up);
-	float  distance = length(input.relative);
-	Air    air      = look_through(f, input.relative / distance, distance);
-	return float4(light * air.transmitted + air.light, 1);
+	float3 light = surface_light(f, color, input.relative, constants.up);
+	return float4(through_air(f, light, input.relative), 1);
 }

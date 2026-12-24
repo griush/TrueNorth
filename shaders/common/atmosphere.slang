@@ -1,6 +1,7 @@
 module atmosphere;
 
 import frame;
+import numbers;
 import shadow;
 
 /*
@@ -25,19 +26,23 @@ distances from the center, but rearrange formulas to start from the height, calc
 */
 
 // These numbers must match atmosphere.odin.
-static const float RADIUS = 6378137; // of the stretched Earth
-static const float TOP    = 100000;  // height where we stop looking for air
+public static const float RADIUS = 6378137; // of the stretched Earth
+public static const float TOP    = 100000;  // height where we stop looking for air
 
 static const float3 RAYLEIGH = float3(5.8, 13.5, 33.1) * 1e-6; // scattered per meter, at sea level
 static const float  MIE      = 4e-6;
 // Absorbed per meter, at 25 km. Red is for 610 nm, like the red of a screen. Deeper reds pass more easily, but with those, dusk is purple.
 static const float3 OZONE    = float3(2.5, 1.88, 0.085) * 1e-6;
 
-public static const float PI       = 3.14159265;
 static const float3 SUNLIGHT = float3(20); // above the atmosphere. In our own unit: everything else is relative to this.
 
 public float3 stretch(float3 direction) {
 	return direction * float3(1, 1, 1.00336409); // equator radius / pole radius
+}
+
+// Which way is up at this place, relative to the camera.
+public float3 up_at(Frame_Constants *f, float3 relative) {
+	return normalize(stretch(relative) + f->stretched_up * f->stretched_radius);
 }
 
 // How much of each ingredient is in the air at this height, relative to where it's most.
@@ -57,7 +62,17 @@ float height_after(float height, float slope, float t) {
 	return height + x / (sqrt(max(r * r + x, 0)) + r);
 }
 
-// The table that atmosphere.odin makes.
+// A mix of the 4 closest values in a table.
+float3 table_at(float3 *table, int columns, int rows, float x, float y) {
+	int column = min(int(x), columns - 2);
+	int row    = min(int(y), rows - 2);
+	float3 *at = table + row * columns + column;
+	float3 low  = lerp(at[0],       at[1],           x - column);
+	float3 high = lerp(at[columns], at[columns + 1], x - column);
+	return lerp(low, high, y - row);
+}
+
+// The tables that atmosphere.odin makes.
 static const int   SUNLIGHT_HEIGHTS = 64;
 static const int   SUNLIGHT_SLOPES  = 256;
 static const float SUNLIGHT_BELOW   = 0.05;
@@ -69,14 +84,7 @@ public float3 sunlight_at(Frame_Constants *f, float height, float slope) {
 	float horizon = -sqrt(height * (2 * RADIUS + height)) / (RADIUS + height);
 	float x = sqrt(saturate((slope - horizon + SUNLIGHT_BELOW) / SUNLIGHT_RANGE)) * (SUNLIGHT_SLOPES - 1);
 	float y = sqrt(height / TOP) * (SUNLIGHT_HEIGHTS - 1);
-
-	// A mix of the 4 closest values.
-	int column = min(int(x), SUNLIGHT_SLOPES - 2);
-	int row    = min(int(y), SUNLIGHT_HEIGHTS - 2);
-	float3 *at = f->sunlight + row * SUNLIGHT_SLOPES + column;
-	float3 low  = lerp(at[0],               at[1],                   x - column);
-	float3 high = lerp(at[SUNLIGHT_SLOPES], at[SUNLIGHT_SLOPES + 1], x - column);
-	return SUNLIGHT * lerp(low, high, y - row);
+	return SUNLIGHT * table_at(f->sunlight, SUNLIGHT_SLOPES, SUNLIGHT_HEIGHTS, x, y);
 }
 
 static const int   SKYLIGHT_HEIGHTS = 8;
@@ -88,19 +96,14 @@ static const float GROUND_REFLECTS  = 0.2;
 float3 sky_at(Frame_Constants *f, float height, float slope) {
 	float x = saturate((slope - SKYLIGHT_LOWEST) / (1 - SKYLIGHT_LOWEST)) * (SKYLIGHT_SLOPES - 1);
 	float y = sqrt(saturate(height / TOP)) * (SKYLIGHT_HEIGHTS - 1);
-	int column = min(int(x), SKYLIGHT_SLOPES - 2);
-	int row    = min(int(y), SKYLIGHT_HEIGHTS - 2);
-	float3 *at = f->skylight + row * SKYLIGHT_SLOPES + column;
-	float3 low  = lerp(at[0],               at[1],                   x - column);
-	float3 high = lerp(at[SKYLIGHT_SLOPES], at[SKYLIGHT_SLOPES + 1], x - column);
-	return SUNLIGHT * lerp(low, high, y - row);
+	return SUNLIGHT * table_at(f->skylight, SKYLIGHT_SLOPES, SKYLIGHT_HEIGHTS, x, y);
 }
 
 // From all stars together, and from the air itself, which glows a little. About 1 / 150 of the light of a full Moon.
 public static const float3 NIGHT_SKY = float3(3.0e-7, 3.3e-7, 3.6e-7);
 
 // By day, moonlight is too weak to matter.
-bool is_dark(float sun_slope) { return sun_slope < 0.05; }
+public bool is_dark(float sun_slope) { return sun_slope < 0.05; }
 
 // Light from the whole sky, by day and by night, on a surface facing up. `up` is where that is.
 public float3 skylight_at(Frame_Constants *f, float height, float3 up) {
@@ -220,12 +223,19 @@ public Air look_through(Frame_Constants *frame, float3 direction, float distance
 	return result;
 }
 
+// What is left of light from this place, relative to the camera, and what the air on the way adds.
+public float3 through_air(Frame_Constants *f, float3 light, float3 relative, int steps = 12) {
+	float distance = length(relative);
+	Air   air      = look_through(f, relative / distance, distance, steps);
+	return light * air.transmitted + air.light;
+}
+
 /*
-What we see of a solid surface: lit by the Sun and the sky, through the air in front of it.
+Light from a solid surface, lit by the Sun and the sky. The air in front of it comes later, with `through_air`.
 `relative` is its position relative to the camera, and `normal` which way it faces.
 */
 public float3 surface_light(Frame_Constants *f, float3 color, float3 relative, float3 normal) {
-	float3 up     = normalize(stretch(relative) + f->stretched_up * f->stretched_radius);
+	float3 up     = up_at(f, relative);
 	float  height = f->stretched_height + dot(relative, f->stretched_up);
 	float  slope  = dot(up, f->sun_direction);
 

@@ -1,5 +1,6 @@
 import frame;
 import atmosphere;
+import screen;
 import sea;
 
 // Must match Star in scene.odin.
@@ -27,13 +28,9 @@ static const float STARLIGHT = 1e-4;
 // A small square for every star.
 [shader("vertex")]
 Varyings vertex_main(uint index : SV_VulkanVertexID) {
-	static const float2 corners[6] = {
-		float2(-1, -1), float2(1, -1), float2(1, 1),
-		float2(-1, -1), float2(1, 1), float2(-1, 1),
-	};
 	Frame_Constants *f = constants.frame;
 	Star   star   = constants.stars[index / 6];
-	float2 corner = corners[index % 6];
+	float2 corner = float2(square_corner(index)) * 2 - 1;
 
 	// A real star is a point, but a screen can't make a pixel brighter than white. So bright stars also
 	// become larger, which is what they look like in our eyes and on photos.

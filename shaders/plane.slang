@@ -1,5 +1,7 @@
 import frame;
 import atmosphere;
+import numbers;
+import screen;
 import shadow;
 
 struct Plane_Vertex {
@@ -57,8 +59,7 @@ Depth_Varyings depth_vertex(uint index : SV_VulkanVertexID) {
 // is a mix of many of them, which makes it even again.
 [shader("fragment")]
 void depth_fragment(Depth_Varyings input) {
-	float random = frac(52.9829189 * frac(dot(input.position.xy, float2(0.06711056, 0.00583715))));
-	if (input.opacity <= random) discard;
+	if (input.opacity <= pixel_noise(input.position.xy)) discard;
 }
 
 static const float SHININESS = 300; // the higher, the smaller the reflection of the Sun
@@ -66,8 +67,7 @@ static const float SHININESS = 300; // the higher, the smaller the reflection of
 [shader("fragment")]
 float4 fragment_main(Varyings input) : SV_Target {
 	Frame_Constants *f = constants.frame;
-	float  distance  = length(input.relative);
-	float3 direction = input.relative / distance;
+	float3 direction = normalize(input.relative);
 	float3 normal    = normalize(input.normal);
 	float3 light     = surface_light(f, input.color.rgb, input.relative, normal);
 
@@ -81,6 +81,5 @@ float4 fragment_main(Varyings input) : SV_Target {
 	seen += sunlight_at(f, f->height, sun) * pow(saturate(dot(mirrored, f->sun_direction)), SHININESS) * 10 * sun_visible(f, input.relative);
 	light = lerp(light, seen, saturate(mirror));
 
-	Air air = look_through(f, direction, distance);
-	return float4(light * air.transmitted + air.light, input.color.a);
+	return float4(through_air(f, light, input.relative), input.color.a);
 }
