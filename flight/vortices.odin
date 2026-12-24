@@ -82,6 +82,18 @@ wake_direction :: proc(state: State, environment: Environment) -> [3]f64 {
 }
 
 /*
+How much of a vortex a strip makes, 0 to 1. `cos` is that of the angle between where it goes and where the air comes from.
+
+Only air from the front leaves a wing smoothly. From behind or from the side, as when parked in the wind, it breaks away. The strip
+still feels that wind, but it makes no clean vortex. Ours would blow over the wing itself, get stronger from that, and explode.
+*/
+@(private)
+vortex_formed :: proc(cos: f64) -> f64 {
+	ALL :: 0.5 // at 60 degrees
+	return math.smoothstep(0, ALL, cos)
+}
+
+/*
 How fast the plane makes the air move at some point, in m/s. Both are in the plane's axes, relative to its center of
 mass. Only for looking at it: this treats all strips as if they were of other wings.
 */

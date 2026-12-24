@@ -1,6 +1,7 @@
 package fsim
 
 import "astronomy"
+import "core:log"
 import "core:math/linalg"
 import "core:time"
 import "earth"
@@ -63,7 +64,7 @@ simulation_teleport :: proc(sim: ^Simulation, place: Place) {
 	sim.start    = place
 	sim.starts  += 1
 	sim.unspent  = 0
-	sim.air_map.position = place_position(place)
+	sim.air_map  = {position = place_position(place)}
 	if place.on_ground {
 		sim.current  = flight.state_make(place_position(place), place_orientation(place), 0)
 		sim.controls = {}
@@ -118,7 +119,14 @@ simulation_advance :: proc(sim: ^Simulation, ground: ^Ground, dt: f64) {
 		flight.step(&sim.current, &sim.model, sim.controls, environment, STEP)
 
 		// Anything but the wheels: that's a crash, which starts over.
-		if flight.touches_ground(sim.current, &sim.model, environment.ground) {
+		crashed := flight.touches_ground(sim.current, &sim.model, environment.ground)
+		// Physics should never explode. But if it does, start over before it reaches everything else. Also true for NaN.
+		FASTEST :: 100_000 // m/s, far more than to leave the Earth
+		if !(linalg.length(sim.current.velocity) < FASTEST) || !(linalg.length(sim.current.angular_velocity) < FASTEST) {
+			log.error("The physics exploded at", sim.start.name, "with the controls", sim.controls)
+			crashed = true
+		}
+		if crashed {
 			// The place we started from may itself be inside a mountain.
 			start_ground := ground_height(ground, place_position(sim.start))
 			if !sim.start.on_ground { sim.start.height = max(sim.start.height, start_ground + MIN_START_HEIGHT) }

@@ -694,3 +694,26 @@ test_wind_and_airspeed :: proc(t: ^testing.T) {
 	settle(&state, &model, {}, environment)
 	testing.expect(t, forces(state, &model, {}, environment).torque.y < before - 1000, "a gust on the right rolls to the left")
 }
+
+// The wind can come from anywhere, also from behind.
+@(test)
+test_parked_in_the_wind :: proc(t: ^testing.T) {
+	model := model_make(CESSNA_172)
+	for speed in ([]f64{1, 5, 10}) {
+		for degrees := 0.0; degrees < 360; degrees += 15 {
+			sin, cos := math.sincos(math.to_radians(degrees))
+			wind  := [3]f64{sin, cos, 0} * speed
+			state := State{position = {0, 0, standing_height(&model)}, orientation = 1}
+			environment := runway(state)
+			environment.air.velocity = wind
+			settle(&state, &model, {brake = 1}, environment)
+			fastest: f64
+			for _ in 0..<int(2 / DT) {
+				environment.ground.height = state.position.z
+				step(&state, &model, {brake = 1}, environment, DT)
+				fastest = max(fastest, linalg.length(state.velocity))
+			}
+			testing.expectf(t, linalg.length(state.velocity) < 0.1 && fastest < 0.5, "%v m/s to %v degrees moves it at %v m/s", speed, degrees, fastest)
+		}
+	}
+}

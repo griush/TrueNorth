@@ -116,8 +116,11 @@ forces :: proc(state: State, model: ^Model, controls: Controls, environment: Env
 
 	lift, drag: [3]f64
 	induced := induced_velocities(state, model, environment, influence)
+	// The propeller can blow over the tail from the front while the wind comes from behind. All wakes follow the wind, so both count.
+	plane_formed := vortex_formed(-wake_direction(state, environment).y)
 	for strip, i in model.strips[:model.strip_count] {
 		velocity, air = velocity_through_air(state, strip.position, environment)
+		undisturbed := velocity
 		velocity -= induced[i]
 		wash := slipstream(model.engine, &f.propeller, strip.position)
 		if strip.position.y < model.body.position.y - 1 { wash *= behind_body(model) }
@@ -126,7 +129,10 @@ forces :: proc(state: State, model: ^Model, controls: Controls, environment: Env
 		velocity -= air_around_body(strip, velocity)
 		s := strip_force(strip, velocity, surface_angle(strip.surface, strip.side, controls), air.density)
 		s.lift        *= kept
-		s.circulation *= kept
+		undisturbed -= wash
+		formed := plane_formed * vortex_formed(linalg.dot(undisturbed, strip.forward) / max(linalg.length(undisturbed), 0.001))
+		s.circulation *= kept * formed
+		if influence != nil { for &v in influence[i][:model.strip_count] { v *= formed } }
 		f.strips[i] = s
 		lift += s.lift
 		drag += s.drag
