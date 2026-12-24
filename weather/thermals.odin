@@ -9,6 +9,10 @@ Each lives for some minutes, and drifts away with the wind. In between, air slow
 
 There is one in every square of a grid that moves with the wind. The shape is from Michael Allen of NASA, who measured many of them to
 teach drones how to use them.
+
+The sea hardly gets warmer during the day, so it has none on a clear day. But it doesn't get colder at night either: when cooler air
+passes over it, it is warmed from below all the time. That makes the cumulus over the oceans, with slower air below them than over
+land, day and night.
 */
 THERMAL_SPACING :: 1800.0 // m
 LIFE :: 1200.0 // s
@@ -29,7 +33,12 @@ thermal_layer :: proc(w: Weather, s: Surroundings) -> (top, speed: f64) {
 		top = clamp((w.clouds.base - (s.height - s.above)) / 0.9, 300, 4000)
 	}
 	shade := 1 - 0.95 * overcast(w.clouds) // without sun on the ground, nothing rises
-	speed  = 2.5 * math.pow(sun, 0.5) * w.thermals * s.land * math.smoothstep(0.05, 0.3, sun) * shade
+	speed  = 2.5 * math.pow(sun, 0.5) * s.land * math.smoothstep(0.05, 0.3, sun) * shade
+	if w.clouds.kind == .Cumulus {
+		SEA :: 1.0 // m/s
+		speed += SEA * (1 - s.land) * math.smoothstep(0.0, 0.15, w.clouds.cover) // where there are no clouds, the air doesn't rise
+	}
+	speed *= w.thermals
 	return
 }
 
@@ -71,7 +80,7 @@ thermal_in :: proc(w: Weather, s: Surroundings, square: [2]int) -> (t: Thermal) 
 
 // How fast air goes up there.
 thermal_at :: proc(w: Weather, s: Surroundings, place: [2]f64) -> (up: f64) {
-	if w.thermals <= 0 || s.land <= 0 || s.sun <= 0 { return 0 }
+	if _, speed := thermal_layer(w, s); speed <= 0 { return 0 }
 	square := thermal_square(w, place)
 	for y in -1..=1 {
 		for x in -1..=1 {

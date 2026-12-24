@@ -144,3 +144,22 @@ test_thermals_and_clouds :: proc(t: ^testing.T) {
 	gray.clouds = {kind = .Stratus, cover = 1, base = 1500, thickness = 800}
 	testing.expect(t, strongest(gray, 500) < 0.3 * strongest(NORMAL, 500), "without sun on the ground there is little to rise")
 }
+
+// Under the cumulus of the oceans the air rises too: slower than over land, but also at night.
+@(test)
+test_thermals_over_the_sea :: proc(t: ^testing.T) {
+	strongest :: proc(w: Weather, height, sun, land: f64) -> (up: f64) {
+		s := Surroundings{height = height, above = height, sun = sun, land = land}
+		for i in 0..<10_000 { up = max(up, thermal_at(w, s, {f64(i % 100), f64(i / 100)} * 100)) }
+		return
+	}
+	below, inside := strongest(NORMAL, 700, 0.9, 0), strongest(NORMAL, 1750, 0.9, 0)
+	testing.expectf(t, below  > 0.5 && below  < 2, "below the clouds: %.1f m/s", below)
+	testing.expectf(t, inside > below && inside < 4, "inside of them: %.1f m/s", inside)
+	testing.expect(t, below < 0.6 * strongest(NORMAL, 700, 0.9, 1), "it's slower than over land")
+	near(t, strongest(NORMAL, 700, -0.5, 0), below, 1e-9, "at night")
+
+	clear := NORMAL
+	clear.clouds.cover = 0
+	testing.expect(t, strongest(clear, 700, 0.9, 0) == 0, "nothing rises from the sea on a clear day")
+}

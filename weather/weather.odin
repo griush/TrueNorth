@@ -48,7 +48,7 @@ Surroundings :: struct {
 	southern: bool,   // half of the planet
 	flow:     Flow,   // over the hills
 	sun:      f64,    // sine of its height above the horizon
-	land:     f64,    // how much of the ground around it is land, 0 to 1. The sea hardly gets warmer during the day.
+	land:     f64,    // how much of the ground around it is land, 0 to 1. The sea has its own thermals, see thermals.odin.
 }
 
 Air :: struct {
