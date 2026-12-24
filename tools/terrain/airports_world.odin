@@ -36,7 +36,6 @@ generate_world_airports :: proc() -> (ok: bool) {
 
 // Those that are open and have runways, of which we know where both ends are. Stays in memory until the program ends.
 our_airports :: proc() -> (list: []airports.Airport, ok: bool) {
-	if err := os.make_directory_all(AIRPORTS_CACHE); err != nil && err != .Exist { return }
 	places, place_columns   := read_table("airports.csv") or_return
 	runways, runway_columns := read_table("runways.csv") or_return
 	FEET :: 0.3048 // m
@@ -67,7 +66,7 @@ our_airports :: proc() -> (list: []airports.Airport, ok: bool) {
 		for &end in r.ends { if end.displaced > length * 0.4 { end.displaced = 0 } }
 		r.surface = surface_from(surface, length)
 		r.width   = leading_number(get(row, runway_columns, "width_ft")) * FEET
-		if r.width < 5 || r.width > 150 { r.width = 18 if length < 1000 else 30 if length < 1800 else 45 }
+		if r.width < 5 || r.width > 150 { r.width = usual_width(length) }
 
 		code := get(row, runway_columns, "airport_ident")
 		if code not_in by_code { by_code[code] = {} }
@@ -107,6 +106,9 @@ read_table :: proc(name: string) -> (rows: [][]string, columns: map[string]int, 
 	}
 	return all[1:], columns, true
 }
+
+// Of a runway with this length, in meters. For when nobody says how wide it is.
+usual_width :: proc(length: f64) -> f64 { return 18 if length < 1000 else 30 if length < 1800 else 45 }
 
 // Within 3 km of a place, or nil. In degrees: longitude, latitude.
 nearest_airport :: proc(list: []airports.Airport, place: [2]f64) -> (nearest: ^airports.Airport) {

@@ -193,37 +193,31 @@ region_close :: proc(region: ^Region) {
 	region^ = {}
 }
 
-// Can be called from several threads at the same time.
+// These can be called from several threads at the same time.
 @(require_results)
 region_read_tile :: proc(region: Region, tile: Tile, heights: ^Heights) -> Error {
 	compressed := _region_read_layer(region, tile, .Heights) or_return
 	return heights_decompress(compressed, heights)
 }
 
-// Not every tile has this: see `region_has_cover`. Can be called from several threads at the same time.
+// Not every tile has every layer.
+@(require_results)
+region_has :: proc(region: Region, tile: Tile, layer: Layer) -> bool {
+	parts := region.tiles[tile] // not in one expression: that crashes for tiles that aren't there
+	return parts[layer].size > 0
+}
+
 @(require_results)
 region_read_cover :: proc(region: Region, tile: Tile, cover: ^Cover_Map) -> Error {
 	compressed := _region_read_layer(region, tile, .Cover) or_return
 	return cover_decompress(compressed, cover)
 }
 
-@(require_results)
-region_has_cover :: proc(region: Region, tile: Tile) -> bool {
-	parts := region.tiles[tile] // not in one expression: that crashes for tiles that aren't there
-	return parts[.Cover].size > 0
-}
-
-// Not every tile has this either: see `shore_from_heights` for those.
+// For tiles without it, there is `shore_from_heights`.
 @(require_results)
 region_read_shore :: proc(region: Region, tile: Tile, shore: ^Shore) -> Error {
 	compressed := _region_read_layer(region, tile, .Shore) or_return
 	return shore_decompress(compressed, shore)
-}
-
-@(require_results)
-region_has_shore :: proc(region: Region, tile: Tile) -> bool {
-	parts := region.tiles[tile]
-	return parts[.Shore].size > 0
 }
 
 @(require_results)
@@ -312,20 +306,13 @@ heights_compress :: proc(heights: ^Heights, allocator := context.allocator) -> (
 		split[i]     = u8(zigzag)
 		split[i + N] = u8(zigzag >> 8)
 	}
-	out := make([dynamic]u8, allocator)
-	if deflate_err := deflate.compress_raw_to_dynamic(&out, split, .Best, {}, .Filtered); deflate_err != nil {
-		delete(out)
-		return nil, deflate_err
-	}
-	return out[:], nil
+	return _compress(split, allocator, .Filtered)
 }
 
 @(require_results)
 heights_decompress :: proc(compressed: []u8, heights: ^Heights) -> Error {
 	N :: len(Heights)
-	split := make([dynamic]u8, context.temp_allocator)
-	deflate.decompress_raw(&split, compressed, N * 2, {max_output_size = N * 2}, context.temp_allocator) or_return
-	if len(split) != N * 2 { return .Corrupt }
+	split := _decompress(compressed, N * 2, context.temp_allocator) or_return
 
 	for &h, i in heights {
 		zigzag := u16(split[i]) | u16(split[i + N]) << 8

@@ -27,7 +27,6 @@ COLORS_HEIGHT :: terrain.WORLD_COLORS_SIZE.y
 
 generate_world_colors :: proc(land: []bool) -> (ok: bool) {
 	start := time.tick_now()
-	if err := os.make_directory_all(COLORS_CACHE); err != nil && err != .Exist { return }
 
 	Job :: struct {
 		months: [12]^jpeg.Image,
@@ -52,7 +51,7 @@ generate_world_colors :: proc(land: []bool) -> (ok: bool) {
 					return
 				}
 			}
-			fmt.eprintfln("cannot read %s. If you delete it, it will be downloaded again.", path)
+			print_broken(path)
 		}
 		sync.atomic_store(&job.failed, true)
 	})
@@ -83,9 +82,9 @@ generate_world_colors :: proc(land: []bool) -> (ok: bool) {
 	level  := make([][3]f32, len(job.colors))
 	copy(level, job.colors)
 	defer delete(level)
-	size := terrain.WORLD_COLORS_SIZE
 	for mip in 0..<terrain.WORLD_COLORS_MIPS {
-		if mip > 0 { size = halve(level, size) }
+		size := terrain.world_colors_size(mip)
+		if mip > 0 { halve(level, terrain.world_colors_size(mip - 1), size) }
 		append_bc1(&blocks, level, size)
 	}
 	compressed, err := terrain.world_colors_compress(blocks[:])
@@ -182,9 +181,8 @@ remove_sea :: proc(colors: [][3]f32, share: []f32) {
 	}
 }
 
-// Makes the next mipmap in place, and returns its size.
-halve :: proc(level: [][3]f32, size: [2]int) -> [2]int {
-	half := [2]int{max(size.x / 2, 1), max(size.y / 2, 1)}
+// Makes the next mipmap in place.
+halve :: proc(level: [][3]f32, size, half: [2]int) {
 	for y in 0..<half.y {
 		for x in 0..<half.x {
 			x1, y1 := min(x * 2 + 1, size.x - 1), min(y * 2 + 1, size.y - 1)
@@ -192,7 +190,6 @@ halve :: proc(level: [][3]f32, size: [2]int) -> [2]int {
 			                         level[y1 * size.x + x * 2]    + level[y1 * size.x + x1]) / 4
 		}
 	}
-	return half
 }
 
 /*

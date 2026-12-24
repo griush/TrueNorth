@@ -100,23 +100,23 @@ WORLD_COLORS := #load("assets/world_colors.bin")
 MOON := #load("assets/moon.jpg")
 
 Scene :: struct {
-	device:         ^gpu.Device,
-	plane_pipeline: gpu.Pipeline,
+	device:             ^gpu.Device,
+	plane_pipeline:     gpu.Pipeline,
 	propeller_pipeline: gpu.Pipeline, // the same, but transparent
-	sky_pipeline: gpu.Pipeline,
-	stars_pipeline: gpu.Pipeline,
-	stars:          gpu.Buffer,
-	sunlight:       gpu.Buffer, // Light_Tables
-	colors:         gpu.Texture, // WORLD_COLORS
-	moon:           gpu.Texture, // MOON
+	sky_pipeline:       gpu.Pipeline,
+	stars_pipeline:     gpu.Pipeline,
+	stars:              gpu.Buffer,
+	sunlight:           gpu.Buffer, // Light_Tables
+	colors:             gpu.Texture, // WORLD_COLORS
+	moon:               gpu.Texture, // MOON
 	// One for each frame that can be in flight, as the GPU may still be reading the previous one.
-	frame_constants: [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
-	plane_vertices:  [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
-	shadows:        Shadow_Maps,
-	sea:            Sea_Renderer,
-	picture:        Picture,
-	depth:          gpu.Texture,
-	depth_size:     [2]int,
+	frame_constants:    [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
+	plane_vertices:     [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
+	shadows:            Shadow_Maps,
+	sea:                Sea_Renderer,
+	picture:            Picture,
+	depth:              gpu.Texture,
+	depth_size:         [2]int,
 }
 
 // Nothing to clean up on errors: destroying the device takes care of it.
@@ -130,22 +130,20 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format) -> (scene: 
 		depth_write   = true,
 	}
 
-	desc.shader          = #load("build/shaders/plane.spv", []u32)
-	scene.plane_pipeline = gpu.pipeline_create(device, desc) or_return
-	desc.blend           = .Alpha
-	desc.depth_write     = false
+	desc.shader              = #load("build/shaders/plane.spv", []u32)
+	scene.plane_pipeline     = gpu.pipeline_create(device, desc) or_return
+	desc.blend               = .Alpha
+	desc.depth_write         = false
 	scene.propeller_pipeline = gpu.pipeline_create(device, desc) or_return
-	desc.blend           = .None
 
 	desc.shader          = #load("build/shaders/sky.spv", []u32)
+	desc.blend           = .None
 	desc.depth_compare   = .Equal // it has depth 0, the clear value, so only pixels where nothing was drawn
-	desc.depth_write     = false
-	scene.sky_pipeline = gpu.pipeline_create(device, desc) or_return
+	scene.sky_pipeline   = gpu.pipeline_create(device, desc) or_return
 
 	desc.shader          = #load("build/shaders/stars.spv", []u32)
 	desc.blend           = .Add
 	scene.stars_pipeline = gpu.pipeline_create(device, desc) or_return
-
 
 	scene.stars = gpu.buffer_create_from(device, STARS) or_return
 
@@ -178,7 +176,21 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format) -> (scene: 
 	return
 }
 
-scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Camera, plane: ^Plane_Mesh, plane_position: [3]f64, plane_orientation: quaternion256, now: astronomy.Time, graphics: Graphics, dt: f64, jumped: bool) -> gpu.Error {
+// What to draw in one frame.
+Scene_View :: struct {
+	camera:            Camera,
+	plane:             ^Plane_Mesh,
+	plane_position:    [3]f64, // of the origin of its design
+	plane_orientation: quaternion256,
+	time:              astronomy.Time,
+	graphics:          Graphics,
+	dt:                f64,  // s, since the last frame
+	jumped:            bool, // somewhere else, since the last frame
+}
+
+scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, view: Scene_View) -> gpu.Error {
+	camera, plane := view.camera, view.plane
+
 	// These must be as large as the window.
 	if scene.depth_size != frame.size {
 		if scene.depth != {} {
@@ -191,12 +203,12 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Cam
 		scene.depth_size = frame.size
 	}
 
-	constants := frame_constants_make(camera, now, frame.size)
+	constants := frame_constants_make(camera, view.time, frame.size)
 	constants.sunlight = gpu.buffer_address(scene.device, scene.sunlight)
 	constants.skylight = constants.sunlight + gpu.Address(offset_of(Light_Tables, sky))
 	constants.moon_map = gpu.texture_index(scene.device, scene.moon)
 	constants.colors   = gpu.texture_index(scene.device, scene.colors)
-	buffer    := scene.frame_constants[frame.index]
+	buffer        := scene.frame_constants[frame.index]
 	frame_address := gpu.buffer_address(scene.device, buffer)
 
 	cmd := frame.cmd
@@ -205,20 +217,19 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Cam
 	copy(gpu.buffer_bytes(scene.device, plane_buffer), slice.to_bytes(plane.vertices[:plane.count]))
 	ground_upload(ground, frame)
 
-	q := plane_orientation
 	plane_constants := Plane_Constants{
 		frame    = frame_address,
 		vertices = gpu.buffer_address(scene.device, plane_buffer),
-		rotation = {f32(q.x), f32(q.y), f32(q.z), f32(q.w)},
-		position = vec3_f32(plane_position - camera.position),
+		rotation = quaternion_f32(view.plane_orientation),
+		position = vec3_f32(view.plane_position - camera.position),
 	}
 
 	gpu.cmd_time(cmd, "Shadows")
-	sun := linalg.normalize(astronomy.sun_position(now) - camera.position)
-	constants.shadows = shadows_draw(&scene.shadows, ground, frame, camera, sun, plane_constants, plane, graphics)
+	sun := linalg.normalize(astronomy.sun_position(view.time) - camera.position)
+	constants.shadows = shadows_draw(&scene.shadows, ground, frame, camera, sun, plane_constants, plane, view.graphics)
 
 	gpu.cmd_time(cmd, "Waves")
-	constants.sea = sea_update(&scene.sea, frame, constants, camera, now, graphics.sea, dt)
+	constants.sea = sea_update(&scene.sea, frame, constants, camera, view.time, view.graphics.sea, view.dt)
 	copy(gpu.buffer_bytes(scene.device, buffer), mem.ptr_to_bytes(&constants))
 
 	gpu.cmd_time(cmd, "Plane")
@@ -232,7 +243,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Cam
 	gpu.cmd_draw(cmd, plane.solid)
 
 	gpu.cmd_time(cmd, "Terrain")
-	ground_draw(ground, cmd, frame_address, camera, f64(frame.size.x) / f64(frame.size.y))
+	ground_draw(ground, cmd, frame_address, camera, aspect_ratio(frame.size))
 
 	gpu.cmd_time(cmd, "Runways")
 	airports_draw(&ground.airports, cmd, frame_address, camera)
@@ -265,13 +276,13 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, frame: gpu.Frame, camera: Cam
 	gpu.cmd_end_rendering(cmd)
 
 	gpu.cmd_time(cmd, "Picture")
-	picture_draw(&scene.picture, frame, graphics, dt, jumped)
+	picture_draw(&scene.picture, frame, view.graphics, view.dt, view.jumped)
 	return nil
 }
 
 // Everything that needs the precision of f64 is calculated here, so that shaders only get small numbers.
 frame_constants_make :: proc(camera: Camera, now: astronomy.Time, screen: [2]int) -> (c: Frame_Constants) {
-	aspect   := f64(screen.x) / f64(screen.y)
+	aspect   := aspect_ratio(screen)
 	axes     := camera_axes(camera)
 	extent   := camera_extent(camera, aspect)
 	here     := earth.axes(camera.position)
@@ -314,8 +325,7 @@ frame_constants_make :: proc(camera: Camera, now: astronomy.Time, screen: [2]int
 	c.sun_direction  = vec3_f32(sun)
 	c.moon_direction = vec3_f32(moon)
 	c.moon_size      = f32(min(astronomy.MOON_RADIUS / moon_distance, 1))
-	to_moon := conj(astronomy.moon_orientation(now))
-	c.moon_rotation = {f32(to_moon.x), f32(to_moon.y), f32(to_moon.z), f32(to_moon.w)}
+	c.moon_rotation  = quaternion_f32(conj(astronomy.moon_orientation(now)))
 	// Really it's always equally bright. But at night, eyes adapt to the Moon and to the landscape at the same time, each in its own
 	// part of the image. Ours adapt to everything at once, so the Moon would become a white spot.
 	night := math.smoothstep(0.02, -0.22, linalg.dot(sun, here.up))
@@ -330,8 +340,7 @@ frame_constants_make :: proc(camera: Camera, now: astronomy.Time, screen: [2]int
 		c.noise_offset[i] = f32(camera.position[i] - math.floor(camera.position[i] / NOISE_PERIOD) * NOISE_PERIOD)
 	}
 
-	stars := astronomy.stars_orientation(now)
-	c.stars_rotation = {f32(stars.x), f32(stars.y), f32(stars.z), f32(stars.w)}
+	c.stars_rotation = quaternion_f32(astronomy.stars_orientation(now))
 	return
 }
 
@@ -376,6 +385,39 @@ season :: proc(now: astronomy.Time) -> f64 {
 	return math.cos((f64(now) - FEBRUARY_15TH) / YEAR * math.TAU)
 }
 
+// Draws over all of these textures, without looking at what is in them. The shader decides what to draw where.
+draw_full_screen :: proc(cmd: ^gpu.Command_Buffer, pipeline: gpu.Pipeline, constants: ^$T, size: [2]int, textures: ..gpu.Texture) {
+	targets: [4]gpu.Color_Target
+	for t, i in textures { targets[i] = {texture = t, load_op = .Dont_Care} }
+	gpu.cmd_begin_rendering(cmd, size, targets[:len(textures)])
+	gpu.cmd_set_pipeline(cmd, pipeline)
+	gpu.cmd_push_constants(cmd, constants)
+	gpu.cmd_draw(cmd, 3)
+	gpu.cmd_end_rendering(cmd)
+}
+
+/*
+The corners of the triangles that fill a grid from `low` to `high`, where each row of the grid has `stride` vertices. It goes
+in narrow strips, so that the GPU still remembers the vertices of the row before, and doesn't have to calculate them again.
+*/
+append_grid :: proc(indices: ^[dynamic]u32, stride: int, low, high: [2]int) {
+	STRIP :: 16
+	for left := low.x; left < high.x; left += STRIP {
+		for y in low.y..<high.y {
+			for x in left..<min(left + STRIP, high.x) {
+				a := u32(y * stride + x)
+				b := a + u32(stride)
+				append(indices, a, a + 1, b, b, a + 1, b + 1)
+			}
+		}
+	}
+}
+
 vec3_f32 :: proc(v: [3]f64) -> [3]f32 {
 	return {f32(v.x), f32(v.y), f32(v.z)}
+}
+
+// x, y, z, w, as in the shaders.
+quaternion_f32 :: proc(q: quaternion256) -> [4]f32 {
+	return {f32(q.x), f32(q.y), f32(q.z), f32(q.w)}
 }

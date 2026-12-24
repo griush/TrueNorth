@@ -40,41 +40,34 @@ DEFAULT_LEVEL :: 11
 MIN_LEVEL :: terrain.WORLD_MAX_LEVEL + 1
 
 main :: proc() {
-	args := os.args[1:]
-	ok: bool
+	ok, understood := run(os.args[1:])
+	if !understood { fmt.eprint(USAGE) }
+	if !ok { os.exit(1) }
+}
+
+run :: proc(args: []string) -> (ok, understood: bool) {
 	switch {
 	case (len(args) == 2 || len(args) == 4) && args[0] == "info":
 		ok = info(args[1], args[2:])
+		return ok, ok
 	case len(args) == 1 && args[0] == "world":
-		ok = generate_world()
-		if !ok { os.exit(1) }
+		return generate_world(), true
 	case len(args) == 1 && args[0] == "airports":
-		ok = generate_world_airports()
-		if !ok { os.exit(1) }
+		return generate_world_airports(), true
 	case len(args) == 5 || len(args) == 6:
 		area: [4]f64
+		for &value, i in area { value = strconv.parse_f64(args[i]) or_else math.nan_f64() } // which makes every comparison false
+		a     := terrain.Area{area[0], area[1], area[2], area[3]}
 		level := DEFAULT_LEVEL
-		valid := true
-		for &value, i in area {
-			parsed := strconv.parse_f64(args[i]) or_else math.nan_f64()
-			value = parsed
-			valid &&= !math.is_nan(parsed)
-		}
 		if len(args) == 6 { level = strconv.parse_int(args[5]) or_else -1 }
-		a := terrain.Area{area[0], area[1], area[2], area[3]}
-		valid &&= a.south >= -90 && a.south < a.north && a.north <= 90 && a.west >= -180 && a.west < a.east && a.east <= 180
-		valid &&= level >= MIN_LEVEL && level <= 13
-		if !valid {
+		if !(a.south >= -90 && a.south < a.north && a.north <= 90 && a.west >= -180 && a.west < a.east && a.east <= 180) ||
+		   level < MIN_LEVEL || level > 13 {
 			fmt.eprintln("The area or level is not valid.\n")
-			break
+			return
 		}
-		ok = generate(a, args[4], u8(level))
-		if !ok { os.exit(1) }
+		return generate(a, args[4], u8(level)), true
 	}
-	if !ok {
-		fmt.eprint(USAGE)
-		os.exit(1)
-	}
+	return
 }
 
 // Calls `work` for 0 to count - 1, on several threads at the same time, and waits until all are done.
@@ -157,6 +150,14 @@ region_tile :: proc(source: ^Region_Source, header: terrain.Header, tile: terrai
 	return true
 }
 
+// Layers that the tile doesn't have stay nil.
+layers_compress :: proc(layers: ^Tile_Layers) -> (compressed: [terrain.Layer][]u8, err: terrain.Error) {
+	compressed[.Heights] = terrain.heights_compress(&layers.heights, context.temp_allocator) or_return
+	if layers.has_cover { compressed[.Cover] = terrain.cover_compress(&layers.cover, context.temp_allocator) or_return }
+	if layers.has_shore { compressed[.Shore] = terrain.shore_compress(&layers.shore, context.temp_allocator) or_return }
+	return
+}
+
 // Makes all tiles, on all processor cores, and writes them to a file. `make_tile` returns false if it has no data.
 write_region :: proc(
 	path: string, header: terrain.Header, tiles: []terrain.Tile, notice: string, source: ^$Source_Type,
@@ -184,24 +185,14 @@ write_region :: proc(
 
 	parallel(len(tiles), os.get_processor_core_count(), &job, proc(job: ^Job, index: int) {
 		layers := new(Tile_Layers, context.temp_allocator)
-		heights, cover, shore: []u8
+		compressed: [terrain.Layer][]u8
 		err: terrain.Error
-		has_data := job.make_tile(job.source, job.writer.header, job.tiles[index], layers)
-		if has_data {
-			heights, err = terrain.heights_compress(&layers.heights, context.temp_allocator)
-		}
-		if has_data && err == nil && layers.has_cover {
-			cover, err = terrain.cover_compress(&layers.cover, context.temp_allocator)
-		}
-
-		if has_data && err == nil && layers.has_shore {
-			shore, err = terrain.shore_compress(&layers.shore, context.temp_allocator)
-		}
+		if job.make_tile(job.source, job.writer.header, job.tiles[index], layers) { compressed, err = layers_compress(layers) }
 
 		sync.guard(&job.mutex)
-		if err == nil && has_data { err = terrain.writer_add(&job.writer, job.tiles[index], .Heights, heights) }
-		if err == nil && cover != nil { err = terrain.writer_add(&job.writer, job.tiles[index], .Cover, cover) }
-		if err == nil && shore != nil { err = terrain.writer_add(&job.writer, job.tiles[index], .Shore, shore) }
+		for bytes, layer in compressed {
+			if err == nil && bytes != nil { err = terrain.writer_add(&job.writer, job.tiles[index], layer, bytes) }
+		}
 		if err != nil { job.err = err }
 		job.done += 1
 		if job.done % 500 == 0 { fmt.printfln("  %d", job.done) }
@@ -224,7 +215,7 @@ tiles_in :: proc(area: terrain.Area, max_level: u8) -> []terrain.Tile {
 	defer delete(found)
 
 	// Walk over the area in steps much smaller than a tile, and see on which one we are.
-	step := terrain.level_spacing(max_level) * terrain.QUADS / 111_200 / 8 // degrees
+	step := terrain.level_spacing(max_level) * terrain.QUADS / earth.METERS_PER_DEGREE / 8 // degrees
 	rows := int(math.ceil((area.north - area.south) / step))
 	for row in 0..=rows {
 		latitude := math.lerp(area.south, area.north, f64(row) / f64(rows))
@@ -257,10 +248,6 @@ tiles_in :: proc(area: terrain.Area, max_level: u8) -> []terrain.Tile {
 
 // Downloads and reads all squares of the area.
 load :: proc(source: Source, area: terrain.Area, level: u8) -> (ok: bool) {
-	if err := os.make_directory_all(CACHE); err != nil && err != .Exist {
-		fmt.eprintfln("cannot make the folder %s: %v", CACHE, err)
-		return
-	}
 	download(SERVER   + "/tileList.txt", CACHE + "/list.txt")     or_return
 	download(SERVER90 + "/tileList.txt", CACHE + "/list-90m.txt") or_return
 	list, list_err     := os.read_entire_file(CACHE + "/list.txt", context.allocator)
@@ -268,14 +255,11 @@ load :: proc(source: Source, area: terrain.Area, level: u8) -> (ok: bool) {
 	if list_err != nil || list90_err != nil { return }
 	defer { delete(list); delete(list90) }
 
-	// Tiles stick out of the area, so go a bit further than its edge.
-	margin := terrain.level_spacing(level) * terrain.QUADS * 1.5 / 111_200 // degrees
-	middle := max(abs(area.south), abs(area.north))
-	margin_east := margin / max(math.cos(math.to_radians(middle)), 0.05)
-	first_row    := clamp(int(math.floor(90 - area.north - margin)), 0, 179)
-	last_row     := clamp(int(math.floor(90 - area.south + margin)), 0, 179)
-	first_column := int(math.floor(area.west + 180 - margin_east))
-	last_column  := int(math.floor(area.east + 180 + margin_east))
+	margin       := margin_around(area, level)
+	first_row    := clamp(int(math.floor(90 - area.north - margin.y)), 0, 179)
+	last_row     := clamp(int(math.floor(90 - area.south + margin.y)), 0, 179)
+	first_column := int(math.floor(area.west + 180 - margin.x))
+	last_column  := int(math.floor(area.east + 180 + margin.x))
 
 	Job :: struct {
 		source: Source,
@@ -316,7 +300,7 @@ load :: proc(source: Source, area: terrain.Area, level: u8) -> (ok: bool) {
 	parallel(len(job.wanted), min(os.get_processor_core_count(), 8), &job, proc(job: ^Job, index: int) {
 		square := job.wanted[index]
 		if !square_load(&job.source.squares[square[0]][square[1]], path(square), columns(square[0])) {
-			fmt.eprintfln("cannot read %s. If you delete it, it will be downloaded again.", path(square))
+			print_broken(path(square))
 			sync.atomic_store(&job.failed, true)
 		}
 	})

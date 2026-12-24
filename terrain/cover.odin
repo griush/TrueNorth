@@ -1,7 +1,5 @@
 package terrain
 
-import "core:compress/deflate"
-
 /*
 What is on the ground: forest, water, a town... Not its color, as that is up to whoever draws it.
 
@@ -37,20 +35,12 @@ cover_index :: proc(x, y: int) -> int {
 
 @(require_results)
 cover_compress :: proc(cover: ^Cover_Map, allocator := context.allocator) -> (compressed: []u8, err: Error) {
-	out := make([dynamic]u8, allocator)
-	if deflate_err := deflate.compress_raw_to_dynamic(&out, (cast(^[len(Cover_Map)]u8)cover)[:], .Best); deflate_err != nil {
-		delete(out)
-		return nil, deflate_err
-	}
-	return out[:], nil
+	return _compress((cast(^[len(Cover_Map)]u8)cover)[:], allocator)
 }
 
 @(require_results)
 cover_decompress :: proc(compressed: []u8, cover: ^Cover_Map) -> Error {
-	N :: len(Cover_Map)
-	bytes := make([dynamic]u8, 0, N, context.temp_allocator)
-	deflate.decompress_raw(&bytes, compressed, N, {max_output_size = N}, context.temp_allocator) or_return
-	if len(bytes) != N { return .Corrupt }
+	bytes := _decompress(compressed, len(Cover_Map), context.temp_allocator) or_return
 	for b, i in bytes { cover[i] = Cover(b) if b <= u8(max(Cover)) else .Unknown }
 	return nil
 }

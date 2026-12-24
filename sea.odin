@@ -140,28 +140,20 @@ sea_create :: proc(s: ^Sea_Renderer, device: ^gpu.Device) -> gpu.Error {
 	s.cells  = gpu.buffer_create(device, WAVE_SQUARES * 2 * WAVE_PIXELS * WAVE_PIXELS * size_of([4]f32), gpu_only = true) or_return
 	for &buffer in s.buffers { buffer = gpu.buffer_create(device, size_of(Sea_Data)) or_return }
 
-	// The nearest rings first, so that the GPU can skip what is behind a wave. In strips, as in `ground_indices`.
+	// The nearest rings first, so that the GPU can skip what is behind a wave.
 	indices := make([dynamic]u32, 0, RINGS * SPOKES * 6)
 	defer delete(indices)
-	BAND  :: 8
-	STRIP :: 16
-	for band := 0; band < RINGS; band += BAND {
-		for strip := 0; strip < SPOKES; strip += STRIP {
-			for ring in band..<band + BAND {
-				for spoke in strip..<strip + STRIP {
-					a := u32(ring * (SPOKES + 1) + spoke)
-					b := a + SPOKES + 1
-					append(&indices, a, a + 1, b, b, a + 1, b + 1)
-				}
-			}
-		}
-	}
+	BAND :: 8
+	for ring := 0; ring < RINGS; ring += BAND { append_grid(&indices, SPOKES + 1, {0, ring}, {SPOKES, ring + BAND}) }
 	s.indices = gpu.buffer_create_from(device, indices[:]) or_return
 	return nil
 }
 
 // Makes the waves of this frame. Before drawing anything that uses them. Returns where the shaders find a `Sea`.
-sea_update :: proc(s: ^Sea_Renderer, frame: gpu.Frame, frame_constants: Frame_Constants, camera: Camera, now: astronomy.Time, state: Sea_State, dt: f64) -> gpu.Address {
+sea_update :: proc(
+	s: ^Sea_Renderer, frame: gpu.Frame, frame_constants: Frame_Constants,
+	camera: Camera, now: astronomy.Time, state: Sea_State, dt: f64,
+) -> gpu.Address {
 	cmd     := frame.cmd
 	axes    := earth.axes(camera.position)
 	moved   := camera.position - s.camera
@@ -210,11 +202,7 @@ sea_update :: proc(s: ^Sea_Renderer, frame: gpu.Frame, frame_constants: Frame_Co
 		offsets, slopes := s.offsets[i], s.slopes[s.current][i]
 		constants.square = u32(i)
 		constants.before = gpu.texture_index(s.device, s.slopes[before][i])
-		gpu.cmd_begin_rendering(cmd, WAVE_PIXELS, {{texture = offsets, load_op = .Dont_Care}, {texture = slopes, load_op = .Dont_Care}})
-		gpu.cmd_set_pipeline(cmd, s.maps)
-		gpu.cmd_push_constants(cmd, &constants)
-		gpu.cmd_draw(cmd, 3)
-		gpu.cmd_end_rendering(cmd)
+		draw_full_screen(cmd, s.maps, &constants, WAVE_PIXELS, offsets, slopes)
 		gpu.cmd_make_mipmaps(cmd, offsets)
 		gpu.cmd_make_mipmaps(cmd, slopes)
 
@@ -237,7 +225,7 @@ sea_update :: proc(s: ^Sea_Renderer, frame: gpu.Frame, frame_constants: Frame_Co
 	sea.reach       = f32(s.reach)
 	sea.mirror      = gpu.texture_index(s.device, s.mirror)
 	sea.use_mirror  = f32(1 - math.smoothstep(15_000.0, 40_000.0, height))
-	sea.middle, sea.width = sea_directions(camera, axes, f64(frame.size.x) / f64(frame.size.y))
+	sea.middle, sea.width = sea_directions(camera, axes, aspect_ratio(frame.size))
 
 	// The sky as seen from the water.
 	low := camera
@@ -252,11 +240,7 @@ sea_update :: proc(s: ^Sea_Renderer, frame: gpu.Frame, frame_constants: Frame_Co
 	copy(gpu.buffer_bytes(s.device, buffer), mem.ptr_to_bytes(&data))
 
 	mirror_constants := Only_Frame{frame = address + gpu.Address(offset_of(Sea_Data, mirror))}
-	gpu.cmd_begin_rendering(cmd, MIRROR_SIZE, {{texture = s.mirror, load_op = .Dont_Care}})
-	gpu.cmd_set_pipeline(cmd, s.mirror_pipeline)
-	gpu.cmd_push_constants(cmd, &mirror_constants)
-	gpu.cmd_draw(cmd, 3)
-	gpu.cmd_end_rendering(cmd)
+	draw_full_screen(cmd, s.mirror_pipeline, &mirror_constants, MIRROR_SIZE, s.mirror)
 	return address
 }
 
@@ -285,7 +269,7 @@ sea_directions :: proc(camera: Camera, axes: earth.Axes, aspect: f64) -> (middle
 	for x in ([2]f64{-1, 1}) {
 		for y in ([2]f64{-1, 1}) {
 			corner := look.forward + look.right * extent.x * x + look.up * extent.y * y
-			angle  := math.atan2(linalg.dot(corner, axes.east), linalg.dot(corner, axes.north)) - camera.heading
+			angle  := earth.heading(axes, corner) - camera.heading
 			furthest = max(furthest, abs(math.remainder(angle, math.TAU)))
 		}
 	}

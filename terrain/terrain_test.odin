@@ -112,7 +112,7 @@ write_and_read_region :: proc(t: ^testing.T) {
 	testing.expect_value(t, region.notice, "from a test")
 	testing.expect_value(t, region_read_tile(region, tile, after), nil)
 	testing.expect(t, before^ == after^)
-	testing.expect(t, region_has_cover(region, tile) && !region_has_cover(region, {}))
+	testing.expect(t, region_has(region, tile, .Cover) && !region_has(region, {}, .Cover))
 	testing.expect_value(t, region_read_cover(region, tile, cover_after), nil)
 	testing.expect(t, cover_before^ == cover_after^)
 	text, text_err := region_read_airports(region, tile, context.temp_allocator)

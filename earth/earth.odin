@@ -45,6 +45,13 @@ location_degrees :: proc(latitude, longitude, height: f64) -> Location {
 	return {latitude * math.RAD_PER_DEG, longitude * math.RAD_PER_DEG, height}
 }
 
+METERS_PER_DEGREE :: 111_200 // of latitude, on average
+
+// Of longitude and latitude. Only good enough for short distances.
+meters_per_degree :: proc(latitude: f64) -> [2]f64 {
+	return [2]f64{math.cos(latitude), 1} * METERS_PER_DEGREE
+}
+
 // Distance from the surface to the z axis, going straight down. It is what flattening changes.
 normal_radius :: proc(latitude: f64) -> f64 {
 	s := math.sin(latitude)
@@ -93,6 +100,11 @@ axes :: proc(position: [3]f64) -> Axes {
 		north = {-sin_lat * cos_lon, -sin_lat * sin_lon, cos_lat},
 		up    = { cos_lat * cos_lon,  cos_lat * sin_lon, sin_lat},
 	}
+}
+
+// Where a direction points to on a compass, in radians: 0 is north and pi / 2 is east. From -pi to pi.
+heading :: proc(axes: Axes, direction: [3]f64) -> f64 {
+	return math.atan2(linalg.dot(direction, axes.east), linalg.dot(direction, axes.north))
 }
 
 // The rotation that takes x = east, y = north, z = up to our axes.

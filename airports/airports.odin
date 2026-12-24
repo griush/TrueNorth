@@ -245,8 +245,7 @@ overlap :: proc(a, b: Shape) -> bool {
 // Clockwise from north, in radians, for someone who starts at this end.
 heading :: proc(r: Runway, end: int) -> f64 {
 	from, to := earth.position(r.ends[end].location), earth.position(r.ends[1 - end].location)
-	axes     := earth.axes(from)
-	return math.mod(math.atan2(linalg.dot(to - from, axes.east), linalg.dot(to - from, axes.north)) + math.TAU, math.TAU)
+	return math.mod(earth.heading(earth.axes(from), to - from) + math.TAU, math.TAU)
 }
 
 // ---- Search

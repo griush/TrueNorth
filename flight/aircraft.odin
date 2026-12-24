@@ -57,10 +57,19 @@ state_make :: proc(position: [3]f64, orientation: quaternion256, airspeed: f64) 
 	}
 }
 
+// Turns a direction from the plane's axes to world axes.
+to_world :: proc(state: State, v: [3]f64) -> [3]f64 { return linalg.quaternion256_mul_vector3(state.orientation, v) }
+
+// And back.
+to_body :: proc(state: State, v: [3]f64) -> [3]f64 { return linalg.quaternion256_mul_vector3(conj(state.orientation), v) }
+
+// Where the nose points to, in world axes.
+nose :: proc(state: State) -> [3]f64 { return to_world(state, {0, 1, 0}) }
+
 readings :: proc(state: State, air: Air) -> (r: Readings) {
 	// A plane only feels its movement through the air. In a 20 m/s tailwind it goes 20 m/s faster over
 	// the ground, but flies exactly the same.
-	r.velocity = linalg.quaternion256_mul_vector3(conj(state.orientation), state.velocity - air.velocity)
+	r.velocity = to_body(state, state.velocity - air.velocity)
 	r.airspeed = linalg.length(r.velocity)
 	if r.airspeed > 0.001 {
 		r.angle_of_attack = math.atan2(-r.velocity.z, r.velocity.y)
@@ -88,7 +97,7 @@ forces :: proc(state: State, model: ^Model, controls: Controls, environment: Env
 		ground   += c.force
 		f.torque += linalg.cross(c.point, c.force)
 	}
-	f.ground = linalg.quaternion256_mul_vector3(state.orientation, ground)
+	f.ground = to_world(state, ground)
 
 	controls := controls
 	controls.roll += model.roll_tab
@@ -137,9 +146,9 @@ forces :: proc(state: State, model: ^Model, controls: Controls, environment: Env
 	across   := [3]f64{velocity.x, 0, velocity.z}
 	f.torque += LONG_BODY * air.density * model.body_volume * velocity.y * linalg.cross([3]f64{0, 1, 0}, -across)
 
-	f.lift   = linalg.quaternion256_mul_vector3(state.orientation, lift)
-	f.drag   = linalg.quaternion256_mul_vector3(state.orientation, drag)
-	f.thrust = linalg.quaternion256_mul_vector3(state.orientation, f.propeller.force)
+	f.lift   = to_world(state, lift)
+	f.drag   = to_world(state, drag)
+	f.thrust = to_world(state, f.propeller.force)
 	f.weight = environment.gravity * model.mass
 	return
 }
@@ -147,8 +156,8 @@ forces :: proc(state: State, model: ^Model, controls: Controls, environment: Env
 // How a part of the plane moves through the air around it, in body axes. Turning adds to it: wing tips move the most.
 @(private)
 velocity_through_air :: proc(state: State, part: [3]f64, environment: Environment) -> (velocity: [3]f64, air: Air) {
-	air = air_at(environment, state.position + linalg.quaternion256_mul_vector3(state.orientation, part))
-	velocity = linalg.quaternion256_mul_vector3(conj(state.orientation), state.velocity - air.velocity)
+	air = air_at(environment, state.position + to_world(state, part))
+	velocity = to_body(state, state.velocity - air.velocity)
 	velocity += linalg.cross(state.angular_velocity, part)
 	return
 }

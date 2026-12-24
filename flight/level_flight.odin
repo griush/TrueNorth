@@ -50,7 +50,7 @@ level_flight :: proc(model: ^Model, airspeed: f64, air: Air, flaps := 0.0) -> (l
 		settle_circulation(state, model, controls, environment)
 		f := forces(state^, model, controls, environment)
 		tow   := [3]f64{0, level.tow, 0}
-		total := (f.lift + f.drag + f.thrust + f.weight) / (model.mass * GRAVITY) + linalg.quaternion256_mul_vector3(state.orientation, tow)
+		total := (f.lift + f.drag + f.thrust + f.weight) / (model.mass * GRAVITY) + to_world(state^, tow)
 		turn  := f.torque / (model.mass * GRAVITY) + linalg.cross(model.engine.position, tow)
 		return {total.y, total.z, turn.x, turn.y, turn.z, total.x}
 	}

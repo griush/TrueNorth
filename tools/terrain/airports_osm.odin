@@ -35,6 +35,7 @@ Osm_Element :: struct {
 // Downloads with a query, unless we already have the answer.
 osm_download :: proc(filter, path: string, area: terrain.Area) -> (elements: []Osm_Element, ok: bool) {
 	if !os.exists(path) {
+		make_folder_for(path) or_return
 		query := fmt.tprintf("data=[out:json][timeout:60];%s(%v,%v,%v,%v);out tags geom;", filter, area.south, area.west, area.north, area.east)
 		unfinished := fmt.tprintf("%s.unfinished", path)
 		TRIES :: 6
@@ -57,7 +58,7 @@ osm_download :: proc(filter, path: string, area: terrain.Area) -> (elements: []O
 	if err != nil { return }
 	answer: struct { elements: []Osm_Element, remark: string }
 	if json.unmarshal(file, &answer) != nil || strings.contains(answer.remark, "error") {
-		fmt.eprintfln("cannot read %s. If you delete it, it will be downloaded again.", path)
+		print_broken(path)
 		return
 	}
 	return answer.elements, true
@@ -76,7 +77,6 @@ Piece :: struct {
 
 // Everything here stays in memory until the program ends.
 osm_airports :: proc(area: terrain.Area) -> (list: []airports.Airport, ok: bool) {
-	if err := os.make_directory_all(OSM_CACHE); err != nil && err != .Exist { return }
 	fmt.println("Getting airports...")
 	name := fmt.tprintf("%v_%v_%v_%v", area.south, area.west, area.north, area.east)
 	ways   := osm_download(`way["aeroway"="runway"]`,      fmt.tprintf(OSM_CACHE + "/runways_%s.json", name),  area) or_return
@@ -179,7 +179,7 @@ osm_piece :: proc(way: Osm_Element) -> (piece: Piece, ok: bool) {
 	}
 
 	// Someone drew around it. Of all rectangles along one of the sides, the smallest one is the runway.
-	scale := [2]f64{math.cos(math.to_radians(points[0].y)), 1} * 111_200
+	scale := earth.meters_per_degree(math.to_radians(points[0].y))
 	best  := math.inf_f64(1)
 	for i in 1..<n {
 		side := (points[i] - points[i - 1]) * scale
@@ -204,7 +204,7 @@ osm_piece :: proc(way: Osm_Element) -> (piece: Piece, ok: bool) {
 
 @(private="file")
 to_meters :: proc(from, to: [2]f64) -> [2]f64 {
-	return (to - from) * [2]f64{math.cos(math.to_radians((from.y + to.y) / 2)), 1} * 111_200
+	return (to - from) * earth.meters_per_degree(math.to_radians((from.y + to.y) / 2))
 }
 
 @(private="file")
@@ -308,7 +308,7 @@ osm_runway :: proc(piece: Piece, near: ^airports.Airport) -> (r: airports.Runway
 	for &end, i in r.ends { end.name = names[i] }
 	if leading_number(names[0]) > leading_number(names[1]) { r.ends = {r.ends[1], r.ends[0]} } // 06/24, not 24/06
 
-	if r.width == 0 { r.width = 18 if length < 1000 else 30 if length < 1800 else 45 }
+	if r.width == 0 { r.width = usual_width(length) }
 	if surface != "known" { r.surface = surface_from(surface, length) }
 	return
 }

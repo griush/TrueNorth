@@ -84,7 +84,7 @@ ground_load :: proc(ground: ^Ground, slot: ^Slot, out: ^Terrain_Tile) -> terrain
 		}
 		parts += 1
 
-		if !terrain.region_has_cover(region, slot.tile) { continue }
+		if !terrain.region_has(region, slot.tile, .Cover) { continue }
 		cover := new(terrain.Cover_Map, context.temp_allocator)
 		terrain.region_read_cover(region, slot.tile, cover) or_return
 		for &type, i in out.cover {
@@ -139,7 +139,7 @@ ground_load :: proc(ground: ^Ground, slot: ^Slot, out: ^Terrain_Tile) -> terrain
 
 @(private="file")
 ground_read_shore :: proc(region: terrain.Region, tile: terrain.Tile, heights: ^terrain.Heights, shore: ^terrain.Shore) -> terrain.Error {
-	if terrain.region_has_shore(region, tile) { return terrain.region_read_shore(region, tile, shore) }
+	if terrain.region_has(region, tile, .Shore) { return terrain.region_read_shore(region, tile, shore) }
 	terrain.shore_from_heights(region.header, heights, shore)
 	return nil
 }
@@ -152,7 +152,10 @@ Where the region has no data at all, it's only the world.
 BLEND_DISTANCE :: 10_000 // m
 
 @(private="file")
-ground_blend_with_world :: proc(ground: ^Ground, header: terrain.Header, tile: terrain.Tile, heights: ^terrain.Heights, shore: ^terrain.Shore) -> terrain.Error {
+ground_blend_with_world :: proc(
+	ground: ^Ground, header: terrain.Header, tile: terrain.Tile,
+	heights: ^terrain.Heights, shore: ^terrain.Shore,
+) -> terrain.Error {
 	// Most tiles are not near an edge. Checking that at some points is enough, as areas are rectangles.
 	needed := slice.contains(heights[:], terrain.NO_DATA)
 	STEP :: terrain.QUADS / 8
@@ -212,9 +215,8 @@ ground_blend_with_world :: proc(ground: ^Ground, header: terrain.Header, tile: t
 // How far a place is from the nearest edge of the regions, in meters. 0 if it's not in any. Where two regions touch,
 // there is no edge.
 ground_edge_distance :: proc(ground: ^Ground, place: earth.Location) -> f64 {
-	METERS :: 111_200 // per degree
 	here  := [2]f64{math.to_degrees(place.longitude), math.to_degrees(place.latitude)}
-	scale := [2]f64{METERS * math.cos(place.latitude), METERS}
+	scale := earth.meters_per_degree(place.latitude)
 
 	nearest := math.inf_f64(1)
 	for axis in 0..<2 {

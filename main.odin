@@ -197,7 +197,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			wake^           = {}
 			input.set_lever(controls, Action.Throttle, sim.controls.throttle)
 			input.set_lever(controls, Action.Trim, (sim.controls.trim + 1) / 2)
-			chase_direction = linalg.quaternion256_mul_vector3(plane.orientation, [3]f64{0, 1, 0})
+			chase_direction = flight.nose(plane)
 			camera_chase(&camera, &chase_direction, plane, 0, 0)
 			free_camera     = free_camera && sim.stopped // nobody has to fly it, so keep looking around
 		}
@@ -233,11 +233,20 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		if !sim.stopped { propeller_angle = math.mod(propeller_angle + plane.propeller_speed * dt, math.TAU) }
 		wheels := flight.wheel_contacts(plane, &sim.model, plane.surfaces, environment_at(plane, &ground))
 		plane_mesh(plane_look, &sim.design, &sim.model, plane.surfaces, wheels, propeller_angle, plane.propeller_speed)
-		scene_draw(&scene, &ground, frame, camera, plane_look, plane_origin(sim.model, plane), plane.orientation, sim.time, graphics, dt, jumped) or_return
+		scene_draw(&scene, &ground, frame, {
+			camera            = camera,
+			plane             = plane_look,
+			plane_position    = plane_origin(sim.model, plane),
+			plane_orientation = plane.orientation,
+			time              = sim.time,
+			graphics          = graphics,
+			dt                = dt,
+			jumped            = jumped,
+		}) or_return
 		gpu.cmd_time(frame.cmd, "Lines")
 		draw_forces(lines, force_view, &sim, &ground, plane)
 		draw_air(lines, force_view, &sim, &ground, wake, plane, dt)
-		debug_draw.draw(lines, frame, scene.depth, camera_matrix(camera, f64(frame.size.x) / f64(frame.size.y)), camera.position)
+		debug_draw.draw(lines, frame, scene.depth, camera_matrix(camera, aspect_ratio(frame.size)), camera.position)
 		gpu.cmd_time(frame.cmd, "UI")
 		debug_ui.draw(ui, frame)
 		wait_start = time.tick_now()

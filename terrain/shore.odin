@@ -1,6 +1,5 @@
 package terrain
 
-import "core:compress/deflate"
 import "core:math"
 
 /*
@@ -69,20 +68,12 @@ _shore_predict :: proc "contextless" (shore: ^Shore, i: int) -> u8 {
 shore_compress :: proc(shore: ^Shore, allocator := context.allocator) -> (compressed: []u8, err: Error) {
 	wrong := make([]u8, len(Shore), context.temp_allocator) or_return
 	for s, i in shore { wrong[i] = u8(s) - _shore_predict(shore, i) }
-	out := make([dynamic]u8, allocator)
-	if deflate_err := deflate.compress_raw_to_dynamic(&out, wrong, .Best); deflate_err != nil {
-		delete(out)
-		return nil, deflate_err
-	}
-	return out[:], nil
+	return _compress(wrong, allocator)
 }
 
 @(require_results)
 shore_decompress :: proc(compressed: []u8, shore: ^Shore) -> Error {
-	N :: len(Shore)
-	bytes := make([dynamic]u8, 0, N, context.temp_allocator)
-	deflate.decompress_raw(&bytes, compressed, N, {max_output_size = N}, context.temp_allocator) or_return
-	if len(bytes) != N { return .Corrupt }
+	bytes := _decompress(compressed, len(Shore), context.temp_allocator) or_return
 	for b, i in bytes { shore[i] = i8(b + _shore_predict(shore, i)) }
 	return nil
 }

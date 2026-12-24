@@ -1,5 +1,6 @@
 package terrain_tool
 
+import "../../earth"
 import "../../terrain"
 import "core:fmt"
 import "core:math"
@@ -58,23 +59,18 @@ cover_from_code :: proc(code: u8) -> terrain.Cover {
 
 // Downloads all squares of the area, and reads the part of them that is in it.
 cover_load :: proc(source: Cover_Source, area: terrain.Area, level: u8) -> (ok: bool) {
-	if err := os.make_directory_all(COVER_CACHE); err != nil && err != .Exist {
-		fmt.eprintfln("cannot make the folder %s: %v", COVER_CACHE, err)
-		return
-	}
 	LIST :: COVER_CACHE + "/list.geojson"
 	download(COVER_SERVER + "/esa_worldcover_grid.geojson", LIST) or_return
 	list, list_err := os.read_entire_file(LIST, context.allocator)
 	if list_err != nil { return }
 	defer delete(list)
 
-	// In pixels from the north pole and longitude -180. As for heights, go a bit further than the edge.
-	margin := terrain.level_spacing(level) * terrain.QUADS * 1.5 / 111_200 // degrees
-	margin_east := margin / max(math.cos(math.to_radians(max(abs(area.south), abs(area.north)))), 0.05)
+	// In pixels from the north pole and longitude -180.
+	margin := margin_around(area, level)
 	Range :: struct { first, last: [2]int } // column and row
 	needed := Range{
-		{int((area.west + 180 - margin_east) * COVER_PER_DEGREE), max(int((90 - area.north - margin) * COVER_PER_DEGREE), 0)},
-		{int((area.east + 180 + margin_east) * COVER_PER_DEGREE), min(int((90 - area.south + margin) * COVER_PER_DEGREE), 180 * COVER_PER_DEGREE - 1)},
+		{int((area.west + 180 - margin.x) * COVER_PER_DEGREE), max(int((90 - area.north - margin.y) * COVER_PER_DEGREE), 0)},
+		{int((area.east + 180 + margin.x) * COVER_PER_DEGREE), min(int((90 - area.south + margin.y) * COVER_PER_DEGREE), 180 * COVER_PER_DEGREE - 1)},
 	}
 
 	Wanted :: struct {
@@ -129,7 +125,7 @@ cover_load :: proc(source: Cover_Source, area: terrain.Area, level: u8) -> (ok: 
 			w.file, err = os.read_entire_file(path, context.allocator)
 			if err == nil { w.tiff, good = tiff_open(w.file, COVER_SQUARE, COVER_SQUARE, COVER_BLOCK, .Bytes) }
 			if good { return }
-			fmt.eprintfln("cannot read %s. If you delete it, it will be downloaded again.", path)
+			print_broken(path)
 		}
 		sync.atomic_store(&job.failed, true)
 	})
@@ -140,7 +136,7 @@ cover_load :: proc(source: Cover_Source, area: terrain.Area, level: u8) -> (ok: 
 		if w.square.blocks[block.index] != nil { return }
 		bytes: [dynamic]u8
 		if !tiff_block(w.tiff, block.index, &bytes) {
-			fmt.eprintfln("%s.tif is damaged. If you delete it, it will be downloaded again.", w.name)
+			print_broken(fmt.tprintf(COVER_CACHE + "/%s.tif", w.name))
 			sync.atomic_store(&job.failed, true)
 			return
 		}
@@ -163,7 +159,7 @@ source_cover :: proc(source: Cover_Source, latitude, longitude: f64) -> terrain.
 // Types can't be averaged like heights: halfway between forest and water is not a town. So where a point covers
 // several pixels of the source, it gets the most common type.
 tile_cover :: proc(source: Cover_Source, tile: terrain.Tile, cover: ^terrain.Cover_Map) -> (has_data: bool) {
-	SOURCE_SPACING :: 111_200.0 / COVER_PER_DEGREE
+	SOURCE_SPACING :: f64(earth.METERS_PER_DEGREE) / COVER_PER_DEGREE
 	spacing := terrain.level_spacing(tile.level) / 2
 	count   := clamp(int(math.round(spacing / SOURCE_SPACING)), 1, 8)
 
@@ -172,7 +168,7 @@ tile_cover :: proc(source: Cover_Source, tile: terrain.Tile, cover: ^terrain.Cov
 			place     := terrain.tile_location(tile, {f64(x), f64(y)} / 2)
 			latitude  := math.to_degrees(place.latitude)
 			longitude := math.to_degrees(place.longitude)
-			size      := [2]f64{spacing / 111_200 / max(math.cos(place.latitude), 0.01), spacing / 111_200} // degrees
+			size      := to_degrees(place, spacing)
 
 			votes: [terrain.Cover]int
 			for i in 0..<count * count {

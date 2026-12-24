@@ -53,19 +53,16 @@ draw_forces :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation
 	}
 
 	if view.strips {
-		to_world :: proc(plane: flight.State, v: [3]f64) -> [3]f64 {
-			return linalg.quaternion256_mul_vector3(plane.orientation, v)
-		}
 		// By how hard the air pushes on each m². A quarter of `size` is what the wing needs to carry the plane.
 		meters_per_pascal := view.size / 4 * sim.model.wing_area / weight
 		for strip, i in sim.model.strips[:sim.model.strip_count] {
 			s        := f.strips[i]
-			position := plane.position + to_world(plane, strip.position)
-			front    := to_world(plane, strip.to_front)
-			half     := to_world(plane, strip.along) * strip.width / 2
+			position := plane.position + flight.to_world(plane, strip.position)
+			front    := flight.to_world(plane, strip.to_front)
+			half     := flight.to_world(plane, strip.along) * strip.width / 2
 			color    := linalg.lerp([3]f32{0.1, 0.8, 0.2}, [3]f32{1, 0.05, 0.02}, f32(s.stall))
 			debug_draw.quad(lines, {position + front - half, position + front + half, position - front * 3 + half, position - front * 3 - half}, color, width = 1.5)
-			debug_draw.arrow(lines, position, to_world(plane, s.lift + s.drag) / strip.area * meters_per_pascal, color)
+			debug_draw.arrow(lines, position, flight.to_world(plane, s.lift + s.drag) / strip.area * meters_per_pascal, color)
 		}
 	}
 }
@@ -120,8 +117,8 @@ draw_air :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation, g
 				moved := flight.air_moved_by_plane(plane, &sim.model, environment, {x, back, z})
 				up    := f32(clamp(moved.z / 2, -1, 1))
 				color := linalg.lerp([3]f32{0.8, 0.8, 0.8}, [3]f32{1, 0.35, 0.03} if up > 0 else [3]f32{0.1, 0.45, 1}, abs(up))
-				at    := plane.position + linalg.quaternion256_mul_vector3(plane.orientation, [3]f64{x, back, z})
-				debug_draw.arrow(lines, at, linalg.quaternion256_mul_vector3(plane.orientation, moved * METERS), color, 2)
+				at    := plane.position + flight.to_world(plane, {x, back, z})
+				debug_draw.arrow(lines, at, flight.to_world(plane, moved * METERS), color, 2)
 			}
 		}
 	}
@@ -129,7 +126,7 @@ draw_air :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation, g
 
 // Where the origin of the plane's design is now. The simulation moves its center of mass.
 plane_origin :: proc(model: flight.Model, plane: flight.State) -> [3]f64 {
-	return plane.position - linalg.quaternion256_mul_vector3(plane.orientation, model.center)
+	return plane.position - flight.to_world(plane, model.center)
 }
 
 // Shows what the plane is doing, and changes how it flies while flying. Drag a slider, or shift + click to type.
@@ -146,7 +143,7 @@ flight_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, vie
 		if .ACTIVE in mu.header(ctx, "State", {.EXPANDED}) {
 			state := sim.current
 			r := flight.readings(state, environment_at(state, ground).air)
-			felt := linalg.dot(f.lift + f.drag + f.thrust + f.ground, linalg.quaternion256_mul_vector3(state.orientation, [3]f64{0, 0, 1}))
+			felt := linalg.dot(f.lift + f.drag + f.thrust + f.ground, flight.to_world(state, {0, 0, 1}))
 			altitude     := earth.height(state.position)
 			above_ground := altitude - ground_height(ground, state.position)
 			climb        := linalg.dot(state.velocity, earth.axes(state.position).up)
@@ -239,7 +236,7 @@ design_section :: proc(ui: ^debug_ui.State, sim: ^Simulation) {
 		}
 	}
 	mu.layout_row(ctx, {-1})
-	if .SUBMIT in mu.button(ctx, "Reset") { d^ = flight.CESSNA_172 }
+	if .SUBMIT in mu.button(ctx, "Reset") { d^ = sim.original }
 
 	simulation_redesign(sim)
 }

@@ -40,7 +40,10 @@ Material :: struct {
 @(private="file") RUBBER :: Material{{0.03, 0.03, 0.03}, 0.01}
 @(private="file") METAL  :: Material{{0.45, 0.45, 0.47}, 0.15}
 
-plane_mesh :: proc(mesh: ^Plane_Mesh, design: ^flight.Design, model: ^flight.Model, controls: flight.Controls, contacts: [flight.MAX_WHEELS]flight.Contact, propeller_angle, propeller_speed: f64) {
+plane_mesh :: proc(
+	mesh: ^Plane_Mesh, design: ^flight.Design, model: ^flight.Model,
+	controls: flight.Controls, contacts: [flight.MAX_WHEELS]flight.Contact, propeller_angle, propeller_speed: f64,
+) {
 	mesh.count = 0
 	add_body(mesh, design.body)
 	for wing, i in design.wings[:design.wing_count] {
@@ -269,32 +272,32 @@ A propeller turns 40 times per second, so while you see one image, its blades ha
 @(private="file")
 add_propeller :: proc(mesh: ^Plane_Mesh, engine: flight.Engine, angle, speed: f64) {
 	EXPOSURE :: 1.0 / 40 // s, about as long as our eyes mix together
-	BLADES   :: 2
 	RINGS    :: 5
 	STEPS    :: 60
 	HUB      :: 0.1 // m
 
-	opacity :: proc(radius, at, swept, outer: f64) -> (covered: f64) {
+	opacity :: proc(radius, at, swept, outer, spacing: f64) -> (covered: f64) {
 		width := math.lerp(0.17, 0.10, radius / outer) / radius // of the blade, seen from the center
-		SPACING :: math.TAU / BLADES
 		// `at` counts back from where a blade is now. The other blades, and earlier turns, were there as well.
-		first := at - math.floor(at / SPACING) * SPACING
-		for pass := first - SPACING; pass < swept + SPACING; pass += SPACING {
+		first := at - math.floor(at / spacing) * spacing
+		for pass := first - spacing; pass < swept + spacing; pass += spacing {
 			covered += max(min(pass + width / 2, swept) - max(pass - width / 2, 0), 0)
 		}
 		covered = min(covered / swept, 1)
 		return 1 - (1 - covered) * (1 - covered) // twice as visible as it should be, or you'd hardly see it
 	}
 
-	outer := engine.propeller.radius
-	swept := max(speed * EXPOSURE, 0.05)
+	if engine.propeller.blades == 0 { return }
+	outer   := engine.propeller.radius
+	spacing := math.TAU / f64(engine.propeller.blades) // between blades, as an angle
+	swept   := max(speed * EXPOSURE, 0.05)
 	vertices: [RINGS + 1][STEPS + 1]Plane_Vertex
 	for &ring, r in vertices {
 		radius := math.lerp(HUB, outer, f64(r) / RINGS)
 		for &v, i in ring {
 			theta := f64(i) / STEPS * math.TAU
 			sin, cos := math.sincos(theta)
-			alpha := opacity(radius, angle - theta, swept, outer)
+			alpha := opacity(radius, angle - theta, swept, outer, spacing)
 			v = {
 				position = vec3_f32(engine.position + {sin * radius, 0, cos * radius}),
 				normal   = {0, -1, 0},

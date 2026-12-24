@@ -64,6 +64,7 @@ square_name :: proc(row, column: int, spacing: int) -> string {
 // Downloads to a file, unless we already have it. Needs the program `curl`, for its encryption.
 download :: proc(url, path: string) -> (ok: bool) {
 	if os.exists(path) { return true }
+	make_folder_for(path) or_return
 	unfinished := fmt.tprintf("%s.unfinished", path)
 	state, _, message, err := os.process_exec(
 		{command = {"curl", "--fail", "--silent", "--show-error", "--location", "--retry", "3", "--output", unfinished, url}},
@@ -74,6 +75,31 @@ download :: proc(url, path: string) -> (ok: bool) {
 		return false
 	}
 	return os.rename(unfinished, path) == nil
+}
+
+make_folder_for :: proc(path: string) -> (ok: bool) {
+	folder := path[:strings.last_index_byte(path, '/')]
+	if err := os.make_directory_all(folder); err != nil && err != .Exist {
+		fmt.eprintfln("cannot make the folder %s: %v", folder, err)
+		return false
+	}
+	return true
+}
+
+print_broken :: proc(path: string) {
+	fmt.eprintfln("cannot read %s. If you delete it, it will be downloaded again.", path)
+}
+
+// How many degrees of longitude and latitude these meters are.
+to_degrees :: proc(place: earth.Location, meters: f64) -> [2]f64 {
+	return {meters / earth.METERS_PER_DEGREE / max(math.cos(place.latitude), 0.01), meters / earth.METERS_PER_DEGREE}
+}
+
+// Tiles stick out of the area, so data must go a bit further than its edge. In degrees, as above.
+margin_around :: proc(area: terrain.Area, level: u8) -> [2]f64 {
+	margin := terrain.level_spacing(level) * terrain.QUADS * 1.5 / earth.METERS_PER_DEGREE
+	middle := max(abs(area.south), abs(area.north))
+	return {margin / max(math.cos(math.to_radians(middle)), 0.05), margin}
 }
 
 // Fills in the mips of a square from its file.
@@ -259,7 +285,7 @@ source_height :: proc(source: Source, place: earth.Location, spacing: f64) -> f6
 	longitude := math.to_degrees(place.longitude)
 	if count == 1 { return smooth_height(source, mip, latitude, longitude) }
 
-	size := [2]f64{spacing / 111_200 / max(math.cos(place.latitude), 0.01), spacing / 111_200} // degrees
+	size := to_degrees(place, spacing)
 	sum: f64
 	for y in 0..<count {
 		for x in 0..<count {

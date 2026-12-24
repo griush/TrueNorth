@@ -4,10 +4,10 @@ import "airports"
 import "astronomy"
 import "core:fmt"
 import "core:math"
-import "core:math/linalg"
 import "core:strings"
 import "core:time/datetime"
 import "earth"
+import "flight"
 import "forge:debug_ui"
 import "terrain"
 import mu "vendor:microui"
@@ -63,9 +63,7 @@ world_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground) {
 			if .SUBMIT in mu.button(ctx, "On the ground below") {
 				sim.start.name, sim.start.on_ground = "", true
 				sim.start.latitude, sim.start.longitude = math.to_degrees(here.latitude), math.to_degrees(here.longitude)
-				nose := linalg.quaternion256_mul_vector3(sim.current.orientation, [3]f64{0, 1, 0})
-				axes := earth.axes(sim.current.position)
-				sim.start.heading = math.to_degrees(math.atan2(linalg.dot(nose, axes.east), linalg.dot(nose, axes.north)))
+				sim.start.heading = math.to_degrees(earth.heading(earth.axes(sim.current.position), flight.nose(sim.current)))
 				simulation_teleport(sim, sim.start)
 			}
 			if .SUBMIT in mu.button(ctx, "Go") {

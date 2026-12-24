@@ -26,11 +26,11 @@ MAX_WAKE_ROWS :: 100
 WAKE_INTERVAL :: 0.05 // s, between rows
 
 Wake_Row :: struct {
-	points:     [MAX_WAKE_POINTS]Wake_Point,
-	count:      int,
-	behind:     [3]f64, // world
-	age:        f64, // s
-	waiting:    f64, // s, not moved yet
+	points:  [MAX_WAKE_POINTS]Wake_Point,
+	count:   int,
+	behind:  [3]f64, // world
+	age:     f64, // s
+	waiting: f64, // s, not moved yet
 }
 
 MAX_WAKE_POINTS :: MAX_STRIPS + 2 * MAX_WINGS
@@ -43,8 +43,6 @@ Wake_Point :: struct {
 
 // The row at the plane itself.
 wake_row :: proc(state: State, model: ^Model, environment: Environment) -> (row: Wake_Row) {
-	to_world :: proc(state: State, v: [3]f64) -> [3]f64 { return linalg.quaternion256_mul_vector3(state.orientation, v) }
-
 	row.behind = to_world(state, wake_direction(state, environment))
 	strips := model.strips[:model.strip_count]
 	for strip, i in strips {

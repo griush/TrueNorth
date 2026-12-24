@@ -23,6 +23,8 @@ Camera :: struct {
 	near:         f64, // meters, anything closer is not drawn. There is no far limit.
 }
 
+aspect_ratio :: proc(size: [2]int) -> f64 { return f64(size.x) / f64(size.y) }
+
 // Directions the camera points to, all of length 1 and at right angles to each other.
 Camera_Axes :: struct {
 	right, up, forward: [3]f64,
@@ -139,7 +141,7 @@ always stays level. The plane's position is followed exactly: any delay there wo
 `look` turns the view around the plane, for looking to the sides or behind: -1 to 1, right and up.
 */
 camera_chase :: proc(camera: ^Camera, direction: ^[3]f64, plane: flight.State, look: [2]f64, dt: f64) {
-	nose := linalg.quaternion256_mul_vector3(plane.orientation, [3]f64{0, 1, 0})
+	nose := flight.nose(plane)
 
 	// Covers the same fraction of what is left in the same time, for any frame rate. A plain
 	// `(nose - direction) * dt / CHASE_LAG` would not.
@@ -153,7 +155,7 @@ camera_chase :: proc(camera: ^Camera, direction: ^[3]f64, plane: flight.State, l
 	// Look at a point a bit above the plane, which leaves it just below the center of the screen.
 	view := linalg.normalize(plane.position + up * CHASE_HEIGHT / 2 - camera.position)
 	here := earth.axes(camera.position)
-	camera.heading = math.atan2(linalg.dot(view, here.east), linalg.dot(view, here.north))
+	camera.heading = earth.heading(here, view)
 	camera.pitch   = math.asin(clamp(linalg.dot(view, here.up), -1, 1))
 }
 

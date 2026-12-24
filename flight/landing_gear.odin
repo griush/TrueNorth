@@ -72,7 +72,7 @@ wheel_contact :: proc(state: State, w: Model_Wheel, controls: Controls, up: [3]f
 	if depth <= 0 { return }
 	c.compression = min(depth, w.travel)
 
-	velocity := linalg.quaternion256_mul_vector3(conj(state.orientation), state.velocity) + linalg.cross(state.angular_velocity, c.point)
+	velocity := to_body(state, state.velocity) + linalg.cross(state.angular_velocity, c.point)
 	load     := w.stiffness * depth - w.damping * linalg.dot(velocity, up)
 	if depth > w.travel { load += 10 * w.stiffness * (depth - w.travel) } // metal on metal
 	if load <= 0 { return } // springs push, but don't pull
@@ -106,7 +106,7 @@ wheel_contact :: proc(state: State, w: Model_Wheel, controls: Controls, up: [3]f
 // All wheels, in the same order as in the model.
 wheel_contacts :: proc(state: State, model: ^Model, controls: Controls, environment: Environment) -> (contacts: [MAX_WHEELS]Contact) {
 	ground := environment.ground
-	up     := linalg.quaternion256_mul_vector3(conj(state.orientation), ground.up)
+	up     := to_body(state, ground.up)
 	// Without ground, they still steer.
 	height := ground.height if ground.up != 0 else math.INF_F64
 	for w, i in model.wheels[:model.wheel_count] { contacts[i] = wheel_contact(state, w, controls, up, height) }
@@ -116,7 +116,7 @@ wheel_contacts :: proc(state: State, model: ^Model, controls: Controls, environm
 // Does something else than the wheels touch the ground?
 touches_ground :: proc(state: State, model: ^Model, ground: Ground) -> bool {
 	if ground.up == 0 { return false }
-	up := linalg.quaternion256_mul_vector3(conj(state.orientation), ground.up)
+	up := to_body(state, ground.up)
 	for corner in model.corners[:model.corner_count] {
 		if ground.height + linalg.dot(up, corner) < 0 { return true }
 	}

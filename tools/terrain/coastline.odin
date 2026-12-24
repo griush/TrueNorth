@@ -1,5 +1,6 @@
 package terrain_tool
 
+import "../../earth"
 import "../../terrain"
 import "core:fmt"
 import "core:math"
@@ -41,7 +42,7 @@ coast_load :: proc(area: terrain.Area) -> (coast: Coast, ok: bool) {
 
 	middle       := math.to_radians((area.south + area.north) / 2)
 	coast.corner  = {area.west, area.south}
-	coast.cell    = {CELL / 111_200 / math.cos(middle), CELL / 111_200}
+	coast.cell    = CELL / earth.meters_per_degree(middle)
 	extent       := ([2]f64{area.east, area.north} - coast.corner) / coast.cell
 	coast.size    = {int(extent.x) + 1, int(extent.y) + 1}
 	coast.cells   = make([][dynamic]i32, coast.size.x * coast.size.y)
@@ -122,7 +123,7 @@ coast_load :: proc(area: terrain.Area) -> (coast: Coast, ok: bool) {
 // In meters. `side` is how far it is from the endless line through the segment: positive on its left, which is land.
 @(private="file")
 distance_to :: proc(segment: [2][2]f64, place: [2]f64) -> (distance, side: f64) {
-	scale := [2]f64{math.cos(math.to_radians(place.y)), 1} * 111_200
+	scale := earth.meters_per_degree(math.to_radians(place.y))
 	along := (segment[1] - segment[0]) * scale
 	from  := (place - segment[0]) * scale
 	t     := clamp(linalg.dot(from, along) / linalg.dot(along, along), 0, 1)

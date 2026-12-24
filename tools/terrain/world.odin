@@ -35,12 +35,6 @@ World :: struct {
 
 generate_world :: proc() -> (ok: bool) {
 	start := time.tick_now()
-	for folder in ([]string{"data/cache/etopo-2022", "data/cache/natural-earth"}) {
-		if err := os.make_directory_all(folder); err != nil && err != .Exist {
-			fmt.eprintfln("cannot make the folder %s: %v", folder, err)
-			return
-		}
-	}
 	fmt.println("Getting the source data, 470 MB...")
 	download(WORLD_HEIGHTS_URL, WORLD_HEIGHTS) or_return
 	download(WORLD_COASTS_URL,  WORLD_COASTS)  or_return
@@ -51,7 +45,7 @@ generate_world :: proc() -> (ok: bool) {
 	}
 	defer { delete(world.heights); delete(world.land) }
 	if !world_load(world) {
-		fmt.eprintln("cannot read the source data. If you delete it, it will be downloaded again.")
+		fmt.eprintfln("cannot read %s or %s. If you delete them, they will be downloaded again.", WORLD_HEIGHTS, WORLD_COASTS)
 		return
 	}
 
@@ -184,7 +178,7 @@ world_tile_heights :: proc(world: ^World, header: terrain.Header, tile: terrain.
 			place     := terrain.tile_location(tile, {f64(x), f64(y)})
 			latitude  := math.to_degrees(place.latitude)
 			longitude := math.to_degrees(place.longitude)
-			size      := [2]f64{spacing / 111_200 / max(math.cos(place.latitude), 0.01), spacing / 111_200} // degrees
+			size      := to_degrees(place, spacing)
 
 			// The average height of all land around it, but it's sea if most of it is.
 			sum: f64

@@ -13,7 +13,8 @@ import "forge:gpu"
 import "terrain"
 
 /*
-Real terrain: the whole Earth with little detail, which is part of the game, and region files in `data/`. See package terrain for how the Earth is divided in tiles.
+Real terrain: the whole Earth with little detail, which is part of the game, and region files in `data/`. See package terrain for
+how the Earth is divided in tiles.
 
 Each frame we start with the largest tiles, and replace every tile that is close by the 4 more detailed ones
 inside it, and so on. This "level of detail" makes triangles about equally large on the screen, near and far. Before a
@@ -96,12 +97,12 @@ Terrain_Tile :: struct {
 }
 
 Terrain_Constants :: struct {
-	frame:  gpu.Address,
-	tile:   gpu.Address,
-	center: [3]f32,
+	frame:           gpu.Address,
+	tile:            gpu.Address,
+	center:          [3]f32,
 	switch_distance: f32,
-	parent: gpu.Address,
-	corner: [2]i32,
+	parent:          gpu.Address,
+	corner:          [2]i32,
 }
 
 TILE_POINTS    :: 17
@@ -171,21 +172,12 @@ ground_indices :: proc() -> []u32 {
 	SKIRT :: u32(terrain.SAMPLES * terrain.SAMPLES) // added to the number of a vertex
 
 	vertex :: proc(x, y: int) -> u32 { return u32(y * terrain.SAMPLES + x) }
-	quad :: proc(indices: ^[dynamic]u32, a, b, c, d: u32) { append(indices, a, b, c, c, b, d) }
 
 	for quadrant in 0..<4 {
 		x0, y0 := quadrant % 2 * QUADRANT_QUADS, quadrant / 2 * QUADRANT_QUADS
 		x1, y1 := x0 + QUADRANT_QUADS, y0 + QUADRANT_QUADS
 
-		// In narrow strips, so that the GPU still remembers the vertices of the row before.
-		STRIP :: 16
-		for left := x0; left < x1; left += STRIP {
-			for y in y0..<y1 {
-				for x in left..<left + STRIP {
-					quad(&indices, vertex(x, y), vertex(x + 1, y), vertex(x, y + 1), vertex(x + 1, y + 1))
-				}
-			}
-		}
+		append_grid(&indices, terrain.SAMPLES, {x0, y0}, {x1, y1})
 		for i in 0..<QUADRANT_QUADS {
 			edges := [4][2]u32{
 				{vertex(x0 + i, y0), vertex(x0 + i + 1, y0)},
@@ -193,7 +185,7 @@ ground_indices :: proc() -> []u32 {
 				{vertex(x0, y0 + i), vertex(x0, y0 + i + 1)},
 				{vertex(x1, y0 + i), vertex(x1, y0 + i + 1)},
 			}
-			for e in edges { quad(&indices, e[0], e[1], e[0] + SKIRT, e[1] + SKIRT) }
+			for e in edges { append(&indices, e[0], e[1], e[0] + SKIRT, e[0] + SKIRT, e[1], e[1] + SKIRT) }
 		}
 	}
 	assert(len(indices) == 4 * QUADRANT_INDICES)
@@ -344,9 +336,19 @@ ground_normal :: proc(ground: ^Ground, position: [3]f64) -> [3]f64 {
 	return linalg.normalize(axes.up - axes.east * east / (2 * DISTANCE) - axes.north * north / (2 * DISTANCE))
 }
 
+@(private="file")
+tile_address :: proc(ground: ^Ground, slot: int) -> gpu.Address {
+	return gpu.buffer_address(ground.device, ground.buffer) + gpu.Address(slot * size_of(Terrain_Tile))
+}
+
+// For a tile that never changes into its parent. `center` is relative to the camera.
+@(private="file")
+terrain_constants :: proc(ground: ^Ground, frame: gpu.Address, slot: int, center: [3]f64) -> Terrain_Constants {
+	return {frame = frame, tile = tile_address(ground, slot), center = vec3_f32(center), switch_distance = max(f32)}
+}
+
 ground_draw :: proc(ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Address, camera: Camera, aspect: f64) {
 	gpu.cmd_set_pipeline(cmd, ground.pipeline)
-	tiles := gpu.buffer_address(ground.device, ground.buffer)
 
 	// "Frustum culling": skip tiles that are completely outside of what the camera sees.
 	axes   := camera_axes(camera)
@@ -378,16 +380,11 @@ ground_draw :: proc(ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Addres
 		tile_distance := linalg.length(slot.center)
 		tile_angle    := math.acos(clamp(linalg.dot(slot.center / tile_distance, camera_up), -1, 1))
 		if tile_angle - math.asin(min(slot.radius / tile_distance, 1)) > beyond { continue }
-		constants := Terrain_Constants{
-			frame  = frame,
-			tile   = tiles + gpu.Address(draw.slot * size_of(Terrain_Tile)),
-			center = vec3_f32(center),
-			switch_distance = max(f32),
-		}
+		constants := terrain_constants(ground, frame, draw.slot, center)
 		// The one it's a part of is always in memory, as we came from it.
 		if slot.tile.level > 0 {
 			if parent, found := ground.loaded[terrain.tile_parent(slot.tile)]; found {
-				constants.parent          = tiles + gpu.Address(parent * size_of(Terrain_Tile))
+				constants.parent          = tile_address(ground, parent)
 				constants.corner          = {i32(slot.tile.x % 2), i32(slot.tile.y % 2)} * terrain.QUADS
 				constants.switch_distance = f32(terrain.level_spacing(slot.tile.level - 1) * terrain.QUADS * DETAIL_DISTANCE)
 			}
@@ -403,8 +400,10 @@ What we can't see on the screen counts too, as it can throw its shadow on what w
 
 Tiles with a lot more detail than one height every `pixel` meters are replaced by the larger ones that they are a part of.
 */
-ground_draw_from_above :: proc(ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Address, center: [3]f64, axes: earth.Axes, half_size, pixel: f64) {
-	tiles := gpu.buffer_address(ground.device, ground.buffer)
+ground_draw_from_above :: proc(
+	ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Address,
+	center: [3]f64, axes: earth.Axes, half_size, pixel: f64,
+) {
 	drawn := make(map[Draw]bool, context.temp_allocator)
 	for draw in ground.draws {
 		draw := draw
@@ -412,7 +411,7 @@ ground_draw_from_above :: proc(ground: ^Ground, cmd: ^gpu.Command_Buffer, frame:
 		tile := ground.slots[draw.slot].tile
 		for tile.level > 0 && terrain.level_spacing(tile.level) < pixel / 2 {
 			quadrant := int(tile.x % 2 + tile.y % 2 * 2)
-			tile = {tile.face, tile.level - 1, tile.x / 2, tile.y / 2}
+			tile = terrain.tile_parent(tile)
 			draw.slot, draw.quadrant = ground.loaded[tile] or_break, quadrant // always there, as we came from it
 		}
 		if draw in drawn { continue }
@@ -423,12 +422,7 @@ ground_draw_from_above :: proc(ground: ^Ground, cmd: ^gpu.Command_Buffer, frame:
 		if abs(linalg.dot(from, axes.north)) > half_size + slot.radius { continue }
 		// Not the other side of the Earth.
 		if linalg.dot(from, axes.up) < -earth.POLE_RADIUS / 2 - slot.radius { continue }
-		constants := Terrain_Constants{
-			frame  = frame,
-			tile   = tiles + gpu.Address(draw.slot * size_of(Terrain_Tile)),
-			center = vec3_f32(from),
-			switch_distance = max(f32),
-		}
+		constants := terrain_constants(ground, frame, draw.slot, from)
 		gpu.cmd_push_constants(cmd, &constants)
 		gpu.cmd_draw_indexed(cmd, ground.indices, draw.quadrant * QUADRANT_INDICES, QUADRANT_INDICES)
 	}

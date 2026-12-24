@@ -16,20 +16,20 @@ write heights instead of colors. That way it has the same shape as what is on th
 It would be too much to do all of them in every frame, but the Sun is slow. So we do one per frame, in turns.
 */
 Shadow_Maps :: struct {
-	device:         ^gpu.Device,
+	device:           ^gpu.Device,
 	heights_pipeline: gpu.Pipeline,
 	shadow_pipeline:  gpu.Pipeline,
 	plane_pipeline:   gpu.Pipeline,
-	depth:          gpu.Texture, // for drawing `heights`
-	levels:         [SHADOW_LEVELS]Shadow_Map,
-	plane:          gpu.Texture,
+	depth:            gpu.Texture, // for drawing `heights`
+	levels:           [SHADOW_LEVELS]Shadow_Map,
+	plane:            gpu.Texture,
 
 	// The squares are on a flat plane through this point. When we are too far from it, we take another one.
-	anchor:         [3]f64,
-	axes:           earth.Axes,
-	pixel:          f64, // m, of the smallest square
-	next:           int, // the level whose turn it is
-	buffers:        [gpu.FRAMES_IN_FLIGHT]gpu.Buffer, // Shadow_Data
+	anchor:           [3]f64,
+	axes:             earth.Axes,
+	pixel:            f64, // m, of the smallest square
+	next:             int, // the level whose turn it is
+	buffers:          [gpu.FRAMES_IN_FLIGHT]gpu.Buffer, // Shadow_Data
 }
 
 Shadow_Map :: struct {
@@ -118,7 +118,10 @@ shadows_create :: proc(s: ^Shadow_Maps, device: ^gpu.Device) -> gpu.Error {
 }
 
 // Before drawing anything that uses them. `plane` has its position relative to the camera. Returns where the shaders find a `Shadows`.
-shadows_draw :: proc(s: ^Shadow_Maps, ground: ^Ground, frame: gpu.Frame, camera: Camera, sun: [3]f64, plane: Plane_Constants, plane_mesh: ^Plane_Mesh, graphics: Graphics) -> gpu.Address {
+shadows_draw :: proc(
+	s: ^Shadow_Maps, ground: ^Ground, frame: gpu.Frame, camera: Camera,
+	sun: [3]f64, plane: Plane_Constants, plane_mesh: ^Plane_Mesh, graphics: Graphics,
+) -> gpu.Address {
 	cmd     := frame.cmd
 	buffer  := s.buffers[frame.index]
 	address := gpu.buffer_address(s.device, buffer)
@@ -202,11 +205,7 @@ shadows_draw :: proc(s: ^Shadow_Maps, ground: ^Ground, frame: gpu.Frame, camera:
 		gpu.cmd_end_rendering(cmd)
 
 		constants := Shadow_Constants{shadows = address, level = i32(index)}
-		gpu.cmd_begin_rendering(cmd, size, {{texture = level.shadow, load_op = .Dont_Care}})
-		gpu.cmd_set_pipeline(cmd, s.shadow_pipeline)
-		gpu.cmd_push_constants(cmd, &constants)
-		gpu.cmd_draw(cmd, 3)
-		gpu.cmd_end_rendering(cmd)
+		draw_full_screen(cmd, s.shadow_pipeline, &constants, size, level.shadow)
 	}
 
 	constants := plane

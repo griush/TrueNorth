@@ -17,30 +17,32 @@ World positions are Earth-fixed, as described in package earth.
 */
 Simulation :: struct {
 	design:            flight.Design,
+	original:          flight.Design, // before the player changed it
 	model:             flight.Model, // made from the design: call `simulation_redesign` after changing that
 	made_from:         flight.Design, // what `model` was made from
 	controls:          flight.Controls,
 	previous, current: flight.State,
-	unspent:           f64, // time that has passed but is too short for a step, in seconds
+	unspent:           f64,   // time that has passed but is too short for a step, in seconds
 	time:              astronomy.Time, // decides where the Sun, Moon and stars are
-	stopped:           bool, // the plane hangs still in the air, while time goes on
+	stopped:           bool,  // the plane hangs still in the air, while time goes on
 	start:             Place,
-	starts:            int, // how many times we jumped to `start`, for those who need to notice
-	parked:            bool, // with the brakes on, until there is some power
-	placing:           f64, // s, how long the plane still sticks to the ground after starting there
+	starts:            int,   // how many times we jumped to `start`, for those who need to notice
+	parked:            bool,  // with the brakes on, until there is some power
+	placing:           f64,   // s, how long the plane still sticks to the ground after starting there
 }
 
 STEP :: 1.0 / 120 // s
 
-START_AIRSPEED :: 60
+START_AIRSPEED   :: 60  // m/s
 MIN_START_HEIGHT :: 100 // m, above the ground
-PARKED_THROTTLE :: 0.1
-PLACING_TIME :: 1.0 // s after loading, for the detailed terrain to load, which may be higher or lower than what was there before
+PARKED_THROTTLE  :: 0.1
+PLACING_TIME     :: 1.0 // s after loading, for the detailed terrain to load, which may be higher or lower than what was there before
 
 simulation_create :: proc(design: flight.Design, place: Place) -> (sim: Simulation) {
-	sim.design = design
+	sim.design   = design
+	sim.original = design
+	sim.time     = noon_today(place)
 	simulation_redesign(&sim)
-	sim.time   = noon_today(place)
 	simulation_teleport(&sim, place)
 	return
 }

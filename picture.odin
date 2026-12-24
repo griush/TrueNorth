@@ -163,7 +163,7 @@ picture_create :: proc(p: ^Picture, device: ^gpu.Device, screen_format: gpu.Form
 	p.adapt_pipeline = create(device, "adapt_fragment", .R32_Float) or_return
 	p.show_pipeline  = create(device, "show_fragment",  screen_format) or_return
 	bloom_create(&p.bloom, device) or_return
-	p.meter = gpu.texture_create(device, {size = METER_SIZE, format = .R32_Float}) or_return
+	p.meter   = gpu.texture_create(device, {size = METER_SIZE, format = .R32_Float}) or_return
 	p.regions = gpu.texture_create(device, {size = METER_SIZE, format = .R32_Float}) or_return
 	for &t in p.adapted { t = gpu.texture_create(device, {size = 1, format = .R32_Float}) or_return }
 	return nil
@@ -209,21 +209,14 @@ picture_draw :: proc(p: ^Picture, frame: gpu.Frame, g: Graphics, dt: f64, jumped
 		night      = f32(g.night),
 		vignette   = f32(g.vignette),
 	}
-	pass :: proc(cmd: ^gpu.Command_Buffer, pipeline: gpu.Pipeline, target: gpu.Texture, size: [2]int, constants: ^Picture_Constants) {
-		gpu.cmd_begin_rendering(cmd, size, {{texture = target, load_op = .Dont_Care}})
-		gpu.cmd_set_pipeline(cmd, pipeline)
-		gpu.cmd_push_constants(cmd, constants)
-		gpu.cmd_draw(cmd, 3)
-		gpu.cmd_end_rendering(cmd)
-	}
-	pass(cmd, p.meter_pipeline, p.meter, METER_SIZE, &constants)
-	pass(cmd, p.blur_pipeline,  p.regions, METER_SIZE, &constants)
-	pass(cmd, p.adapt_pipeline, p.adapted[p.current], 1, &constants)
+	draw_full_screen(cmd, p.meter_pipeline, &constants, METER_SIZE, p.meter)
+	draw_full_screen(cmd, p.blur_pipeline,  &constants, METER_SIZE, p.regions)
+	draw_full_screen(cmd, p.adapt_pipeline, &constants, 1, p.adapted[p.current])
 	constants.adapted = gpu.texture_index(p.device, p.adapted[p.current])
 	if g.bloom > 0 {
 		gpu.cmd_time(cmd, "Bloom")
 		constants.bloom = bloom_draw(&p.bloom, cmd, p.image, frame.size, g)
 		gpu.cmd_time(cmd, "Picture")
 	}
-	pass(cmd, p.show_pipeline, frame.target, frame.size, &constants)
+	draw_full_screen(cmd, p.show_pipeline, &constants, frame.size, frame.target)
 }

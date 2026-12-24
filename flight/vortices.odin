@@ -66,7 +66,7 @@ Mirror :: struct {
 mirror_make :: proc(state: State, model: ^Model, environment: Environment) -> Mirror {
 	g := environment.ground
 	if g.up == 0 || g.height > 2 * model.wing_span { return {} } // too far away to matter
-	return {true, linalg.quaternion256_mul_vector3(conj(state.orientation), g.up), max(g.height, 0)}
+	return {true, to_body(state, g.up), max(g.height, 0)}
 }
 
 @(private)
