@@ -120,19 +120,16 @@ ground_create :: proc(ground: ^Ground, device: ^gpu.Device) -> gpu.Error {
 	ground_open_regions(ground)
 
 	ground.pipeline = gpu.pipeline_create(device, {
-		shader         = #load("build/shaders/terrain.spv", []u32),
-		vertex_entry   = "vertex_main",
-		fragment_entry = "fragment_main",
-		color_formats  = {WORLD_FORMAT},
-		depth_format   = .D32_Float,
-		depth_write    = true,
-		depth_compare  = .Greater,
+		shader        = #load("build/shaders/terrain.spv", []u32),
+		color_formats = {WORLD_FORMAT},
+		depth_format  = .D32_Float,
+		depth_write   = true,
+		depth_compare = .Greater,
 	}) or_return
 
 	indices := ground_indices()
 	defer delete(indices)
-	ground.indices = gpu.buffer_create(device, len(indices) * size_of(u32)) or_return
-	copy(gpu.buffer_bytes(device, ground.indices), mem.slice_to_bytes(indices))
+	ground.indices = gpu.buffer_create_from(device, indices) or_return
 
 	ground.buffer = gpu.buffer_create(device, SLOTS * size_of(Terrain_Tile), gpu_only = true) or_return
 	for &buffer in ground.uploads {

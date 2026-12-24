@@ -5,7 +5,6 @@ import "core:log"
 import "core:math"
 import "core:math/linalg"
 import "core:math/rand"
-import "core:mem"
 import "core:slice"
 import "core:strings"
 import "earth"
@@ -82,12 +81,10 @@ RUNWAY_DISTANCE :: 40_000 // m. Further away, the terrain doesn't fit them anymo
 airports_create :: proc(a: ^Airports, ground: ^Ground) -> gpu.Error {
 	a.device   = ground.device
 	a.pipeline = gpu.pipeline_create(a.device, {
-		shader         = #load("build/shaders/runway.spv", []u32),
-		vertex_entry   = "vertex_main",
-		fragment_entry = "fragment_main",
-		color_formats  = {WORLD_FORMAT},
-		depth_format   = .D32_Float,
-		depth_compare  = .Greater,
+		shader        = #load("build/shaders/runway.spv", []u32),
+		color_formats = {WORLD_FORMAT},
+		depth_format  = .D32_Float,
+		depth_compare = .Greater,
 	}) or_return
 
 	list: [dynamic]Airport_Entry
@@ -152,8 +149,7 @@ airports_create :: proc(a: ^Airports, ground: ^Ground) -> gpu.Error {
 		r.count = len(points) - r.first
 	}
 	if len(points) > 0 {
-		a.points = gpu.buffer_create(a.device, slice.size(points[:])) or_return
-		copy(gpu.buffer_bytes(a.device, a.points), mem.slice_to_bytes(points[:]))
+		a.points = gpu.buffer_create_from(a.device, points[:]) or_return
 	}
 	return nil
 }

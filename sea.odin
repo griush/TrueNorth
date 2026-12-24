@@ -119,20 +119,16 @@ sea_create :: proc(s: ^Sea_Renderer, device: ^gpu.Device) -> gpu.Error {
 		color_formats  = {.RGBA16_Float, .RGBA16_Float},
 	}) or_return
 	s.mirror_pipeline = gpu.pipeline_create(device, {
-		shader         = #load("build/shaders/sky_mirror.spv", []u32),
-		vertex_entry   = "vertex_main",
-		fragment_entry = "fragment_main",
-		color_formats  = {.RGBA32_Float},
+		shader        = #load("build/shaders/sky_mirror.spv", []u32),
+		color_formats = {.RGBA32_Float},
 	}) or_return
 	s.surface_pipeline = gpu.pipeline_create(device, {
-		shader         = #load("build/shaders/sea_surface.spv", []u32),
-		vertex_entry   = "vertex_main",
-		fragment_entry = "fragment_main",
-		color_formats  = {WORLD_FORMAT},
-		depth_format   = .D32_Float,
-		depth_compare  = .Greater,
-		depth_write    = true,
-		blend          = .Alpha,
+		shader        = #load("build/shaders/sea_surface.spv", []u32),
+		color_formats = {WORLD_FORMAT},
+		depth_format  = .D32_Float,
+		depth_compare = .Greater,
+		depth_write   = true,
+		blend         = .Alpha,
 	}) or_return
 
 	texture := gpu.Texture_Desc{size = WAVE_PIXELS, format = .RGBA16_Float, mipmaps = WAVE_MIPMAPS}
@@ -160,8 +156,7 @@ sea_create :: proc(s: ^Sea_Renderer, device: ^gpu.Device) -> gpu.Error {
 			}
 		}
 	}
-	s.indices = gpu.buffer_create(device, len(indices) * size_of(u32)) or_return
-	copy(gpu.buffer_bytes(device, s.indices), mem.slice_to_bytes(indices[:]))
+	s.indices = gpu.buffer_create_from(device, indices[:]) or_return
 	return nil
 }
 

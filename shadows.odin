@@ -94,10 +94,8 @@ shadows_create :: proc(s: ^Shadow_Maps, device: ^gpu.Device) -> gpu.Error {
 		depth_write    = true,
 	}) or_return
 	s.shadow_pipeline = gpu.pipeline_create(device, {
-		shader         = #load("build/shaders/shadow.spv", []u32),
-		vertex_entry   = "vertex_main",
-		fragment_entry = "fragment_main",
-		color_formats  = {.RG32_Float},
+		shader        = #load("build/shaders/shadow.spv", []u32),
+		color_formats = {.RG32_Float},
 	}) or_return
 	s.plane_pipeline = gpu.pipeline_create(device, {
 		shader         = #load("build/shaders/plane.spv", []u32),

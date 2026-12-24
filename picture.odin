@@ -156,7 +156,6 @@ picture_create :: proc(p: ^Picture, device: ^gpu.Device, screen_format: gpu.Form
 	create :: proc(device: ^gpu.Device, entry: string, format: gpu.Format) -> (gpu.Pipeline, gpu.Error) {
 		return gpu.pipeline_create(device, {
 			shader         = #load("build/shaders/picture.spv", []u32),
-			vertex_entry   = "vertex_main",
 			fragment_entry = entry,
 			color_formats  = {format},
 		})

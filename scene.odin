@@ -158,11 +158,9 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format) -> (scene: 
 	scene.device = device
 
 	desc := gpu.Pipeline_Desc{
-		vertex_entry   = "vertex_main",
-		fragment_entry = "fragment_main",
-		color_formats  = {WORLD_FORMAT},
-		depth_format   = .D32_Float,
-		depth_write    = true,
+		color_formats = {WORLD_FORMAT},
+		depth_format  = .D32_Float,
+		depth_write   = true,
 	}
 
 	desc.shader        = #load("build/shaders/box.spv", []u32)
@@ -186,17 +184,14 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format) -> (scene: 
 	scene.stars_pipeline = gpu.pipeline_create(device, desc) or_return
 
 	vertices := box_vertices()
-	scene.box_vertices = gpu.buffer_create(device, size_of(vertices)) or_return
-	copy(gpu.buffer_bytes(device, scene.box_vertices), slice.to_bytes(vertices[:]))
+	scene.box_vertices = gpu.buffer_create_from(device, vertices[:]) or_return
 
-	scene.stars = gpu.buffer_create(device, slice.size(STARS)) or_return
-	copy(gpu.buffer_bytes(device, scene.stars), slice.to_bytes(STARS))
+	scene.stars = gpu.buffer_create_from(device, STARS) or_return
 
-	tables := new(Light_Tables, context.temp_allocator)
-	sunlight_table(&tables.sun)
-	skylight_table(&tables.sky, &tables.sun)
-	scene.sunlight = gpu.buffer_create(device, size_of(tables^)) or_return
-	copy(gpu.buffer_bytes(device, scene.sunlight), mem.ptr_to_bytes(tables))
+	tables := make([]Light_Tables, 1, context.temp_allocator)
+	sunlight_table(&tables[0].sun)
+	skylight_table(&tables[0].sky, &tables[0].sun)
+	scene.sunlight = gpu.buffer_create_from(device, tables) or_return
 
 	blocks, colors_err := terrain.world_colors_decompress(WORLD_COLORS)
 	assert(colors_err == nil, "assets/world_colors.bin is broken")
