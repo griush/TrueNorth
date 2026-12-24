@@ -125,7 +125,10 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 	controls := controls_create()
 	defer input.destroy(controls)
 
-	sim := simulation_create(flight.CESSNA_172, BARCELONA)
+	start, has_runway := runway_random(&ground.airports)
+	if !has_runway { start = BARCELONA }
+	log.info("Starting at", start.name)
+	sim := simulation_create(flight.CESSNA_172, start)
 
 	graphics := graphics_default()
 	camera   := Camera{near = 0.1}

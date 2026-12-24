@@ -4,6 +4,7 @@ import "airports"
 import "core:log"
 import "core:math"
 import "core:math/linalg"
+import "core:math/rand"
 import "core:mem"
 import "core:slice"
 import "core:strings"
@@ -212,6 +213,23 @@ runway_place :: proc(airport: Airport_Entry, runway, end: int) -> Place {
 		heading   = math.to_degrees(airports.heading(r, end)),
 		on_ground = true,
 	}
+}
+
+// Any end of any runway with detail that is long enough for a small plane. Not `ok` if there is none, as nobody generated any terrain.
+runway_random :: proc(a: ^Airports) -> (place: Place, ok: bool) {
+	MIN_LENGTH :: 500 // m
+	seen := 0
+	for airport in a.list {
+		if !airport.detailed { continue }
+		for r, i in airport.runways {
+			if len(r.heights) < 2 || airports.runway_length(r) < MIN_LENGTH { continue }
+			// The second one replaces the first one half of the time, the third one a third of the time, and so on. That
+			// gives all of them the same chance, without counting them first.
+			seen += 1
+			if rand.int_max(seen) == 0 { place = runway_place(airport, i, rand.int_max(2)) }
+		}
+	}
+	return place, seen > 0
 }
 
 /*
