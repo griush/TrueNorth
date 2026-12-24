@@ -163,50 +163,49 @@ up_color :: proc(up: f64) -> [3]f32 {
 	return linalg.lerp([3]f32{0.8, 0.8, 0.8}, UP_COLOR if up > 0 else DOWN_COLOR, f32(clamp(abs(up) / 2, 0, 1)))
 }
 
-weather_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view: ^Weather_View) {
+// The part of the world panel about the air.
+weather_sections :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view: ^Weather_View) {
 	ctx := &ui.ctx
 	w   := &sim.weather
-	if mu.window(ctx, "Weather", {740, 20, 360, 640}, {.NO_CLOSE}) {
-		if .ACTIVE in mu.header(ctx, "Weather", {.EXPANDED}) {
-			debug_ui.slider(ui, "Wind",        &w.wind,        0,   30,  "%.1f m/s")
-			debug_ui.slider(ui, "Wind from",   &w.wind_from,   0,   360, "%.0f deg")
-			debug_ui.slider(ui, "Turbulence",  &w.gusts,       0,   3,   "%.2f x")
-			debug_ui.slider(ui, "Over hills",  &w.hills,       0,   2,   "%.2f x")
-			debug_ui.slider(ui, "Thermals",    &w.thermals,    0,   3,   "%.2f x")
-			debug_ui.slider(ui, "Temperature", &w.temperature, -40, 50,  "%.0f C")
-			debug_ui.slider(ui, "Pressure",    &w.pressure,    950, 1050, "%.0f hPa", 0.01)
-			mu.layout_row(ctx, {165, -1})
-			normal := .SUBMIT in mu.button(ctx, "Back to normal")
-			calm   := .SUBMIT in mu.button(ctx, "No wind")
-			if normal || calm {
-				before := w^
-				w^ = weather.NORMAL if normal else weather.CALM
-				w.drift, w.age = before.drift, before.age
-			}
-			mu.layout_row(ctx, {-1})
+	if .ACTIVE in mu.header(ctx, "Weather", {.EXPANDED}) {
+		debug_ui.slider(ui, "Wind",        &w.wind,        0,   30,  "%.1f m/s")
+		debug_ui.slider(ui, "Wind from",   &w.wind_from,   0,   360, "%.0f deg")
+		debug_ui.slider(ui, "Turbulence",  &w.gusts,       0,   3,   "%.2f x")
+		debug_ui.slider(ui, "Over hills",  &w.hills,       0,   2,   "%.2f x")
+		debug_ui.slider(ui, "Thermals",    &w.thermals,    0,   3,   "%.2f x")
+		debug_ui.slider(ui, "Temperature", &w.temperature, -40, 50,  "%.0f C")
+		debug_ui.slider(ui, "Pressure",    &w.pressure,    950, 1050, "%.0f hPa", 0.01)
+		mu.layout_row(ctx, {165, -1})
+		normal := .SUBMIT in mu.button(ctx, "Back to normal")
+		calm   := .SUBMIT in mu.button(ctx, "No wind")
+		if normal || calm {
+			before := w^
+			w^ = weather.NORMAL if normal else weather.CALM
+			w.drift, w.age = before.drift, before.age
 		}
-		if .ACTIVE in mu.header(ctx, "At the plane", {.EXPANDED}) {
-			s   := surroundings_at(sim, ground, sim.current.position)
-			air := weather.air_at(w^, s)
-			level := air.velocity
-			level.z = 0
-			speed := linalg.length(level)
-			from  := math.mod(math.to_degrees(math.atan2(-level.x, -level.y)) + 360, 360)
-			debug_ui.value(ui, "Wind",         "%.1f m/s (%.0f kt)", speed, speed * KNOTS)
-			debug_ui.value(ui, "    From",     "%.0f deg", from)
-			debug_ui.value(ui, "Up and down",  "%+.1f m/s", air.velocity.z)
-			debug_ui.value(ui, "    By hills", "%+.1f m/s", air.hills.z)
-			debug_ui.value(ui, "    Thermal",  "%+.1f m/s", air.thermal)
-			debug_ui.value(ui, "    Gust",     "%+.1f m/s", air.gust.z)
-			debug_ui.value(ui, "Temperature",  "%.1f C", air.temperature - 273.15)
-			debug_ui.value(ui, "Pressure",     "%.0f hPa", air.pressure / 100)
-			thin := weather.density_height(air.density)
-			debug_ui.value(ui, "As thin as at", "%.0f m (%.0f ft)", thin, thin * FEET) // the density altitude
-		}
-		if .ACTIVE in mu.header(ctx, "Show", {.EXPANDED}) {
-			mu.checkbox(ctx, "Arrows of the wind", &view.arrows)
-			mu.checkbox(ctx, "Thermals", &view.thermals)
-			if .CHANGE in debug_ui.slider(ui, "Spacing", &view.spacing, 10, 1000, "%.0f m") { view.points = {} }
-		}
+		mu.layout_row(ctx, {-1})
+	}
+	if .ACTIVE in mu.header(ctx, "Air at the plane") {
+		s   := surroundings_at(sim, ground, sim.current.position)
+		air := weather.air_at(w^, s)
+		level := air.velocity
+		level.z = 0
+		speed := linalg.length(level)
+		from  := math.mod(math.to_degrees(math.atan2(-level.x, -level.y)) + 360, 360)
+		debug_ui.value(ui, "Wind",         "%.1f m/s (%.0f kt)", speed, speed * KNOTS)
+		debug_ui.value(ui, "    From",     "%.0f deg", from)
+		debug_ui.value(ui, "Up and down",  "%+.1f m/s", air.velocity.z)
+		debug_ui.value(ui, "    By hills", "%+.1f m/s", air.hills.z)
+		debug_ui.value(ui, "    Thermal",  "%+.1f m/s", air.thermal)
+		debug_ui.value(ui, "    Gust",     "%+.1f m/s", air.gust.z)
+		debug_ui.value(ui, "Temperature",  "%.1f C", air.temperature - 273.15)
+		debug_ui.value(ui, "Pressure",     "%.0f hPa", air.pressure / 100)
+		thin := weather.density_height(air.density)
+		debug_ui.value(ui, "As thin as at", "%.0f m (%.0f ft)", thin, thin * FEET) // the density altitude
+	}
+	if .ACTIVE in mu.header(ctx, "Show the air", {.EXPANDED}) {
+		mu.checkbox(ctx, "Arrows of the wind", &view.arrows)
+		mu.checkbox(ctx, "Thermals", &view.thermals)
+		if .CHANGE in debug_ui.slider(ui, "Spacing", &view.spacing, 10, 1000, "%.0f m") { view.points = {} }
 	}
 }

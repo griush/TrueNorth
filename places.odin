@@ -14,23 +14,8 @@ Place :: struct {
 	on_ground: bool, // standing, whatever the height says
 }
 
-BARCELONA     :: Place{"Barcelona airport", 41.2971,    2.0785, 1000, 337, false} // La Seu is straight ahead
-LA_SEU        :: Place{"La Seu d'Urgell",   42.3386,    1.4092, 1500, 200, false}
-GEIRANGER     :: Place{"Geirangerfjord",    62.1150,    6.9500, 1300,  95, false}
-SAN_FRANCISCO :: Place{"San Francisco",     37.7900, -122.5400,  700,  80, false} // towards the Golden Gate
-NEW_YORK      :: Place{"New York",          40.6350,  -74.0450,  700,  20, false} // towards Manhattan
-
-// Buttons in the world panel.
-PLACES := [?]Place{
-	BARCELONA,
-	LA_SEU,
-	GEIRANGER,
-	SAN_FRANCISCO,
-	NEW_YORK,
-	{"Quito",        -0.1292,  -78.3575, 4000,   0, false}, // almost on the equator, where the Sun passes overhead
-	{"Longyearbyen", 78.2461,   15.4656, 1000, 270, false}, // Svalbard: no sunrise in winter, no sunset in summer
-	{"Sydney",      -33.9461,  151.1772, 1000,  30, false}, // other stars, and the Moon is upside down
-}
+// Without detailed terrain there are no runways to start from, so we start here, in the air.
+BARCELONA :: Place{"Barcelona airport", 41.2971, 2.0785, 1000, 337, false}
 
 place_position :: proc(place: Place) -> [3]f64 {
 	return earth.position(earth.location_degrees(place.latitude, place.longitude, place.height))

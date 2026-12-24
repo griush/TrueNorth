@@ -16,7 +16,7 @@ import "forge:platform"
 
 FSIM_VERSION :: "0.1.0"
 
-Panel :: enum { Flight, World, Performance, Controls, Graphics, Weather }
+Panel :: enum { Flight, World, Performance, Controls, Graphics, Airports }
 
 @(rodata)
 PANEL_KEYS := [Panel]platform.Key{
@@ -25,7 +25,7 @@ PANEL_KEYS := [Panel]platform.Key{
 	.Performance = .F3,
 	.Controls    = .F4,
 	.Graphics    = .F5,
-	.Weather     = .F6,
+	.Airports    = .F6,
 }
 
 // For keyboards where some of those keys do something else.
@@ -36,7 +36,7 @@ PANEL_NUMBERS := [Panel]platform.Key{
 	.Performance = .Num_3,
 	.Controls    = .Num_4,
 	.Graphics    = .Num_5,
-	.Weather     = .Num_6,
+	.Airports    = .Num_6,
 }
 
 main :: proc() {
@@ -171,11 +171,11 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 
 		_ = debug_ui.begin(ui, window)
 		if .Flight      in panels { flight_panel(ui, &sim, &ground, &force_view) }
-		if .World       in panels { world_panel(ui, &sim, &ground) }
+		if .World       in panels { world_panel(ui, &sim, &ground, weather_view) }
 		if .Performance in panels { performance_panel(ui, performance) }
 		if .Controls    in panels { controls_panel(ui, controls) }
 		if .Graphics    in panels { graphics_panel(ui, &graphics) }
-		if .Weather     in panels { weather_panel(ui, &sim, &ground, weather_view) }
+		if .Airports    in panels { airports_panel(ui, &sim, &ground.airports) }
 		graphics.sea.wind, graphics.sea.wind_from = sim.weather.wind, sim.weather.wind_from
 		debug_ui.end(ui)
 		camera.fov_y = math.to_radians(graphics.field_of_view)
