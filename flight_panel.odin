@@ -14,15 +14,6 @@ KNOTS :: 3600.0 / 1852.0 // per m/s
 FEET  :: 1 / 0.3048      // per m
 
 @(rodata)
-METHOD_NAMES := [flight.Method]string{
-	.Simple         = "Simple (before)",
-	.Blade_Elements = "Blade elements (step 1)",
-	.Vortices       = "Vortices (step 2)",
-	.Propeller      = "Propeller (step 4)",
-	.Tuned          = "Tuned (step 6)",
-}
-
-@(rodata)
 FORCE_COLORS := [Force][3]f32{
 	.Lift   = {0.10, 0.90, 0.15},
 	.Drag   = {1.00, 0.10, 0.05},
@@ -61,7 +52,7 @@ draw_forces :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation
 		debug_draw.point(lines, plane.position, {1, 1, 1})
 	}
 
-	if view.strips && sim.method != .Simple {
+	if view.strips {
 		to_world :: proc(plane: flight.State, v: [3]f64) -> [3]f64 {
 			return linalg.quaternion256_mul_vector3(plane.orientation, v)
 		}
@@ -87,7 +78,7 @@ The air: how fast the plane makes it move, on a sheet through its tail. Between 
 of them up again.
 */
 draw_air :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation, ground: ^Ground, wake: ^flight.Wake, plane: flight.State, dt: f64) {
-	if sim.method < .Vortices || !(view.wake || view.air) {
+	if !view.wake && !view.air {
 		wake^ = {}
 		return
 	}
@@ -151,8 +142,6 @@ flight_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, vie
 	if mu.window(ctx, "Flight", {20, 20, 340, 730}, {.NO_CLOSE}) {
 		mu.layout_row(ctx, {-1})
 		mu.checkbox(ctx, "Stop the plane", &sim.stopped) // to look around with the free camera (C)
-		method := sim.method
-		if debug_ui.dropdown(ui, "Flight model", &method, METHOD_NAMES) { simulation_set_method(sim, method) }
 
 		if .ACTIVE in mu.header(ctx, "State", {.EXPANDED}) {
 			state := sim.current
@@ -179,10 +168,8 @@ flight_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, vie
 		if .ACTIVE in mu.header(ctx, "Forces", {.EXPANDED}) {
 			mu.checkbox(ctx, "Show arrows", &view.visible)
 			mu.checkbox(ctx, "Show strips of the wings", &view.strips)
-			if sim.method >= .Vortices {
-				mu.checkbox(ctx, "Show the wake", &view.wake)
-				mu.checkbox(ctx, "Show the air at the tail", &view.air)
-			}
+			mu.checkbox(ctx, "Show the wake", &view.wake)
+			mu.checkbox(ctx, "Show the air at the tail", &view.air)
 			debug_ui.slider(ui, "Arrow size", &view.size, 1, 30, "%.0f m")
 			for force, name in plane_forces(f) {
 				mu.layout_row(ctx, {12, debug_ui.NAME_WIDTH - 12 - ctx.style.spacing, -1})
@@ -205,7 +192,6 @@ design_section :: proc(ui: ^debug_ui.State, sim: ^Simulation) {
 	ctx := &ui.ctx
 	d   := &sim.design
 
-	if sim.method == .Simple { mu.label(ctx, "Ignored by this model, except engine and masses") }
 	for &wing in d.wings[:d.wing_count] {
 		// Closes together with this block.
 		if .ACTIVE in mu.treenode(ctx, wing.name) {

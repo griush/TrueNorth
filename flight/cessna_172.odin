@@ -17,49 +17,46 @@ CESSNA_172 := Design{
 	wing_count = 3,
 	wings = {
 		0 = {
-			name            = "Wing",
-			position        = {0, 0.05, 0.80},
-			mirrored        = true,
-			length          = 5.5,
-			root_chord      = 1.63,
-			tip_chord       = 1.31,
-			dihedral        = 1.73 * DEG,
-			root_angle      = 1.5 * DEG,
-			tip_angle       = -1.5 * DEG, // the tips stall last, so the ailerons keep working
-			span_efficiency = 0.8,
-			profile         = NACA_2412,
-			surfaces        = {
+			name       = "Wing",
+			position   = {0, 0.05, 0.80},
+			mirrored   = true,
+			length     = 5.5,
+			root_chord = 1.63,
+			tip_chord  = 1.31,
+			dihedral   = 1.73 * DEG,
+			root_angle = 1.5 * DEG,
+			tip_angle  = -1.5 * DEG, // the tips stall last, so the ailerons keep working
+			profile    = NACA_2412,
+			surfaces   = {
 				0 = {control = .Aileron, from = 0.55, to = 0.97, chord = 0.22, up = 20 * DEG, down = 15 * DEG},
 				1 = {control = .Flaps,   from = 0.09, to = 0.53, chord = 0.28, down = 30 * DEG, slotted = true},
 			},
-			strips          = 12,
+			strips     = 12,
 		},
 		1 = {
-			name            = "Horizontal tail",
-			position        = {0, -4.55, 0.10},
-			mirrored        = true,
-			length          = 1.72,
-			root_chord      = 1.15,
-			tip_chord       = 0.80,
-			root_angle      = -2 * DEG,
-			tip_angle       = -2 * DEG,
-			span_efficiency = 0.8,
-			profile         = NACA_0012,
-			surfaces        = {0 = {control = .Elevator, from = 0, to = 1, chord = 0.40, up = 28 * DEG, down = 23 * DEG}},
-			strips          = 4,
+			name       = "Horizontal tail",
+			position   = {0, -4.55, 0.10},
+			mirrored   = true,
+			length     = 1.72,
+			root_chord = 1.15,
+			tip_chord  = 0.80,
+			root_angle = -2 * DEG,
+			tip_angle  = -2 * DEG,
+			profile    = NACA_0012,
+			surfaces   = {0 = {control = .Elevator, from = 0, to = 1, chord = 0.40, up = 28 * DEG, down = 23 * DEG}},
+			strips     = 4,
 		},
 		2 = {
-			name            = "Vertical tail",
-			position        = {0, -4.40, 0.20},
-			length          = 1.55,
-			root_chord      = 1.40,
-			tip_chord       = 0.83,
-			dihedral        = 90 * DEG,
-			sweep           = 35 * DEG,
-			span_efficiency = 0.8,
-			profile         = NACA_0012,
-			surfaces        = {0 = {control = .Rudder, from = 0, to = 1, chord = 0.40, up = 16 * DEG, down = 16 * DEG}},
-			strips          = 5,
+			name       = "Vertical tail",
+			position   = {0, -4.40, 0.20},
+			length     = 1.55,
+			root_chord = 1.40,
+			tip_chord  = 0.83,
+			dihedral   = 90 * DEG,
+			sweep      = 35 * DEG,
+			profile    = NACA_0012,
+			surfaces   = {0 = {control = .Rudder, from = 0, to = 1, chord = 0.40, up = 16 * DEG, down = 16 * DEG}},
+			strips     = 5,
 		},
 	},
 
@@ -78,12 +75,10 @@ CESSNA_172 := Design{
 		10 = {-5.25, -0.06,  0.10,  0.24,  0.12, 2.2, .None},
 	}},
 	engine = {
-		position             = {0, 2.4, -0.1},
-		max_power            = 134_000, // 180 hp
-		max_speed            = 2700 * math.TAU / 60,
-		propeller            = {blades = 2, radius = 0.965, pitch = 1.52, blade_chord = 0.15, inertia = 1.6}, // 76 by 60 inches
-		max_static_thrust    = 2200,
-		propeller_efficiency = 0.8,
+		position  = {0, 2.4, -0.1},
+		max_power = 134_000, // 180 hp
+		max_speed = 2700 * math.TAU / 60,
+		propeller = {blades = 2, radius = 0.965, pitch = 1.52, blade_chord = 0.15, inertia = 1.6}, // 76 by 60 inches
 	},
 
 	wheel_count = 2,
@@ -106,22 +101,6 @@ CESSNA_172 := Design{
 		6 = {"People",            160, {0,  0.30, -0.30}, {0.9, 0.4, 0.9}},
 		7 = {"Seats, instruments", 140, {0,  0.50, -0.30}, {1.0, 1.2, 0.8}},
 		8 = {"Wheels",             85, {0, -0.10, -1.00}, {2.2, 1.2, 0.4}},
-	},
-
-	// Typical published estimates, and everything about rotation is tuned by feel.
-	simple = {
-		wing_area = 16.2,
-		section   = {
-			lift_slope = 5.0, zero_lift_angle = -0.06, stall_angle = 15 * DEG,
-			zero_lift_drag = 0.031, aspect_ratio = 7.45, span_efficiency = 0.8,
-		},
-		reference_airspeed = 60,
-		max_pitch_rate     = 0.8,
-		max_roll_rate      = 1.2,
-		max_yaw_rate       = 0.4,
-		pitch_stability    = 3.0,
-		yaw_stability      = 2.5,
-		rotation_response  = 0.15,
 	},
 }
 

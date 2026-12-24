@@ -10,24 +10,20 @@ Positions are in the plane's axes, x = right, y = forward, z = up, from any poin
 to each other matters. `model_make` finds the center of mass.
 */
 Design :: struct {
-	name:       string,
-	wings:      [MAX_WINGS]Wing, // the first is the main one. Tails are wings too.
-	wing_count: int,
-	body:       Body,
-	engine:     Engine,
-	masses:     [MAX_MASSES]Mass,
-	mass_count: int,
-	wheels:      [MAX_WHEELS]Wheel,
-	wheel_count: int,
+	name:               string,
+	wings:              [MAX_WINGS]Wing, // the first is the main one. Tails are wings too.
+	wing_count:         int,
+	body:               Body,
+	engine:             Engine,
+	masses:             [MAX_MASSES]Mass,
+	mass_count:         int,
+	wheels:             [MAX_WHEELS]Wheel,
+	wheel_count:        int,
 	// m/s, up to where the pilot can move the controls all the way. Beyond it, the air pushes back too hard. 0 for no limit.
 	full_control_speed: f64,
-	flaps_time:   f64, // s, to go all the way out
-	cruise_speed: f64, // m/s, where it should fly straight with nobody touching the ailerons and rudder. 0 to leave it as it is.
-	simple:     Simple, // only for Method.Simple
+	flaps_time:         f64, // s, to go all the way out
+	cruise_speed:       f64, // m/s, where it should fly straight with nobody touching the ailerons and rudder. 0 to leave it as it is.
 }
-
-// Ways to calculate how a plane flies, from old to new, to compare them.
-Method :: enum { Simple, Blade_Elements, Vortices, Propeller, Tuned }
 
 MAX_WINGS    :: 8
 MAX_MASSES   :: 16
@@ -51,7 +47,6 @@ Wing :: struct {
 	dihedral:              f64,    // how much it points up: 0 is level, and 90 degrees is a vertical tail
 	sweep:                 f64,    // how much it points back
 	root_angle, tip_angle: f64,    // how much the front points up, relative to the plane
-	span_efficiency:       f64,    // 0 to 1, 1 is the ideal wing (also "Oswald efficiency")
 	profile:               Profile,
 	surfaces:              [MAX_SURFACES]Control_Surface,
 	strips:                int,    // from root to tip
@@ -103,19 +98,15 @@ Body_Section :: struct {
 Windows :: enum { None, Sides, All }
 
 Engine :: struct {
-	position:             [3]f64, // of the propeller, which pulls forward
-	max_power:            f64, // W, at sea level and at `max_speed`
-	max_speed:            f64, // rad/s
-	propeller:            Propeller,
-
-	// Only for older methods, that don't calculate them from the propeller.
-	max_static_thrust:    f64, // N, standing still
-	propeller_efficiency: f64, // 0 to 1, how much of the power ends up pushing the plane
+	position:  [3]f64, // of the propeller, which pulls forward
+	max_power: f64,    // W, at sea level and at `max_speed`
+	max_speed: f64,    // rad/s
+	propeller: Propeller,
 }
 
 // Turns to the right, as the pilot sees it.
 Propeller :: struct {
-	blades:      int,
+	blades:      int, // 0 if there is no propeller, like on a glider
 	radius:      f64, // m
 	pitch:       f64, // m, how far it would move forward in one turn, if air was solid like wood
 	blade_chord: f64, // m, at the widest
@@ -145,28 +136,26 @@ What the simulation needs, calculated from a Design. Positions are relative to t
 that is what everything turns around.
 */
 Model :: struct {
-	method:          Method,
-	simple:          Simple,
-	center:          [3]f64, // the center of mass, in the axes of the design
-	mass:            f64,
-	inertia:         matrix[3, 3]f64, // how hard it is to turn, around every axis
-	inverse_inertia: matrix[3, 3]f64,
-	strips:          [MAX_STRIPS]Strip,
-	strip_count:     int,
-	main_strips:     int, // how many of them are the main wing: they come first
-	wing_area:       f64, // m², of the main wing
-	wing_span:       f64, // m
-	body:            Body,
-	body_volume:     f64, // m³
-	engine:          Engine,
-	wheels:          [MAX_WHEELS]Model_Wheel,
-	wheel_count:     int,
-	corners:         [MAX_CORNERS][3]f64, // of the body and the wings, to see if they hit something
-	corner_count:    int,
+	center:             [3]f64, // the center of mass, in the axes of the design
+	mass:               f64,
+	inertia:            matrix[3, 3]f64, // how hard it is to turn, around every axis
+	inverse_inertia:    matrix[3, 3]f64,
+	strips:             [MAX_STRIPS]Strip,
+	strip_count:        int,
+	main_strips:        int,    // how many of them are the main wing: they come first
+	wing_area:          f64,    // m², of the main wing
+	wing_span:          f64,    // m
+	body:               Body,
+	body_volume:        f64,    // m³
+	engine:             Engine,
+	wheels:             [MAX_WHEELS]Model_Wheel,
+	wheel_count:        int,
+	corners:            [MAX_CORNERS][3]f64, // of the body and the wings, to see if they hit something
+	corner_count:       int,
 	full_control_speed: f64,
-	flaps_time:      f64,
-	roll_tab:        f64, // what is always added to the controls, see `level_flight`
-	yaw_tab:         f64,
+	flaps_time:         f64,
+	roll_tab:           f64,    // what is always added to the controls, see `level_flight`
+	yaw_tab:            f64,
 }
 
 // A slice of a wing, small enough to have the same air everywhere.
@@ -189,10 +178,8 @@ Strip :: struct {
 	surface_drag:            f64, // multiplied by sin² of its angle
 }
 
-model_make :: proc(design: Design, method := max(Method)) -> (model: Model) {
+model_make :: proc(design: Design) -> (model: Model) {
 	design := design
-	model.method = method
-	model.simple = design.simple
 	masses := design.masses[:design.mass_count]
 	for m in masses {
 		model.mass   += m.mass
@@ -252,7 +239,7 @@ model_make :: proc(design: Design, method := max(Method)) -> (model: Model) {
 	The propeller always turns the plane a bit to the left. Mechanics bend small tabs on the ailerons and the rudder until a
 	plane flies straight at the speed where it's used the most. At other speeds the pilot has to help.
 	*/
-	if method >= .Propeller && design.cruise_speed > 0 {
+	if design.cruise_speed > 0 {
 		if level, ok := level_flight(&model, design.cruise_speed, standard_air(1000)); ok {
 			model.roll_tab, model.yaw_tab = level.roll, level.yaw
 		}
@@ -277,19 +264,6 @@ body_volume :: proc(body: Body) -> (volume: f64) {
 
 @(private="file")
 add_strips :: proc(model: ^Model, wing: Wing, index: int, side: f64) {
-	wing := wing
-	halves := 2.0 if wing.mirrored else 1.0
-	span   := wing.length * halves
-	aspect := span * span / (halves * wing.length * (wing.root_chord + wing.tip_chord) / 2)
-	// Vortices know where a wing ends, and need the profile as if it went on forever.
-	section: Section
-	if model.method >= .Vortices {
-		section = section_make(wing.profile, math.INF_F64, 1)
-		section.lift_drag = wing.profile.lift_drag
-	} else {
-		section = section_make(wing.profile, aspect, wing.span_efficiency)
-	}
-
 	for i in 0..<wing.strips {
 		if model.strip_count == MAX_STRIPS { return }
 		middle := (f64(i) + 0.5) / f64(wing.strips)
@@ -301,21 +275,19 @@ add_strips :: proc(model: ^Model, wing: Wing, index: int, side: f64) {
 			along    = axes.along,
 			chord    = math.lerp(wing.root_chord, wing.tip_chord, middle),
 			width    = wing.length / f64(wing.strips),
-			section  = section,
+			section  = section_make(wing.profile),
 			wing     = index,
 			side     = side,
 		}
 		strip.area     = strip.chord * strip.width
 		strip.to_front = strip.forward * strip.chord / 4
-		if model.method >= .Vortices {
-			/*
-			Only air that goes straight across a wing makes lift. A swept wing meets it at an angle, and so has less of it, and
-			a shorter way from front to back. In a sideslip, the wing that points into the wind then has more lift.
-			*/
-			along := linalg.normalize(strip.along)
-			strip.forward = linalg.normalize(strip.forward - along * linalg.dot(along, strip.forward))
-			strip.chord  *= math.cos(wing.sweep)
-		}
+		/*
+		Only air that goes straight across a wing makes lift. A swept wing meets it at an angle, and so has less of it, and
+		a shorter way from front to back. In a sideslip, the wing that points into the wind then has more lift.
+		*/
+		along := linalg.normalize(strip.along)
+		strip.forward = linalg.normalize(strip.forward - along * linalg.dot(along, strip.forward))
+		strip.chord  *= math.cos(wing.sweep)
 
 		strip.surface = surface_at(wing, i)
 		if strip.surface.control != .None { surface_effect(&strip, strip.surface.chord) }

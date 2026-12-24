@@ -138,7 +138,6 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 	camera   := Camera{near = 0.1}
 	chase_direction: [3]f64
 	last_start: int
-	last_method := sim.method
 	free_camera := false
 	title_age: f64
 	last_tick := time.tick_now()
@@ -173,10 +172,6 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		if .Graphics    in panels { graphics_panel(ui, &graphics) }
 		debug_ui.end(ui)
 		camera.fov_y = math.to_radians(graphics.field_of_view)
-		if last_method != sim.method {
-			last_method = sim.method
-			input.set_lever(controls, Action.Trim, (sim.controls.trim + 1) / 2)
-		}
 		typing := debug_ui.wants_keyboard(ui)
 
 		// The keyboard flies either the camera or the plane, but a joystick always flies the plane.

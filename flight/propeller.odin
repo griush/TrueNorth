@@ -26,7 +26,7 @@ DIRECTIONS :: 8  // where we look at a blade during one turn
 @(private)
 BLADE :: Section{
 	lift_slope = 6.0, zero_lift_angle = -4 * math.RAD_PER_DEG, stall_angle = 10 * math.RAD_PER_DEG,
-	zero_lift_drag = 0.010, lift_drag = 0.008, aspect_ratio = math.INF_F64, span_efficiency = 1,
+	zero_lift_drag = 0.010, lift_drag = 0.008,
 }
 
 // What the propeller does to the plane and to the air.

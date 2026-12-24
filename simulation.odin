@@ -19,7 +19,6 @@ Simulation :: struct {
 	design:            flight.Design,
 	model:             flight.Model, // made from the design: call `simulation_redesign` after changing that
 	made_from:         flight.Design, // what `model` was made from
-	method:            flight.Method,
 	controls:          flight.Controls,
 	previous, current: flight.State,
 	unspent:           f64, // time that has passed but is too short for a step, in seconds
@@ -40,7 +39,6 @@ PLACING_TIME :: 1.0 // s after loading, for the detailed terrain to load, which 
 
 simulation_create :: proc(design: flight.Design, place: Place) -> (sim: Simulation) {
 	sim.design = design
-	sim.method = max(flight.Method) // the newest
 	simulation_redesign(&sim)
 	sim.time   = noon_today(place)
 	simulation_teleport(&sim, place)
@@ -49,20 +47,9 @@ simulation_create :: proc(design: flight.Design, place: Place) -> (sim: Simulati
 
 // The plane keeps flying, with its new shape.
 simulation_redesign :: proc(sim: ^Simulation) {
-	if sim.made_from == sim.design && sim.model.method == sim.method { return }
+	if sim.made_from == sim.design { return }
 	sim.made_from = sim.design
-	sim.model = flight.model_make(sim.design, sim.method)
-}
-
-// Also trims the plane for its current speed, as every method needs another trim. Otherwise it would jump up or down.
-simulation_set_method :: proc(sim: ^Simulation, method: flight.Method) {
-	sim.method = method
-	simulation_redesign(sim)
-	environment := environment_at(sim.current, nil)
-	airspeed    := flight.readings(sim.current, environment.air).airspeed
-	level, ok   := flight.level_flight(&sim.model, airspeed, environment.air) // not if it stands on the ground
-	if ok { sim.controls.trim = level.trim }
-	flight.settle(&sim.current, &sim.model, sim.controls, environment)
+	sim.model     = flight.model_make(sim.design)
 }
 
 // Starts flying at another place, straight and level if the plane can. Its design and the time stay the same.

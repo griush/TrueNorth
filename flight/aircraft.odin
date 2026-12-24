@@ -74,10 +74,10 @@ Forces :: struct {
 	lift, drag, thrust, weight: [3]f64, // N, in world axes. Lift and drag are those of all strips together.
 	ground:                     [3]f64, // N, in world axes, of all wheels together
 	torque:                     [3]f64, // Nm, in body axes, around the center of mass
-	strips:                     [MAX_STRIPS]Strip_Force, // the same order as in the model. Empty for Method.Simple.
+	strips:                     [MAX_STRIPS]Strip_Force, // the same order as in the model
 	stall:                      f64, // how much of the main wing is stalled, 0 to 1
 	wheels:                     [MAX_WHEELS]Contact,
-	propeller:                  Propeller_State, // only for Method.Propeller
+	propeller:                  Propeller_State,
 }
 
 // `controls` is where the surfaces are, so usually `state.surfaces`. `influence` is only for `step`.
@@ -89,52 +89,32 @@ forces :: proc(state: State, model: ^Model, controls: Controls, environment: Env
 		f.torque += linalg.cross(c.point, c.force)
 	}
 	f.ground = linalg.quaternion256_mul_vector3(state.orientation, ground)
-	if model.method == .Simple {
-		simple_forces(&f, state, model, controls, environment)
-		return
-	}
 
 	controls := controls
 	controls.roll += model.roll_tab
 	controls.yaw  += model.yaw_tab
 
 	// The propeller comes first, as the rest of the plane flies in its air.
-	pull: [3]f64
 	velocity, air := velocity_through_air(state, model.engine.position, environment)
-	if model.method >= .Propeller {
+	if model.engine.propeller.blades > 0 {
 		f.propeller = propeller_make(model.engine.propeller, velocity, state.propeller_speed, air.density)
-		pull        = f.propeller.force
 		f.torque   += f.propeller.torque
 		f.torque.y -= engine_torque(model.engine, controls.throttle, air.density)
 		// What spins resists turning its axis, and answers at a right angle to it.
 		f.torque   -= linalg.cross(state.angular_velocity, [3]f64{0, model.engine.propeller.inertia * state.propeller_speed, 0})
-	} else {
-		pull = {0, thrust(model.engine, controls.throttle, velocity.y, air.density), 0}
+		f.torque   += linalg.cross(model.engine.position, f.propeller.force)
 	}
-	f.torque += linalg.cross(model.engine.position, pull)
 
 	lift, drag: [3]f64
-	downwash: [3]f64
-	induced: [MAX_STRIPS][3]f64
-	if model.method >= .Vortices { induced = induced_velocities(state, model, environment, influence) }
+	induced := induced_velocities(state, model, environment, influence)
 	for strip, i in model.strips[:model.strip_count] {
 		velocity, air = velocity_through_air(state, strip.position, environment)
 		velocity -= induced[i]
-		kept := 1.0
-		if model.method >= .Propeller {
-			wash := slipstream(model.engine, &f.propeller, strip.position)
-			if strip.position.y < model.body.position.y - 1 { wash *= behind_body(model) }
-			kept = lift_in_stream(velocity, wash)
-			velocity -= wash
-		}
-		if model.method >= .Tuned { velocity -= air_around_body(strip, velocity) }
-		if model.method == .Blade_Elements && i == model.main_strips {
-			// A wing makes lift by pushing air down, and the tail flies in that air. This is how much, far behind an
-			// ideal wing. An estimate, which Method.Vortices doesn't need.
-			speed := linalg.length(velocity)
-			if speed > 1 { downwash = 4 * lift / (math.PI * air.density * speed * model.wing_span * model.wing_span) }
-		}
-		if strip.position.y < model.strips[0].position.y { velocity += downwash }
+		wash := slipstream(model.engine, &f.propeller, strip.position)
+		if strip.position.y < model.body.position.y - 1 { wash *= behind_body(model) }
+		kept := lift_in_stream(velocity, wash)
+		velocity -= wash
+		velocity -= air_around_body(strip, velocity)
 		s := strip_force(strip, velocity, surface_angle(strip.surface, strip.side, controls), air.density)
 		s.lift        *= kept
 		s.circulation *= kept
@@ -150,17 +130,16 @@ forces :: proc(state: State, model: ^Model, controls: Controls, environment: Env
 	body  := -0.5 * air.density * linalg.length(blown) * blown * model.body.drag_area
 	drag     += body
 	f.torque += linalg.cross(model.body.position, body)
-	if model.method >= .Vortices {
-		// A long body wants to fly sideways. Air pushes on one side of its nose, and on the other side of its tail: together no
-		// force, but a torque, proportional to how much air it moves out of the way. Found by Munk, for airships.
-		LONG_BODY :: 0.85 // 1 if it's infinitely thin, and 0 for a ball
-		across   := [3]f64{velocity.x, 0, velocity.z}
-		f.torque += LONG_BODY * air.density * model.body_volume * velocity.y * linalg.cross([3]f64{0, 1, 0}, -across)
-	}
+
+	// A long body wants to fly sideways. Air pushes on one side of its nose, and on the other side of its tail: together no
+	// force, but a torque, proportional to how much air it moves out of the way. Found by Munk, for airships.
+	LONG_BODY :: 0.85 // 1 if it's infinitely thin, and 0 for a ball
+	across   := [3]f64{velocity.x, 0, velocity.z}
+	f.torque += LONG_BODY * air.density * model.body_volume * velocity.y * linalg.cross([3]f64{0, 1, 0}, -across)
 
 	f.lift   = linalg.quaternion256_mul_vector3(state.orientation, lift)
 	f.drag   = linalg.quaternion256_mul_vector3(state.orientation, drag)
-	f.thrust = linalg.quaternion256_mul_vector3(state.orientation, pull)
+	f.thrust = linalg.quaternion256_mul_vector3(state.orientation, f.propeller.force)
 	f.weight = environment.gravity * model.mass
 	return
 }
@@ -201,7 +180,6 @@ move_surfaces :: proc(state: ^State, model: ^Model, controls: Controls, environm
 	state.surfaces = controls // what isn't mentioned below, follows at once
 	step := dt / max(model.flaps_time, dt)
 	state.surfaces.flaps = now.flaps + clamp(controls.flaps - now.flaps, -step, step)
-	if model.method < .Tuned { return }
 
 	reach := 1.0
 	if speed := linalg.length(state.velocity - environment.air.velocity); model.full_control_speed > 0 && speed > model.full_control_speed {
@@ -233,21 +211,19 @@ step :: proc(state: ^State, model: ^Model, controls: Controls, environment: Envi
 	move_surfaces(state, model, controls, environment, dt)
 	influence: Influence = ---
 	f := forces(state^, model, state.surfaces, environment, &influence)
-	if model.method >= .Vortices {
-		WAKE_LENGTH :: 2 // chords to fly until most of the change is there
-		chord    := model.wing_area / model.wing_span
-		airspeed := linalg.length(state.velocity - environment.air.velocity)
-		circulation_advance(state, model, &f, &influence, dt * max(airspeed, 5) / (WAKE_LENGTH * chord))
-	}
+
+	WAKE_LENGTH :: 2 // chords to fly until most of the change is there
+	chord    := model.wing_area / model.wing_span
+	airspeed := linalg.length(state.velocity - environment.air.velocity)
+	circulation_advance(state, model, &f, &influence, dt * max(airspeed, 5) / (WAKE_LENGTH * chord))
+
 	acceleration := (f.lift + f.drag + f.thrust + f.weight + f.ground) / model.mass + environment.coriolis
 
-	if model.method >= .Propeller {
-		engine := model.engine
+	if model.engine.propeller.blades > 0 {
+		engine  := model.engine
 		density := environment.air.density
 		state.propeller_speed += (engine_torque(engine, controls.throttle, density) - f.propeller.load) / engine.propeller.inertia * dt
 		state.propeller_speed  = max(state.propeller_speed, 0)
-	} else {
-		state.propeller_speed = math.lerp(0.26, 1.0, controls.throttle) * model.engine.max_speed // only to look at
 	}
 
 	// "Semi-implicit Euler": first the velocity, and then the position with the *new* velocity. The other
@@ -264,14 +240,4 @@ step :: proc(state: ^State, model: ^Model, controls: Controls, environment: Envi
 
 	rotation := linalg.quaternion_angle_axis_f64(linalg.length(state.angular_velocity) * dt, linalg.normalize0(state.angular_velocity))
 	state.orientation = linalg.normalize(state.orientation * rotation)
-}
-
-/*
-A propeller turns power into thrust: power = force * speed, so the faster it goes, the less it pulls.
-At low speed that would become infinite, so there it's limited by how much air the propeller can grab.
-Engines need air too, so they weaken with height.
-*/
-thrust :: proc(engine: Engine, throttle, forward_speed, density: f64) -> f64 {
-	from_power := engine.propeller_efficiency * engine.max_power / max(forward_speed, 1)
-	return throttle * min(from_power, engine.max_static_thrust) * density / 1.225
 }

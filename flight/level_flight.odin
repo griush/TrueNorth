@@ -10,6 +10,7 @@ Level_Flight :: struct {
 	trim:            f64,
 	roll, yaw:       f64, // the stick and the rudder
 	throttle:        f64, // more than 1 if the engine is too weak
+	tow:             f64, // only without a propeller: how hard something has to pull at its nose, in parts of its weight
 	propeller_speed: f64, // rad/s
 }
 
@@ -24,9 +25,13 @@ level_flight :: proc(model: ^Model, airspeed: f64, air: Air, flaps := 0.0) -> (l
 	Vector :: [6]f64
 
 	read :: proc(model: ^Model, x: Vector) -> (level: Level_Flight) {
-		level = {angle = x[0], trim = x[1], throttle = x[2], roll = x[3], yaw = x[4], bank = x[5]}
-		// Instead of the throttle we look for the speed of the propeller, as the throttle follows from that.
-		if model.method >= .Propeller { level.propeller_speed = x[2] * model.engine.max_speed }
+		level = {angle = x[0], trim = x[1], roll = x[3], yaw = x[4], bank = x[5]}
+		if model.engine.propeller.blades == 0 {
+			level.tow = x[2]
+		} else {
+			// The throttle follows from the speed of the propeller.
+			level.propeller_speed = x[2] * model.engine.max_speed
+		}
 		return
 	}
 
@@ -36,7 +41,7 @@ level_flight :: proc(model: ^Model, airspeed: f64, air: Air, flaps := 0.0) -> (l
 		state.orientation     = linalg.quaternion_angle_axis_f64(level.angle, {1, 0, 0}) * linalg.quaternion_angle_axis_f64(level.bank, {0, 1, 0})
 		state.propeller_speed = level.propeller_speed
 		environment := Environment{gravity = {0, 0, -GRAVITY}, air = air}
-		if model.method >= .Propeller {
+		if model.engine.propeller.blades > 0 {
 			velocity, _ := velocity_through_air(state^, model.engine.position, environment)
 			load := propeller_make(model.engine.propeller, velocity, level.propeller_speed, air.density).load
 			level.throttle = throttle_for(model.engine, load, air.density)
@@ -44,8 +49,9 @@ level_flight :: proc(model: ^Model, airspeed: f64, air: Air, flaps := 0.0) -> (l
 		controls := Controls{trim = level.trim, throttle = level.throttle, roll = level.roll, yaw = level.yaw, flaps = flaps}
 		settle_circulation(state, model, controls, environment)
 		f := forces(state^, model, controls, environment)
-		total := (f.lift + f.drag + f.thrust + f.weight) / (model.mass * GRAVITY)
-		turn  := f.torque / (model.mass * GRAVITY)
+		tow   := [3]f64{0, level.tow, 0}
+		total := (f.lift + f.drag + f.thrust + f.weight) / (model.mass * GRAVITY) + linalg.quaternion256_mul_vector3(state.orientation, tow)
+		turn  := f.torque / (model.mass * GRAVITY) + linalg.cross(model.engine.position, tow)
 		return {total.y, total.z, turn.x, turn.y, turn.z, total.x}
 	}
 

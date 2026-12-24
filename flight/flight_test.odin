@@ -7,7 +7,7 @@ import "core:testing"
 // A simple wing, not that of any plane.
 @(private="file") P :: Section{
 	lift_slope = 5.0, zero_lift_angle = -0.06, stall_angle = 15 * math.RAD_PER_DEG,
-	zero_lift_drag = 0.031, aspect_ratio = 7.45, span_efficiency = 0.8,
+	zero_lift_drag = 0.031, lift_drag = 0.0534,
 }
 @(private="file") DT :: 1.0 / 120
 @(private="file") DEG :: math.RAD_PER_DEG
@@ -31,6 +31,15 @@ fly :: proc(state: ^State, controls: Controls, seconds: f64, wind: [3]f64 = 0) {
 		environment.air.velocity = wind
 		step(state, &model, controls, environment, DT)
 	}
+}
+
+// Without a propeller, which only turns one way and blows air over the wings, so it also needs no tabs against that.
+@(private="file")
+glider :: proc() -> Model {
+	design := CESSNA_172
+	design.engine.propeller = {}
+	design.cruise_speed     = 0
+	return model_make(design)
 }
 
 // ---- The simulation around aero.odin
@@ -161,9 +170,9 @@ weight_is_where_it_should_be :: proc(t: ^testing.T) {
 
 @(test)
 both_sides_are_the_same :: proc(t: ^testing.T) {
-	model := model_make(CESSNA_172, .Vortices) // a propeller only turns one way
+	model := glider()
 	state := state_make(0, 1, 60)
-	f := forces(state, &model, {throttle = 1, trim = 0.1}, {air = standard_air(0)})
+	f := forces(state, &model, {trim = 0.1}, {air = standard_air(0)})
 	near(t, f.torque.y, 0, 1e-6, "rolling torque")
 	near(t, f.torque.z, 0, 1e-6, "yawing torque")
 	near(t, f.lift.x,   0, 1e-6, "sideways lift")
@@ -200,7 +209,7 @@ performance_matches_the_handbook :: proc(t: ^testing.T) {
 
 	// The handbook's stall speed is without power. With power, the propeller blows over the wing, which helps.
 	slowest, fastest: f64
-	quiet := model_make(CESSNA_172, .Vortices)
+	quiet := glider()
 	for airspeed := 23.0; airspeed < 32; airspeed += 0.5 {
 		if _, ok := level_flight(&quiet, airspeed, air); ok {
 			slowest = airspeed
@@ -302,22 +311,21 @@ survives_any_stick_movement :: proc(t: ^testing.T) {
 	}
 }
 
-// ---- The simple model
+@(test)
+stays_level :: proc(t: ^testing.T) {
+	model := model_make(CESSNA_172)
+	state, controls := level(t, &model, 60)
+	testing.expectf(t, controls.throttle < 1, "it needs %.2f of its throttle at 60 m/s", controls.throttle)
+	fly(&state, controls, 10)
+	testing.expectf(t, abs(state.position.z - 1000) < 2, "it ended at %.1f m instead of 1000 m", state.position.z)
+}
 
 @(test)
-every_method_can_fly_level :: proc(t: ^testing.T) {
-	for method in Method {
-		model := model_make(CESSNA_172, method)
-		air   := standard_air(1000)
-		level, ok := level_flight(&model, 60, air)
-		testing.expectf(t, ok && level.throttle < 1, "%v can't fly level at 60 m/s: %v", method, level)
-
-		state, controls := level_state(&model, level, 60)
-		for _ in 0..<int(10 / DT) {
-			step(&state, &model, controls, {gravity = {0, 0, -GRAVITY}, air = air}, DT)
-		}
-		testing.expectf(t, abs(state.position.z - 1000) < 2, "%v ended at %.1f m instead of 1000 m", method, state.position.z)
-	}
+gliders_need_a_tow :: proc(t: ^testing.T) {
+	model := glider()
+	l, ok := level_flight(&model, 40, standard_air(0))
+	testing.expect(t, ok && l.throttle == 0 && l.propeller_speed == 0, "it should fly level behind another plane")
+	near(t, l.tow, 0.1, 0.03, "tow, compared to its weight")
 }
 
 // ---- vortices.odin
@@ -587,9 +595,10 @@ survives_a_hard_landing :: proc(t: ^testing.T) {
 
 @(test)
 flaps_help_to_fly_slowly :: proc(t: ^testing.T) {
-	model := model_make(CESSNA_172, .Vortices) // without power, as in the handbook
+	model := glider() // without power, as in the handbook
 	slowest :: proc(model: ^Model, flaps: f64) -> f64 {
-		for airspeed := 20.0; airspeed < 32; airspeed += 0.25 {
+		// In small steps, as right at the stall there isn't always an answer.
+		for airspeed := 24.0; airspeed < 32; airspeed += 0.05 {
 			if _, ok := level_flight(model, airspeed, standard_air(0), flaps); ok { return airspeed }
 		}
 		return 0

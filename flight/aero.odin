@@ -41,44 +41,36 @@ lift_coefficient :: proc(section: Section, angle_of_attack: f64) -> f64 {
 /*
 Drag coefficient. `lift` is the lift coefficient at that angle.
 
-The shape of the plane always costs `zero_lift_drag`. Making lift adds "induced drag", because air escapes
-around the wing tips: long thin wings, like a glider's, lose less. A stalled wing is a plate standing in
+The shape of the wing always costs `zero_lift_drag`, and making lift a bit more. A stalled wing is a plate standing in
 the wind instead, approximated by 2 * sin²(angle).
+
+This is not all the drag that lift costs. The rest, "induced drag", comes from how the whole wing moves the air: see
+vortices.odin.
 */
 drag_coefficient :: proc(section: Section, angle_of_attack, lift: f64) -> f64 {
-	induced := (lift * lift) / (math.PI * section.span_efficiency * section.aspect_ratio)
 	stalled := 2 * math.sin(angle_of_attack) * math.sin(angle_of_attack)
-	return math.lerp(induced + section.lift_drag * lift * lift, stalled, stall_amount(section, angle_of_attack)) + section.zero_lift_drag
+	return math.lerp(section.lift_drag * lift * lift, stalled, stall_amount(section, angle_of_attack)) + section.zero_lift_drag
 }
 
-/*
-What the air sees of a strip: its profile, and what is left of it on a wing that ends somewhere.
-*/
+// What the air sees of a strip.
 Section :: struct {
 	lift_slope:      f64, // lift coefficient gained per radian of angle of attack
 	zero_lift_angle: f64, // angle of attack without any lift
 	stall_angle:     f64, // angle of attack where the air lets go of the wing
 	zero_lift_drag:  f64, // drag coefficient without any lift
-	lift_drag:       f64, // what lift adds to it in the profile itself, so without the induced drag
+	lift_drag:       f64, // what lift adds to it, multiplied by the lift coefficient squared
 	pitching_moment: f64,
-	aspect_ratio:    f64, // wingspan² / wing area: long thin wings have a high one
-	span_efficiency: f64,
 }
 
-/*
-Around the tips, air escapes from below the wing to above it, and pushes the air behind the wing down. So a wing always
-flies in air that sinks a bit, and needs a higher angle for the same lift: the shorter, the worse. Here every strip
-gets the same share of it. Method.Vortices calculates it instead, with an infinite `aspect_ratio` here.
-*/
-section_make :: proc(profile: Profile, aspect_ratio, span_efficiency: f64) -> (section: Section) {
-	section.lift_slope      = profile.lift_slope / (1 + profile.lift_slope / (math.PI * span_efficiency * aspect_ratio))
-	section.zero_lift_angle = profile.zero_lift_angle
-	section.stall_angle     = profile.zero_lift_angle + profile.max_lift / section.lift_slope
-	section.zero_lift_drag  = profile.drag
-	section.pitching_moment = profile.pitching_moment
-	section.aspect_ratio    = aspect_ratio
-	section.span_efficiency = span_efficiency
-	return
+section_make :: proc(profile: Profile) -> Section {
+	return {
+		lift_slope      = profile.lift_slope,
+		zero_lift_angle = profile.zero_lift_angle,
+		stall_angle     = profile.zero_lift_angle + profile.max_lift / profile.lift_slope,
+		zero_lift_drag  = profile.drag,
+		lift_drag       = profile.lift_drag,
+		pitching_moment = profile.pitching_moment,
+	}
 }
 
 Strip_Force :: struct {
