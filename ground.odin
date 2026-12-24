@@ -13,7 +13,7 @@ import "forge:gpu"
 import "terrain"
 
 /*
-Real terrain: the whole Earth with little detail, which is part of the game, and region files in `data/`. See package terrain for
+Real terrain: the whole Earth with little detail, which is part of the game, and region files in `data/terrain`. See package terrain for
 how the Earth is divided in tiles.
 
 Each frame we start with the largest tiles, and replace every quarter of them that is close by a more detailed tile, and so on.

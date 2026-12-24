@@ -7,14 +7,14 @@ cd "$(dirname "$0")"
 
 if [ "${1:-}" = test ]; then
 	mkdir -p build
-	for package in flight earth astronomy terrain airports weather; do
+	for package in flight earth astronomy terrain airports weather folders; do
 		odin test $package -collection:forge=forge -out:"build/$(basename $package)_test" -vet -strict-style
 	done
 	exec forge/build.sh test
 fi
 
 if [ "${1:-}" = terrain ]; then
-	mkdir -p build
+	mkdir -p build data/terrain
 	exec odin build tools/terrain -out:build/terrain -vet -strict-style -o:speed
 fi
 
@@ -37,6 +37,10 @@ compile_shader() {
 		-fvk-use-entrypoint-name -fvk-use-scalar-layout -matrix-layout-column-major \
 		-warnings-as-errors all -warnings-disable 41012
 }
+
+# What the game reads when it starts. Terrain is generated, see the README.
+mkdir -p data/devices data/terrain
+cp assets/devices/*.ini data/devices/
 
 mkdir -p build/shaders
 for shader in shaders/*.slang; do

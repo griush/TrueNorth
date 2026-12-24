@@ -10,6 +10,7 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "earth"
+import "folders"
 import "terrain"
 
 // Where ground.odin gets its tiles from: finding the region files, and reading tiles on other threads.
@@ -22,17 +23,19 @@ ground_open_regions :: proc(ground: ^Ground) {
 	assert(world_err == nil, "assets/world.terrain is broken")
 	append(&ground.regions, world)
 
-	files, err := os.read_all_directory_by_path("data", context.temp_allocator)
-	if err != nil { return } // nobody generated any terrain, which is fine
-	for file in files {
-		if !strings.has_suffix(file.name, ".terrain") { continue }
-		region, region_err := terrain.region_open(file.fullpath)
-		if region_err != nil {
-			log.errorf("Cannot use %s: %v", file.fullpath, region_err)
-			continue
+	for folder in folders.terrain() {
+		files, err := os.read_all_directory_by_path(folder, context.temp_allocator)
+		if err != nil { continue } // nobody generated any terrain, which is fine
+		for file in files {
+			if !strings.has_suffix(file.name, ".terrain") { continue }
+			region, region_err := terrain.region_open(file.fullpath)
+			if region_err != nil {
+				log.errorf("Cannot use %s: %v", file.fullpath, region_err)
+				continue
+			}
+			log.infof("Terrain: %s, %d tiles", file.name, len(region.tiles))
+			append(&ground.regions, region)
 		}
-		log.infof("Terrain: %s, %d tiles", file.name, len(region.tiles))
-		append(&ground.regions, region)
 	}
 }
 

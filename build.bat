@@ -8,7 +8,7 @@ cd /d "%~dp0"
 if not exist build\shaders mkdir build\shaders
 
 if "%~1"=="test" (
-	for %%p in (flight earth astronomy terrain airports weather) do (
+	for %%p in (flight earth astronomy terrain airports weather folders) do (
 		odin test %%p -collection:forge=forge -out:build/%%~np_test.exe -vet -strict-style || exit /b 1
 	)
 	call forge\build.bat test
@@ -16,6 +16,7 @@ if "%~1"=="test" (
 )
 
 if "%~1"=="terrain" (
+	if not exist data\terrain mkdir data\terrain
 	odin build tools/terrain -out:build/terrain.exe -vet -strict-style -o:speed
 	exit /b
 )
@@ -36,6 +37,10 @@ shift
 goto next
 
 :build
+rem What the game reads when it starts. Terrain is generated, see the README.
+if not exist data\devices mkdir data\devices
+if not exist data\terrain mkdir data\terrain
+copy /y assets\devices\*.ini data\devices >nul || exit /b 1
 for %%s in (shaders\*.slang) do (
 	call :compile_shader %%s build\shaders\%%~ns.spv
 	if errorlevel 1 exit /b 1

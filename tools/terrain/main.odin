@@ -21,7 +21,7 @@ USAGE :: `Makes terrain for fsim from Copernicus heights, ESA WorldCover ground 
 	terrain <south> <west> <north> <east> <file> [level]
 		Makes a region file. The area is in degrees. Each level more is twice as detailed and up to 4 times as
 		large; the default is 11, with a height every 20 m. Downloads are kept in data/cache.
-		Catalonia: terrain 40.5 0.1 42.9 3.4 data/catalonia.terrain
+		Catalonia: terrain 40.5 0.1 42.9 3.4 data/terrain/catalonia.terrain
 
 	terrain world
 		Makes assets/world.terrain and world_colors.bin, the coarse Earth that is built into the game.

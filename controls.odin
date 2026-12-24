@@ -6,9 +6,10 @@ import "core:math"
 import "core:os"
 import "core:strings"
 import "flight"
+import "folders"
 import "forge:input"
 
-// Everything the player can do with a key, a button or a stick. The files in assets/devices say with which.
+// Everything the player can do with a key, a button or a stick. The files in data/devices say with which.
 Action :: enum {
 	Pitch,    // positive raises the nose
 	Roll,     // positive is right
@@ -44,17 +45,22 @@ ACTION_KINDS := [Action]input.Kind{
 
 FLIGHT_ACTIONS :: bit_set[Action]{.Pitch, .Roll, .Yaw, .Throttle, .Trim, .Brake, .Flaps_Down, .Flaps_Up}
 
-// The devices we know. They are part of the executable, and the player's own changes are in `devices_folder`.
-@(private="file")
-DEVICE_FILES := #load_directory("assets/devices")
-
 controls_create :: proc() -> ^input.State {
 	controls := input.create(ACTION_KINDS)
-	for file in DEVICE_FILES { controls_load(controls, file.name, string(file.data)) }
 
-	folder := devices_folder() or_else ""
+	// The devices we know come first, so that the player's own changes replace them.
+	known: int
+	if folder, ok := folders.data(); ok { known = controls_load_folder(controls, fmt.tprintf("%s/devices", folder)) }
+	if known == 0 { log.error("There are no files in data/devices, so not even the keyboard works. Is the data folder next to the game?") }
+	if folder, ok := devices_folder(); ok { controls_load_folder(controls, folder) }
+	return controls
+}
+
+// Returns how many files there are. None is fine for the player's own folder: they didn't change anything yet.
+@(private="file")
+controls_load_folder :: proc(controls: ^input.State, folder: string) -> (count: int) {
 	files, err := os.read_all_directory_by_path(folder, context.temp_allocator)
-	if err != nil { return controls } // the player didn't change anything yet
+	if err != nil { return }
 	for file in files {
 		if !strings.has_suffix(file.name, ".ini") { continue }
 		data, read_err := os.read_entire_file(file.fullpath, context.temp_allocator)
@@ -63,8 +69,9 @@ controls_create :: proc() -> ^input.State {
 			continue
 		}
 		controls_load(controls, file.fullpath, string(data))
+		count += 1
 	}
-	return controls
+	return
 }
 
 @(private="file")
@@ -74,9 +81,13 @@ controls_load :: proc(controls: ^input.State, name, text: string) {
 
 // Back to how it came with the game, until it's saved. Does nothing for a device that didn't come with it.
 controls_reset :: proc(controls: ^input.State, profile: input.Profile) {
-	id := profile.ids[0]
-	for file in DEVICE_FILES {
-		if input.profile_id(string(file.data)) == id { controls_load(controls, file.name, string(file.data)) }
+	id     := profile.ids[0]
+	folder := folders.data() or_else ""
+	files, _ := os.read_all_directory_by_path(fmt.tprintf("%s/devices", folder), context.temp_allocator)
+	for file in files {
+		if !strings.has_suffix(file.name, ".ini") { continue }
+		data, err := os.read_entire_file(file.fullpath, context.temp_allocator)
+		if err == nil && input.profile_id(string(data)) == id { controls_load(controls, file.name, string(data)) }
 	}
 }
 
@@ -97,11 +108,11 @@ controls_save :: proc(controls: ^input.State, profile: input.Profile) -> (ok: bo
 	return true
 }
 
-// ~/.config/fsim/devices on Linux.
+// The player's own changes.
 @(private="file")
 devices_folder :: proc() -> (folder: string, ok: bool) {
-	config, err := os.user_config_dir(context.temp_allocator)
-	return fmt.tprintf("%s/fsim/devices", config), err == nil
+	folder = folders.settings() or_return
+	return fmt.tprintf("%s/devices", folder), true
 }
 
 flight_controls :: proc(controls: ^input.State, last: flight.Controls) -> flight.Controls {
