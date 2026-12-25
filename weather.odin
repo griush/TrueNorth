@@ -175,12 +175,12 @@ weather_sections :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground,
 	defer if w^ != before { sim.weather_by_hand = true }
 	if .ACTIVE in mu.header(ctx, "Weather", {.EXPANDED}) {
 		from_planet := !sim.weather_by_hand
-		if .CHANGE in mu.checkbox(ctx, "Weather of the planet", &from_planet) { sim.weather_by_hand = !from_planet }
+		if .CHANGE in mu.checkbox(ctx, "Global weather", &from_planet) { sim.weather_by_hand = !from_planet }
 		debug_ui.slider(ui, "Wind",        &w.wind,        0,   30,  "%.1f m/s")
-		debug_ui.slider(ui, "Wind from",   &w.wind_from,   0,   360, "%.0f deg")
-		debug_ui.value(ui, "Waves at sea",  "%.1f m", sea_wave_height(sea_state(w^)))
+		debug_ui.slider(ui, "Wind direction", &w.wind_from, 0,   360, "%.0f deg")
+		debug_ui.value(ui, "Wave height (Hs)", "%.1f m", sea_wave_height(sea_state(w^)))
 		debug_ui.slider(ui, "Turbulence",  &w.gusts,       0,   3,   "%.2f x")
-		debug_ui.slider(ui, "Over hills",  &w.hills,       0,   2,   "%.2f x")
+		debug_ui.slider(ui, "Orographic lift", &w.hills,   0,   2,   "%.2f x")
 		debug_ui.slider(ui, "Thermals",    &w.thermals,    0,   3,   "%.2f x")
 		if .CHANGE in debug_ui.slider(ui, "Temperature", &w.temperature, -40, 50, "%.0f C") {
 			sim.snow_warmer = w.temperature - simulation_planet_temperature(sim)
@@ -188,9 +188,9 @@ weather_sections :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground,
 		debug_ui.slider(ui, "Pressure",    &w.pressure,    930, 1060, "%.0f hPa", 0.01)
 		at   := earth.location(sim.current.position)
 		line := weather.snow_line(&sim.snow, weather.direction(at.latitude, at.longitude)) + sim.snow_warmer / weather.LAPSE
-		debug_ui.value(ui, "Snow above", "%.0f m", max(line, 0))
+		debug_ui.value(ui, "Snow line", "%.0f m", max(line, 0))
 		mu.layout_row(ctx, {165, -1})
-		normal := .SUBMIT in mu.button(ctx, "Back to normal")
+		normal := .SUBMIT in mu.button(ctx, "Reset")
 		calm   := .SUBMIT in mu.button(ctx, "Calm and clear")
 		if normal || calm {
 			w^ = weather.NORMAL if normal else weather.CALM
@@ -203,13 +203,13 @@ weather_sections :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground,
 		c := &w.clouds
 		debug_ui.dropdown(ui, "Kind", &c.kind, CLOUD_NAMES)
 		debug_ui.slider(ui, "Cover",      &c.cover,      0,   1,      "%.2f")
-		debug_ui.slider(ui, "Start at",   &c.base,       100, 5000,   "%.0f m")
+		debug_ui.slider(ui, "Cloud base", &c.base,       100, 5000,   "%.0f m")
 		debug_ui.slider(ui, "Thickness",  &c.thickness,  100, 3000,   "%.0f m")
-		debug_ui.slider(ui, "Thin, high", &c.high,       0,   1,      "%.2f")
+		debug_ui.slider(ui, "Cirrus",     &c.high,       0,   1,      "%.2f")
 		debug_ui.slider(ui, "Visibility", &w.visibility, 2,   220,    "%.0f km", 0.001)
 		mu.layout_row(ctx, {-1})
 	}
-	if .ACTIVE in mu.header(ctx, "Air at the plane") {
+	if .ACTIVE in mu.header(ctx, "Local atmosphere") {
 		s   := surroundings_at(sim, ground, sim.current.position)
 		air := weather.air_at(w^, s)
 		level := air.velocity
@@ -218,17 +218,17 @@ weather_sections :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground,
 		from  := math.mod(math.to_degrees(math.atan2(-level.x, -level.y)) + 360, 360)
 		debug_ui.value(ui, "Wind",         "%.1f m/s (%.0f kt)", speed, speed * KNOTS)
 		debug_ui.value(ui, "    From",     "%.0f deg", from)
-		debug_ui.value(ui, "Up and down",  "%+.1f m/s", air.velocity.z)
-		debug_ui.value(ui, "    By hills", "%+.1f m/s", air.hills.z)
+		debug_ui.value(ui, "Vertical wind", "%+.1f m/s", air.velocity.z)
+		debug_ui.value(ui, "    Orographic", "%+.1f m/s", air.hills.z)
 		debug_ui.value(ui, "    Thermal",  "%+.1f m/s", air.thermal)
 		debug_ui.value(ui, "    Gust",     "%+.1f m/s", air.gust.z)
 		debug_ui.value(ui, "Temperature",  "%.1f C", air.temperature - 273.15)
 		debug_ui.value(ui, "Pressure",     "%.0f hPa", air.pressure / 100)
 		thin := weather.density_height(air.density)
-		debug_ui.value(ui, "As thin as at", "%.0f m (%.0f ft)", thin, thin * FEET) // the density altitude
+		debug_ui.value(ui, "Density altitude", "%.0f m (%.0f ft)", thin, thin * FEET)
 	}
-	if .ACTIVE in mu.header(ctx, "Show the air", {.EXPANDED}) {
-		mu.checkbox(ctx, "Arrows of the wind", &view.arrows)
+	if .ACTIVE in mu.header(ctx, "Visualization", {.EXPANDED}) {
+		mu.checkbox(ctx, "Wind vectors", &view.arrows)
 		mu.checkbox(ctx, "Thermals", &view.thermals)
 		if .CHANGE in debug_ui.slider(ui, "Spacing", &view.spacing, 10, 1000, "%.0f m") { view.points = {} }
 	}

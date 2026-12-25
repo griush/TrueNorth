@@ -150,13 +150,13 @@ flight_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, vie
 
 			debug_ui.value(ui, "Airspeed",        "%.1f m/s (%.0f kt)", r.airspeed, r.airspeed * KNOTS)
 			over_ground := linalg.length(state.velocity - earth.axes(state.position).up * climb)
-			debug_ui.value(ui, "Over the ground", "%.1f m/s (%.0f kt)", over_ground, over_ground * KNOTS)
-			debug_ui.value(ui, "Altitude",        "%.0f m (%.0f ft)", altitude, altitude * FEET)
-			debug_ui.value(ui, "Above ground",    "%.0f m (%.0f ft)", above_ground, above_ground * FEET)
-			debug_ui.value(ui, "Climb",           "%+.1f m/s (%+.0f ft/min)", climb, climb * FEET * 60)
+			debug_ui.value(ui, "Ground speed",    "%.1f m/s (%.0f kt)", over_ground, over_ground * KNOTS)
+			debug_ui.value(ui, "Altitude MSL",    "%.0f m (%.0f ft)", altitude, altitude * FEET)
+			debug_ui.value(ui, "Height AGL",      "%.0f m (%.0f ft)", above_ground, above_ground * FEET)
+			debug_ui.value(ui, "Vertical speed",  "%+.1f m/s (%+.0f ft/min)", climb, climb * FEET * 60)
 			debug_ui.value(ui, "Angle of attack", "%.1f deg%s", math.to_degrees(r.angle_of_attack), "  STALL" if is_stalled(f, r) else "")
 			debug_ui.value(ui, "Sideslip",        "%.1f deg", math.to_degrees(r.sideslip))
-			debug_ui.value(ui, "G force",         "%.1f", felt / weight)
+			debug_ui.value(ui, "Load factor",     "%.1f g", felt / weight)
 			debug_ui.value(ui, "Throttle",        "%.0f %%", sim.controls.throttle * 100)
 			debug_ui.value(ui, "Propeller",       "%.0f rpm", state.propeller_speed * 60 / math.TAU)
 			debug_ui.value(ui, "Trim",            "%+.0f %%", sim.controls.trim * 100)
@@ -165,11 +165,11 @@ flight_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, vie
 		}
 
 		if .ACTIVE in mu.header(ctx, "Forces", {.EXPANDED}) {
-			mu.checkbox(ctx, "Show arrows", &view.visible)
-			mu.checkbox(ctx, "Show strips of the wings", &view.strips)
-			mu.checkbox(ctx, "Show the wake", &view.wake)
-			mu.checkbox(ctx, "Show the air at the tail", &view.air)
-			debug_ui.slider(ui, "Arrow size", &view.size, 1, 30, "%.0f m")
+			mu.checkbox(ctx, "Force vectors", &view.visible)
+			mu.checkbox(ctx, "Blade elements", &view.strips)
+			mu.checkbox(ctx, "Trailing vortices", &view.wake)
+			mu.checkbox(ctx, "Downwash at the tail", &view.air)
+			debug_ui.slider(ui, "Vector scale", &view.size, 1, 30, "%.0f m")
 			for force, name in plane_forces(f) {
 				mu.layout_row(ctx, {12, debug_ui.NAME_WIDTH - 12 - ctx.style.spacing, -1})
 				mu.draw_rect(ctx, mu.layout_next(ctx), ui_color(FORCE_COLORS[name]))
@@ -199,26 +199,26 @@ design_section :: proc(ui: ^debug_ui.State, sim: ^Simulation) {
 			debug_ui.slider(ui, "Length",     &wing.length,     0.3,  15,  "%.2f m")
 			debug_ui.slider(ui, "Root chord", &wing.root_chord, 0.1,  4,   "%.2f m")
 			debug_ui.slider(ui, "Tip chord",  &wing.tip_chord,  0.1,  4,   "%.2f m")
-			debug_ui.slider(ui, "Root angle", &wing.root_angle, -10,  10,  "%.1f deg", DEG)
-			debug_ui.slider(ui, "Tip angle",  &wing.tip_angle,  -10,  10,  "%.1f deg", DEG)
+			debug_ui.slider(ui, "Root incidence", &wing.root_angle, -10,  10,  "%.1f deg", DEG)
+			debug_ui.slider(ui, "Tip incidence",  &wing.tip_angle,  -10,  10,  "%.1f deg", DEG)
 			debug_ui.slider(ui, "Dihedral",   &wing.dihedral,   -20,  90,  "%.1f deg", DEG)
 			debug_ui.slider(ui, "Sweep",      &wing.sweep,      -30,  60,  "%.1f deg", DEG)
-			debug_ui.slider(ui, "Max lift",   &wing.profile.max_lift, 0.5, 3,   "%.2f")
-			debug_ui.slider(ui, "Drag",       &wing.profile.drag,     0,   0.1, "%.4f")
+			debug_ui.slider(ui, "CL max",     &wing.profile.max_lift, 0.5, 3,   "%.2f")
+			debug_ui.slider(ui, "CD0",        &wing.profile.drag,     0,   0.1, "%.4f")
 		}
 	}
-	if .ACTIVE in mu.treenode(ctx, "Engine and body") {
+	if .ACTIVE in mu.treenode(ctx, "Engine and fuselage") {
 		debug_ui.slider(ui, "Max power",  &d.engine.max_power,         0, 500_000, "%.0f W")
 		debug_ui.slider(ui, "Max speed",  &d.engine.max_speed,         500, 8000,  "%.0f rpm", 60 / math.TAU)
 		debug_ui.slider(ui, "Propeller radius", &d.engine.propeller.radius, 0.2, 3, "%.2f m")
 		debug_ui.slider(ui, "Propeller pitch",  &d.engine.propeller.pitch,  0.1, 5, "%.2f m")
-		debug_ui.slider(ui, "Blade width",      &d.engine.propeller.blade_chord, 0.03, 0.5, "%.2f m")
-		debug_ui.slider(ui, "Front drag", &d.body.drag_area.y,         0, 3,       "%.2f m2")
-		debug_ui.slider(ui, "Side drag",  &d.body.drag_area.x,         0, 10,      "%.2f m2")
+		debug_ui.slider(ui, "Blade chord",      &d.engine.propeller.blade_chord, 0.03, 0.5, "%.2f m")
+		debug_ui.slider(ui, "Frontal CdA",      &d.body.drag_area.y,   0, 3,       "%.2f m2")
+		debug_ui.slider(ui, "Lateral CdA",      &d.body.drag_area.x,   0, 10,      "%.2f m2")
 	}
 	if .ACTIVE in mu.treenode(ctx, "Controls") {
-		debug_ui.slider(ui, "Full up to", &d.full_control_speed, 0, 300, "%.0f m/s")
-		debug_ui.slider(ui, "Flaps take", &d.flaps_time,         0, 30,  "%.0f s")
+		debug_ui.slider(ui, "Full deflection",  &d.full_control_speed, 0, 300, "up to %.0f m/s")
+		debug_ui.slider(ui, "Flap travel time", &d.flaps_time,         0, 30,  "%.0f s")
 	}
 	if .ACTIVE in mu.treenode(ctx, "Wheels") {
 		for &wheel in d.wheels[:d.wheel_count] {
@@ -230,7 +230,7 @@ design_section :: proc(ui: ^debug_ui.State, sim: ^Simulation) {
 			debug_ui.slider(ui, "    Travel",  &wheel.travel,     0.03, 1,    "%.2f m")
 		}
 	}
-	if .ACTIVE in mu.treenode(ctx, "Masses") {
+	if .ACTIVE in mu.treenode(ctx, "Mass and balance") {
 		for &m in d.masses[:d.mass_count] {
 			mu.label(ctx, m.name)
 			debug_ui.slider(ui, "    Mass",    &m.mass,       1,  1000, "%.0f kg")

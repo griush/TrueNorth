@@ -128,7 +128,7 @@ model_details :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, mo
 	for v, i in model.versions {
 		count := 0
 		for part in model.parts[v.first_part:][:v.part_count] { count += int(part.index_count) / 3 }
-		debug_ui.value(ui, fmt.tprintf("Version %d", i), "%d triangles", count)
+		debug_ui.value(ui, fmt.tprintf("LOD %d", i), "%d triangles", count)
 	}
 
 	mu.label(ctx, "Materials")
@@ -152,7 +152,7 @@ model_details :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, mo
 		place(models, sim, ground, first, count)
 	}
 	if .SUBMIT in mu.button(ctx, "None")       { clear(&models.placed) }
-	debug_ui.slider(ui, "Version", &inspector.version, 0, 2, "%.0f")
+	debug_ui.slider(ui, "LOD", &inspector.version, 0, 2, "%.0f")
 }
 
 @(private="file")
@@ -169,10 +169,10 @@ material_details :: proc(ui: ^debug_ui.State, models: ^Models, p: ^Loaded_Pack, 
 	mu.layout_row(ctx, {-1})
 	entry_button(ctx, p^, inspector.source, material.color, inspector)
 	if material.normal != 0 { entry_button(ctx, p^, inspector.source, material.normal, inspector) }
-	debug_ui.value(ui, "Average color", "%.2f, %.2f, %.2f", material.average.r, material.average.g, material.average.b)
-	if material.cut > 0 { debug_ui.value(ui, "Holes", "where alpha is less than %.2f", material.cut) }
+	debug_ui.value(ui, "Average albedo", "%.2f, %.2f, %.2f", material.average.r, material.average.g, material.average.b)
+	if material.cut > 0 { debug_ui.value(ui, "Alpha cutoff", "%.2f", material.cut) }
 	if material.repeats > 0 {
-		debug_ui.value(ui, "For the ground", "%.1f m, up to %.0f m from far away", UNIT_SIZE / material.repeats, UNIT_SIZE / material.repeats * power_of_4(material.largest))
+		debug_ui.value(ui, "Tiling", "%.1f m, up to %.0f m at a distance", UNIT_SIZE / material.repeats, UNIT_SIZE / material.repeats * power_of_4(material.largest))
 	}
 	power_of_4 :: proc(n: f32) -> f32 { return f32(uint(1) << uint(2 * n)) }
 }

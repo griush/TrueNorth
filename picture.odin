@@ -81,57 +81,57 @@ graphics_panel :: proc(ui: ^debug_ui.State, g: ^Graphics) {
 	ctx := &ui.ctx
 	if mu.window(ctx, "Graphics", {900, 20, 340, 790}, {.NO_CLOSE}) {
 		if .ACTIVE in mu.header(ctx, "Camera", {.EXPANDED}) {
-			if debug_ui.dropdown(ui, "Seen by", &g.view, VIEW_NAMES) { g.look = LOOKS[g.view] }
+			if debug_ui.dropdown(ui, "Preset", &g.view, VIEW_NAMES) { g.look = LOOKS[g.view] }
 			debug_ui.slider(ui, "Field of view", &g.field_of_view, 2, 110, "%.0f deg")
 			mu.layout_row(ctx, {-1})
 		}
 		if .ACTIVE in mu.header(ctx, "Quality", {.EXPANDED}) {
 			debug_ui.dropdown(ui, "Resolution", &g.resolution, RESOLUTION_NAMES)
-			debug_ui.slider(ui, "Terrain detail", &g.terrain_detail, 0.5, 1.5, "%.2f x")
-			debug_ui.slider(ui, "Forests", &g.forests, 0, 2, "%.2f x")
+			debug_ui.slider(ui, "Terrain LOD", &g.terrain_detail, 0.5, 1.5, "%.2f x")
+			debug_ui.slider(ui, "Tree distance", &g.forests, 0, 2, "%.2f x")
 			mu.layout_row(ctx, {-1})
-			mu.checkbox(ctx, "Shadows of the terrain", &g.terrain_shadows)
-			mu.checkbox(ctx, "Shadow of the plane",    &g.plane_shadows)
-			mu.checkbox(ctx, "Shadows of trees",       &g.tree_shadows)
-			mu.checkbox(ctx, "Smooth edges (anti-aliasing)", &g.antialias)
-			mu.checkbox(ctx, "Glow around lights (bloom)",   &g.show_bloom)
-			mu.checkbox(ctx, "Ambient occlusion (SSAO)",     &g.show_corners)
+			mu.checkbox(ctx, "Terrain shadows", &g.terrain_shadows)
+			mu.checkbox(ctx, "Aircraft shadow", &g.plane_shadows)
+			mu.checkbox(ctx, "Tree shadows",    &g.tree_shadows)
+			mu.checkbox(ctx, "Anti-aliasing (TAA)",      &g.antialias)
+			mu.checkbox(ctx, "Bloom",                    &g.show_bloom)
+			mu.checkbox(ctx, "Ambient occlusion (SSAO)", &g.show_corners)
 		}
 		if .ACTIVE in mu.header(ctx, "Effects", {.EXPANDED}) {
 			if .ACTIVE in mu.treenode(ctx, "Exposure", {.EXPANDED}) {
-				debug_ui.slider(ui, "Brightness", &g.exposure, -5, 5, "%+.1f stops")
+				debug_ui.slider(ui, "Compensation", &g.exposure, -5, 5, "%+.1f EV")
 				mu.layout_row(ctx, {-1})
-				mu.checkbox(ctx, "Adapt to the light", &g.automatic)
+				mu.checkbox(ctx, "Auto exposure", &g.automatic)
 				if g.automatic {
-					debug_ui.slider(ui, "How much",      &g.adaptation, 0,    1,  "%.2f")
-					debug_ui.slider(ui, "To brighter",   &g.brighter,   0.05, 5,  "%.1f s")
-					debug_ui.slider(ui, "To darker",     &g.darker,     0.05, 20, "%.1f s")
-					debug_ui.slider(ui, "By region",     &g.local,      0,    1,  "%.2f")
-					debug_ui.slider(ui, "Gray at night", &g.night,      0,    1,  "%.2f")
+					debug_ui.slider(ui, "Strength",         &g.adaptation, 0,    1,  "%.2f")
+					debug_ui.slider(ui, "Light adaptation", &g.brighter,   0.05, 5,  "%.1f s")
+					debug_ui.slider(ui, "Dark adaptation",  &g.darker,     0.05, 20, "%.1f s")
+					debug_ui.slider(ui, "Local exposure",   &g.local,      0,    1,  "%.2f")
+					debug_ui.slider(ui, "Night desat.",     &g.night,      0,    1,  "%.2f")
 				}
 				mu.layout_row(ctx, {-1})
 			}
-			if .ACTIVE in mu.treenode(ctx, "Colors", {.EXPANDED}) {
-				debug_ui.dropdown(ui, "Light curve", &g.curve, CURVE_NAMES)
-				debug_ui.slider(ui, "Satellite", &g.tint,      0,   1, "%.2f")
-				debug_ui.slider(ui, "Contrast", &g.contrast,   0.5, 2, "%.2f")
-				debug_ui.slider(ui, "Color",    &g.saturation, 0,   2, "%.2f")
-				debug_ui.slider(ui, "Warmth",   &g.warmth,     -1,  1, "%+.2f")
+			if .ACTIVE in mu.treenode(ctx, "Color grading", {.EXPANDED}) {
+				debug_ui.dropdown(ui, "Tone mapper", &g.curve, CURVE_NAMES)
+				debug_ui.slider(ui, "Satellite tint", &g.tint,    0,   1, "%.2f")
+				debug_ui.slider(ui, "Contrast",    &g.contrast,   0.5, 2, "%.2f")
+				debug_ui.slider(ui, "Saturation",  &g.saturation, 0,   2, "%.2f")
+				debug_ui.slider(ui, "Temperature", &g.warmth,     -1,  1, "%+.2f")
 				mu.layout_row(ctx, {-1})
 			}
 			if .ACTIVE in mu.treenode(ctx, "Light", {.EXPANDED}) {
-				debug_ui.slider(ui, "Sunbeams", &g.beams, 0, 20, "%.1f x")
+				debug_ui.slider(ui, "God rays", &g.beams, 0, 20, "%.1f x")
 				if g.show_bloom { debug_ui.slider(ui, "Bloom", &g.bloom, 0, 0.5, "%.3f") }
 				if g.show_bloom && g.view == .Camera {
-					debug_ui.slider(ui, "Blades",    &g.blades,    3, 12, "%.0f")
-					debug_ui.slider(ui, "Roundness", &g.roundness, 0, 1,  "%.2f")
+					debug_ui.slider(ui, "Aperture blades", &g.blades,    3, 12, "%.0f")
+					debug_ui.slider(ui, "Blade curvature", &g.roundness, 0, 1,  "%.2f")
 				}
 				if g.show_corners { debug_ui.slider(ui, "SSAO", &g.corners, 0, 2, "%.2f") }
-				debug_ui.slider(ui, "Dark corners", &g.vignette, 0, 1, "%.2f")
+				debug_ui.slider(ui, "Vignette", &g.vignette, 0, 1, "%.2f")
 				mu.layout_row(ctx, {-1})
 			}
 		}
-		if .SUBMIT in mu.button(ctx, "Back to normal") { g^ = graphics_default() }
+		if .SUBMIT in mu.button(ctx, "Reset") { g^ = graphics_default() }
 	}
 }
 
@@ -263,7 +263,7 @@ picture_draw :: proc(p: ^Picture, frame: gpu.Frame, image: gpu.Texture, size: [2
 	if constants.strength > 0 {
 		gpu.cmd_time(cmd, "Bloom")
 		constants.bloom = bloom_draw(&p.bloom, cmd, image, size, g)
-		gpu.cmd_time(cmd, "Picture")
+		gpu.cmd_time(cmd, "Tone mapping")
 	}
 	draw_full_screen(cmd, p.meter_pipeline, &constants, METER_SIZE, p.meter)
 	draw_full_screen(cmd, p.blur_pipeline,  &constants, METER_SIZE, p.regions)

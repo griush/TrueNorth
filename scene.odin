@@ -309,7 +309,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	gpu.cmd_time(cmd, "Waves")
 	constants.sea = sea_update(&scene.sea, frame, constants, camera, view.time, view.sea, view.dt)
 
-	gpu.cmd_time(cmd, "Air")
+	gpu.cmd_time(cmd, "Atmosphere")
 	air_update(&scene.air, frame, &constants, frame_address, real_camera, camera.position, view.jumped)
 	copy(gpu.buffer_bytes(scene.device, buffer), mem.ptr_to_bytes(&constants))
 
@@ -380,7 +380,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 
 	gpu.cmd_end_rendering(cmd)
 
-	gpu.cmd_time(cmd, "Edges")
+	gpu.cmd_time(cmd, "TAA")
 	image := scene.picture.image
 	if view.graphics.antialias {
 		plane_constants.vertices = 0
