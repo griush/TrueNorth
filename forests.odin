@@ -77,7 +77,7 @@ TREE_SHADOW_DEPTH  :: 3000.0            // as in frame.slang
 @(private="file") VIEW_MIPMAPS   :: 5
 @(private="file") IMAGES_SIZE    :: [2]int{VIEWS * VIEW_PIXELS, VIEWS * VIEW_PIXELS}
 @(private="file") VERSIONS       :: 3
-@(private="file") MAX_KINDS      :: 16
+MAX_KINDS                         :: 16
 @(private="file") MAX_AREAS      :: 12
 @(private="file") IMPOSTORS      :: MAX_KINDS * VERSIONS
 @(private="file") SHADOWS        :: IMPOSTORS + 1
@@ -229,15 +229,7 @@ forests_create :: proc(f: ^Forest_Renderer, device: ^gpu.Device, models: ^Models
 	f.plants, _ = asset_read("earth/plants.txt", "all trees grow everywhere")
 	f.areas, wrong_line = vegetation.parse(string(f.plants))
 	if wrong_line != 0 { log.errorf("data/earth/plants.txt has a mistake in line %d, so all trees grow everywhere", wrong_line) }
-	for model, i in models.list {
-		if !vegetation.has_tag(model.tags, "tree") { continue }
-		if len(f.kinds) == MAX_KINDS {
-			log.warnf("Forests can't have more than %d models of trees", MAX_KINDS)
-			break
-		}
-		append(&f.kinds, Tree_Kind{model = i})
-	}
-	if len(f.kinds) == 0 { log.warn("There are no trees, as no model in data/packs has that tag") }
+	forests_find(f, models)
 
 	total := IMPOSTORS * MOST_NEAR + MOST_IMPOSTORS
 	f.lights   = gpu.buffer_create(device, total * size_of(Tree_Light), gpu_only = true) or_return
@@ -249,6 +241,26 @@ forests_create :: proc(f: ^Forest_Renderer, device: ^gpu.Device, models: ^Models
 	for &buffer in f.buffers     { buffer = gpu.buffer_create(device, size_of(Forest_Memory)) or_return }
 	for &m      in f.shadow_maps { m = gpu.texture_create(device, {size = TREE_SHADOW_PIXELS, format = .D32_Float}) or_return }
 	return nil
+}
+
+// Which models are trees. Again when the packs change, and then the graphics card must be done with the old ones.
+forests_find :: proc(f: ^Forest_Renderer, models: ^Models) {
+	for kind in f.kinds {
+		if !kind.has_images { continue }
+		gpu.texture_destroy(f.device, kind.color)
+		gpu.texture_destroy(f.device, kind.normal)
+	}
+	clear(&f.kinds)
+	f.shadows = {} // draws them again
+	for model, i in models.list {
+		if !vegetation.has_tag(model.tags, "tree") { continue }
+		if len(f.kinds) == MAX_KINDS {
+			log.warnf("Forests can't have more than %d models of trees", MAX_KINDS)
+			break
+		}
+		append(&f.kinds, Tree_Kind{model = i})
+	}
+	if len(f.kinds) == 0 { log.warn("There are no trees, as no model in data/packs has that tag") }
 }
 
 forests_destroy :: proc(f: ^Forest_Renderer) {

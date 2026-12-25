@@ -7,7 +7,7 @@ import "forge:debug_ui"
 import "pack"
 import mu "vendor:microui"
 
-// What the panel shows. Later it will also change packs.
+// What the panel shows. See pack_editor.odin for how it changes packs.
 Inspector :: struct {
 	source:  int, // in `Models.packs`
 	id:      u32, // of the entry in that pack. 0 is nothing.
@@ -15,16 +15,12 @@ Inspector :: struct {
 }
 
 // Everything that is in the packs: on the left a list, and on the right what we know about one of those things.
-models_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, models: ^Models, inspector: ^Inspector) {
+models_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, models: ^Models, forests: ^Forest_Renderer, editor: ^Pack_Editor) {
 	ctx := &ui.ctx
+	inspector := &editor.inspector
 	visible := mu.window(ctx, "Asset packs", {740, 40, 640, 640}, {.NO_CLOSE}) // ends by itself where this procedure does
 	if !visible { return }
-	if len(models.packs) == 0 {
-		mu.layout_row(ctx, {-1})
-		mu.label(ctx, "There are no packs in data/packs")
-		return
-	}
-
+	pack_editor_status(ctx, editor)
 	mu.layout_row(ctx, {240, -1}, -1)
 	mu.begin_panel(ctx, "list")
 	for p, source in models.packs {
@@ -35,12 +31,25 @@ models_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, mod
 		entry_list(ctx, p, source, .Model,    "Models",    inspector)
 		entry_list(ctx, p, source, .Material, "Materials", inspector)
 		entry_list(ctx, p, source, .Texture,  "Textures",  inspector)
+		mu.layout_row(ctx, {-1})
+		if .SUBMIT in mu.button(ctx, "Add a model...") { pack_editor_start_adding(editor, p.name) }
 	}
+	mu.layout_row(ctx, {-1})
+	if .SUBMIT in mu.button(ctx, "Add a model to a new pack...") { pack_editor_start_adding(editor, "") }
 	mu.end_panel(ctx)
 
 	mu.begin_panel(ctx, "details")
 	defer mu.end_panel(ctx)
 	mu.layout_row(ctx, {-1})
+	if inspector.id != 0 { editor.adding = false } // somebody chose something from the list
+	if editor.adding {
+		pack_editor_add_form(ui, editor, forests)
+		return
+	}
+	if inspector.source >= len(models.packs) {
+		mu.text(ctx, "There are no packs in data/packs. Make one by adding a model.")
+		return
+	}
 	p := &models.packs[inspector.source]
 	index, found := p.by_id[inspector.id]
 	if !found {
@@ -55,9 +64,9 @@ models_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, mod
 	case .Texture:  texture_details(ui, models, p, inspector)
 	}
 	debug_ui.value(ui, "In the file", "%.1f kB, %.1f kB without compression", f64(entry.stored_size) / 1000, f64(entry.size) / 1000)
-	if entry.tags.size > 0 { debug_ui.value(ui, "Tags", "%s", pack.text(p.pack, entry.tags)) }
 	mu.label(ctx, "Made by")
 	mu.text(ctx, pack.text(p.pack, entry.notice))
+	pack_editor_change_form(ui, editor, forests, p^, entry)
 }
 
 @(private="file")
@@ -112,9 +121,8 @@ model_details :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, mo
 	}
 
 	ctx   := &ui.ctx
-	index := -1
-	for m, i in models.list { if m.source == inspector.source && m.id == inspector.id { index = i } }
-	if index < 0 || !loaded_or_label(ctx, model_use(models, index)) { return }
+	index, found := models_find(models, models.packs[inspector.source].name, inspector.id)
+	if !found || !loaded_or_label(ctx, model_use(models, index)) { return }
 	model := models.list[index]
 	debug_ui.value(ui, "Size", "%.1f x %.1f x %.1f m", model.size.x, model.size.y, model.size.z)
 	for v, i in model.versions {
@@ -134,7 +142,15 @@ model_details :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, mo
 	mu.label(ctx, "In front of the plane")
 	mu.layout_row(ctx, {110, 110, -1})
 	if .SUBMIT in mu.button(ctx, "This one")   { place(models, sim, ground, index, 1) }
-	if .SUBMIT in mu.button(ctx, "All models") { place(models, sim, ground, 0, len(models.list)) }
+	if .SUBMIT in mu.button(ctx, "All of it") {
+		first, count := -1, 0
+		for m, i in models.list {
+			if m.source != inspector.source { continue }
+			if first < 0 { first = i }
+			count += 1
+		}
+		place(models, sim, ground, first, count)
+	}
 	if .SUBMIT in mu.button(ctx, "None")       { clear(&models.placed) }
 	debug_ui.slider(ui, "Version", &inspector.version, 0, 2, "%.0f")
 }

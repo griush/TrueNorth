@@ -35,6 +35,9 @@ Import_Options :: struct {
 	details:       [3]Detail,
 	pixels:        int, // the largest width and height of images
 	leaves_pixels: int, // more, as one image has many of them
+	scale:         f32, // for files that are not in meters
+	name:          string, // instead of the one in the file
+	author:        string, // the same. Who made it, and what others may do with it.
 }
 
 // How many triangles a version of a model can have.
@@ -44,14 +47,23 @@ IMPORT_NORMAL :: Import_Options{
 	details       = {{22_000, 6_000}, {8_000, 1_600}, {2_500, 400}},
 	pixels        = 1024,
 	leaves_pixels = 2048,
+	scale         = 1,
 }
 
 @(private="file")
 _add_gltf :: proc(b: ^Builder, path, tags: string, options: Import_Options) -> (problem: Problem) {
 	source := _gltf_open(path) or_return
 	models := _gltf_models(source) or_return
-	notice := source.asset.copyright
-	if notice == "" { return `it doesn't say who made it. Write that in "copyright" when exporting it.` }
+	extras := source.asset.extras
+	notice := options.author
+	if notice == "" { notice = source.asset.copyright }
+	if notice == "" && extras.author != "" { notice = fmt.aprintf("%s, %s, %s", extras.author, extras.license, extras.source) }
+	if notice == "" { return "it doesn't say who made it, so write that too" }
+
+	for &model, i in models {
+		if options.name != "" { model.name = options.name if len(models) == 1 else fmt.aprintf("%s %d", options.name, i + 1) }
+		for piece in model.pieces { for &p in piece.points { p *= options.scale } }
+	}
 
 	// First everything that can go wrong, so that a pack never gets half of a file.
 	for model in models {
@@ -78,11 +90,17 @@ _has_holes :: proc(m: Gltf_Material) -> bool { return m.alphaMode == "MASK" || m
 _add_gltf_material :: proc(b: ^Builder, source: Gltf_Source, index: int, notice: string, options: Import_Options) -> (id: u32, problem: Problem) {
 	from := source.materials[index]
 	name := from.name if from.name != "" else fmt.aprintf("material %d", index + 1)
-	if known, exists := builder_find(b^, .Material, name); exists { return known, nil } // models from the same author often share them
+	// Many files have a "Material" or "Leaves", and each is another one.
+	for n, first := 2, name; ; n += 1 {
+		if _, taken := builder_find(b^, .Material, name); !taken { break }
+		name = fmt.aprintf("%s %d", first, n)
+	}
 
 	holes := _has_holes(from)
 	most  := options.leaves_pixels if holes else options.pixels
-	color := _gltf_image(source, from.pbrMetallicRoughness.baseColorTexture.? or_else {}) or_return
+	color := Image{4, make([][4]f32, 16)} // a white one, for those that are a single color
+	for &p in color.pixels { p = 1 }
+	if texture, has_image := from.pbrMetallicRoughness.baseColorTexture.?; has_image { color = _gltf_image(source, texture) or_return }
 	factor := from.pbrMetallicRoughness.baseColorFactor.? or_else 1
 	alpha: f32
 	for &p in color.pixels {
@@ -354,8 +372,8 @@ _model_make :: proc(model: Source_Model, source: Gltf_Source, materials: map[int
 				vertex: Vertex
 				for n, k in (position - header.low) / header.size { vertex.position[k] = fraction(n) }
 				for n, k in (uvs[i] - low) / part.uv_size { vertex.uv[k] = fraction(n) }
-				// Little light gets to the middle of the crown.
-				vertex.open   = fraction(math.pow(min(away, 1), 1.5) * 0.75 + 0.25)
+				// Little light gets to the middle of the crown. Things without leaves, such as rocks, have no inside.
+				vertex.open   = fraction(math.pow(min(away, 1), 1.5) * 0.75 + 0.25) if total[1] > 0 else max(u16)
 				vertex.normal = fold_direction(normal)
 
 				// Corners that are the same become one.

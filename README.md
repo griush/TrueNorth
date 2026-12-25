@@ -42,7 +42,7 @@ On Windows, use `build.bat` instead of `./build.sh`, with the same words after i
 `data/` is not in the repository. The game finds it from where the executable is, so you can start it from anywhere.
 
 - `data/devices`: what the keyboard, joysticks and gamepads control. The build copies them from `devices/`, so change them there. What you save in the game goes to `~/.config/fsim/devices` (on Windows `data/settings/devices`) and wins.
-- `data/packs`: the materials of the ground, and 3D models such as trees, with their textures. The build copies those of the game from `assets/packs`, and the game loads every `.pack` file there. Look at them with F7.
+- `data/packs`: the materials of the ground, and 3D models such as trees, with their textures. The build copies those of the game from `assets/packs`, and the game loads every `.pack` file there. With F7 you can look at them, add models from glTF files, and change or remove what is there. While developing, that also changes `assets/packs`.
 - `data/earth` and `data/sky`: the coarse Earth, all airports, what grows where, the stars and the Moon. Also from `assets/`.
 - `data/terrain`: detailed terrain, see below. On Linux the game also looks in `~/.local/share/fsim/terrain`, which is where an installed generator puts it.
 - `data/cache`: downloads of the terrain generator (`~/.cache/fsim` when it's installed). Safe to delete.

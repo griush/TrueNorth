@@ -10,15 +10,21 @@ import "weather"
 
 // How the sea is now, for the whole world.
 Sea_State :: struct {
-	wind:       f64, // m/s, at 10 m above the water
+	wind:       f64, // m/s, at 10 m above the water, that made the waves
 	wind_from:  f64, // degrees, like a compass: 0 comes from the north
 	swell:      f64, // m, height of the waves from storms far away
 	swell_from: f64, // degrees
 }
 
-// We don't follow storms over the ocean. But when it's windy here, it probably is there too, only from another direction.
+/*
+We don't follow storms over the ocean. But when it's windy here, it probably is there too, only from another direction.
+
+The sea takes many hours to calm down, so without wind there are still small waves of an earlier one. This hardly changes winds of more than 5 m/s.
+*/
 sea_state :: proc(w: weather.Weather) -> Sea_State {
-	return {wind = w.wind, wind_from = w.wind_from, swell = 0.2 + 0.03 * w.wind, swell_from = w.wind_from - 40}
+	EARLIER :: 2.5 // m/s
+	wind := math.pow(math.pow(w.wind, 4) + math.pow(EARLIER, 4), 0.25)
+	return {wind = wind, wind_from = w.wind_from, swell = 0.25 + 0.025 * w.wind, swell_from = w.wind_from - 40}
 }
 
 // Height of the waves in m, from trough to crest, on average for the highest third. Sailors call it the "significant wave height".

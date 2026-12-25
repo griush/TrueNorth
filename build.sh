@@ -2,7 +2,6 @@
 # Usage: ./build.sh [release] [run]     (build/fsim-dev)
 #        ./build.sh test
 #        ./build.sh terrain             (the generator: build/terrain)
-#        ./build.sh packs               (makes the trees in assets/packs again, from assets/models)
 #        ./build.sh bundle [--tools]    (build/fsim/: all that somebody needs to play. With --tools, the generator too)
 #        ./build.sh install [--tools]   (makes a bundle and installs it in PREFIX, which is ~/.local)
 #        ./build.sh uninstall
@@ -135,10 +134,6 @@ case "${1:-}" in
 			odin test $package -collection:forge=forge -out:"build/$(basename $package)_test" -vet -strict-style
 		done
 		exec forge/build.sh test ;;
-	packs)
-		mkdir -p build
-		odin build tools/packs -out:build/packs -vet -strict-style -o:speed
-		exec build/packs ;;
 	terrain)
 		mkdir -p build data/terrain
 		make_data data # the generator finds the data folder by it

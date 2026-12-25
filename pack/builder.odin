@@ -2,6 +2,7 @@ package pack
 
 import "base:runtime"
 import "core:compress/deflate"
+import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:slice"
@@ -35,13 +36,7 @@ builder_create :: proc(allocator := context.allocator) -> Builder {
 }
 
 builder_destroy :: proc(b: ^Builder) {
-	context.allocator = b.allocator
-	for e in b.entries {
-		delete(e.name)
-		delete(e.notice)
-		delete(e.tags)
-		delete(e.stored)
-	}
+	for e in b.entries { _entry_delete(e, b.allocator) }
 	delete(b.entries)
 	b^ = {}
 }
@@ -51,6 +46,15 @@ builder_destroy :: proc(b: ^Builder) {
 builder_add :: proc(b: ^Builder, kind: Kind, name, notice: string, data: []u8, block: int, tags := "") -> (id: u32, err: Error) {
 	context.allocator = b.allocator
 	stored := _compress(data, block) or_return
+	// Models by the same author often share materials and textures, and each is only stored once.
+	if kind != .Model {
+		for e in b.entries {
+			if e.entry.kind == kind && int(e.entry.size) == len(data) && int(e.entry.block) == block && e.notice == notice && string(e.stored) == string(stored) {
+				delete(stored)
+				return e.entry.id, nil
+			}
+		}
+	}
 	b.last_id += 1
 	append(&b.entries, New_Entry{
 		entry  = {id = b.last_id, kind = kind, block = u8(block), stored_size = u32(len(stored)), size = u32(len(data))},
@@ -83,6 +87,78 @@ builder_add_pack :: proc(b: ^Builder, pack: Pack) -> Error {
 builder_find :: proc(b: Builder, kind: Kind, name: string) -> (id: u32, found: bool) {
 	for e in b.entries { if e.entry.kind == kind && e.name == name { return e.entry.id, true } }
 	return
+}
+
+// Other names and tags for something. A pack never has two things of the same kind with the same name.
+@(require_results)
+builder_change :: proc(b: ^Builder, id: u32, name, tags: string) -> Problem {
+	if name == "" { return "it needs a name" }
+	for &e in b.entries {
+		if e.entry.id != id { continue }
+		if other, exists := builder_find(b^, e.entry.kind, name); exists && other != id { return fmt.tprintf("there is already something called %q", name) }
+		delete(e.name, b.allocator)
+		delete(e.tags, b.allocator)
+		e.name = strings.clone(name, b.allocator)
+		e.tags = strings.clone(tags, b.allocator)
+		return nil
+	}
+	return "it isn't there"
+}
+
+// Also what only this used, such as the textures of a tree. `pack` is where everything in `b` came from.
+@(require_results)
+builder_remove :: proc(b: ^Builder, pack: Pack, id: u32) -> Problem {
+	if _, exists := pack.by_id[id]; !exists { return "it isn't there" }
+	needs := make(map[u32][]u32, context.temp_allocator)
+	users := make(map[u32]int, context.temp_allocator)
+	for e in pack.entries {
+		list, err := _needs(pack, e)
+		if err != nil { return fmt.tprintf("cannot read %q: %v", text(pack, e.name), err) }
+		needs[e.id] = list
+		for n in list { users[n] += 1 }
+	}
+	if users[id] > 0 { return "something else uses it, so remove that first" }
+
+	gone := make([dynamic]u32, context.temp_allocator)
+	append(&gone, id)
+	for i := 0; i < len(gone); i += 1 {
+		for n in needs[gone[i]] {
+			users[n] -= 1
+			if users[n] == 0 { append(&gone, n) }
+		}
+	}
+	#reverse for e, i in b.entries {
+		if !slice.contains(gone[:], e.entry.id) { continue }
+		_entry_delete(e, b.allocator)
+		ordered_remove(&b.entries, i)
+	}
+	return nil
+}
+
+// The materials of a model, or the textures of a material. Each only once.
+@(private="file")
+_needs :: proc(pack: Pack, e: Entry) -> (ids: []u32, err: Error) {
+	list := make([dynamic]u32, context.temp_allocator)
+	switch e.kind {
+	case .Model:
+		model := read_model(pack, e.id) or_return
+		defer delete(model.data)
+		for part in model.parts { if !slice.contains(list[:], part.material) { append(&list, part.material) } }
+	case .Material:
+		material := read_material(pack, e.id) or_return
+		append(&list, material.color)
+		if material.normal != 0 { append(&list, material.normal) }
+	case .Texture:
+	}
+	return list[:], nil
+}
+
+@(private="file")
+_entry_delete :: proc(e: New_Entry, allocator: runtime.Allocator) {
+	delete(e.name, allocator)
+	delete(e.notice, allocator)
+	delete(e.tags, allocator)
+	delete(e.stored, allocator)
 }
 
 // Nothing is at `path` until it's complete. So this can also replace the pack that everything came from.

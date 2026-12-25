@@ -133,7 +133,8 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 	models: Models
 	defer models_destroy(&models)
 	models_create(&models, device, &loader) or_return
-	inspector: Inspector
+	editor := pack_editor_create()
+	defer pack_editor_destroy(editor)
 
 	scene := scene_create(device, swapchain.format, &models) or_return
 	defer forests_destroy(&scene.forests)
@@ -213,6 +214,8 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			if !binding && (number || platform.key_pressed(window, key)) { panels ~= {panel} }
 		}
 
+		pack_editor_update(editor, &models, &scene)
+
 		_ = debug_ui.begin(ui, window)
 		if .Flight      in panels { flight_panel(ui, &sim, &ground, &force_view) }
 		if .World       in panels { world_panel(ui, &sim, &ground, weather_view, &clock) }
@@ -220,7 +223,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		if .Controls    in panels { controls_panel(ui, controls) }
 		if .Graphics    in panels { graphics_panel(ui, &graphics) }
 		if .Airports    in panels { airports_panel(ui, &sim, &ground.airports) }
-		if .Models      in panels { models_panel(ui, &sim, &ground, &models, &inspector) }
+		if .Models      in panels { models_panel(ui, &sim, &ground, &models, &scene.forests, editor) }
 		debug_ui.end(ui)
 		camera.fov_y = math.to_radians(graphics.field_of_view)
 		typing := debug_ui.wants_keyboard(ui)
@@ -297,7 +300,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			time              = sim.time,
 			graphics          = graphics,
 			models            = &models,
-			model_version     = int(inspector.version + 0.5),
+			model_version     = int(editor.version + 0.5),
 			dt                = dt,
 			jumped            = jumped,
 			sea               = sea_state(sim.weather),

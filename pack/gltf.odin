@@ -23,7 +23,10 @@ animations, and of materials only the color, its transparency and the bumps.
 */
 @(private)
 Gltf :: struct {
-	asset:              struct { copyright: string },
+	asset:              struct {
+		copyright: string,
+		extras:    struct { author, license, source: string }, // Sketchfab writes these instead
+	},
 	scene:              int,
 	scenes:             []struct { nodes: []int },
 	nodes:              []Gltf_Node,
@@ -65,6 +68,13 @@ Gltf_Material :: struct {
 	pbrMetallicRoughness: struct {
 		baseColorFactor:  Maybe([4]f32),
 		baseColorTexture: Maybe(Gltf_Texture),
+	},
+	extensions: struct {
+		// How older files say the same.
+		KHR_materials_pbrSpecularGlossiness: Maybe(struct {
+			diffuseFactor:  Maybe([4]f32),
+			diffuseTexture: Maybe(Gltf_Texture),
+		}),
 	},
 }
 
@@ -155,7 +165,13 @@ _gltf_open :: proc(path: string) -> (source: Gltf_Source, problem: Problem) {
 	}
 	if err := json.unmarshal(text, &source.file, .JSON); err != nil { return source, fmt.aprintf("this is not a glTF 2.0 file: %v", err) }
 	for extension in source.extensionsRequired {
-		if extension != "KHR_texture_transform" { return source, fmt.aprintf("it needs the extension %s, which we can't read. Export it without that.", extension) }
+		// Of materials, what we don't know only makes them look a bit different.
+		if extension == "KHR_texture_transform" || extension == "KHR_mesh_quantization" || strings.has_prefix(extension, "KHR_materials_") { continue }
+		return source, fmt.aprintf("it needs the extension %s, which we can't read. Export it without that.", extension)
+	}
+	for &m in source.materials {
+		old := m.extensions.KHR_materials_pbrSpecularGlossiness.? or_continue
+		m.pbrMetallicRoughness = {old.diffuseFactor, old.diffuseTexture}
 	}
 
 	source.bytes = make([][]u8, len(source.buffers))
@@ -314,7 +330,6 @@ _gltf_piece :: proc(source: Gltf_Source, primitive: Gltf_Primitive, transform: m
 	if !has_material || material < 0 || material >= len(source.materials) { return piece, "a part of it has no material" }
 	piece.material = material
 	color, has_color := source.materials[material].pbrMetallicRoughness.baseColorTexture.?
-	if !has_color { return piece, fmt.aprintf("the material %q has no image with its color", source.materials[material].name) }
 
 	at, has_at := primitive.attributes.POSITION.?
 	if !has_at { return piece, "a part of it has no vertices" }
@@ -323,8 +338,8 @@ _gltf_piece :: proc(source: Gltf_Source, primitive: Gltf_Primitive, transform: m
 	if n, ok := primitive.attributes.NORMAL.?; ok { normals = _gltf_numbers(source, n, "VEC3", 3) or_return }
 	place := color.extensions.KHR_texture_transform
 	uv_at, has_uv := (primitive.attributes.TEXCOORD_1 if (place.texCoord.? or_else color.texCoord) == 1 else primitive.attributes.TEXCOORD_0).?
-	if !has_uv { return piece, fmt.aprintf("the part with the material %q doesn't say how its image goes on it (it needs a UV map)", source.materials[material].name) }
-	uvs := _gltf_numbers(source, uv_at, "VEC2", 2) or_return
+	if !has_uv && has_color { return piece, fmt.aprintf("the part with the material %q doesn't say how its image goes on it (it needs a UV map)", source.materials[material].name) }
+	uvs := _gltf_numbers(source, uv_at, "VEC2", 2) or_return if has_uv else make([][2]f32, len(positions))
 	if len(uvs) != len(positions) || (normals != nil && len(normals) != len(positions)) { return piece, "its vertices are broken" }
 
 	indices: []u32

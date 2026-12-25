@@ -1,6 +1,7 @@
 package fsim
 
 import "base:intrinsics"
+import "core:slice"
 import "core:sync"
 import "core:thread"
 
@@ -13,8 +14,10 @@ the job is done, the main thread copies the result to the graphics card. What no
 Loader :: struct {
 	threads: [LOADER_THREADS]^thread.Thread,
 	jobs:    [dynamic]Job, // that nobody started yet. Only with `mutex`.
+	running: [dynamic]rawptr, // owners of the jobs that threads are doing. The same.
 	mutex:   sync.Mutex,
 	wake:    sync.Cond,
+	done:    sync.Cond, // a job
 	quit:    bool,
 }
 
@@ -55,6 +58,14 @@ loader_stop :: proc(loader: ^Loader) {
 		thread.destroy(t)
 	}
 	delete(loader.jobs)
+	delete(loader.running)
+}
+
+// Afterwards no thread uses anything of this owner, until there is a new job for it.
+loader_forget :: proc(loader: ^Loader, owner: rawptr) {
+	sync.guard(&loader.mutex)
+	#reverse for job, i in loader.jobs { if job.owner == owner { ordered_remove(&loader.jobs, i) } }
+	for slice.contains(loader.running[:], owner) { sync.cond_wait(&loader.done, &loader.mutex) }
 }
 
 loader_add :: proc(loader: ^Loader, job: Job) {
@@ -72,8 +83,15 @@ loader_run :: proc(loader: ^Loader) {
 			for len(loader.jobs) == 0 && !loader.quit { sync.cond_wait(&loader.wake, &loader.mutex) }
 			if loader.quit { return }
 			job = pop_front(&loader.jobs)
+			append(&loader.running, job.owner)
 		}
 		job.run(job.owner, job.index)
 		free_all(context.temp_allocator)
+		{
+			sync.guard(&loader.mutex)
+			i, _ := slice.linear_search(loader.running[:], job.owner)
+			unordered_remove(&loader.running, i)
+		}
+		sync.cond_broadcast(&loader.done)
 	}
 }

@@ -72,6 +72,14 @@ cache :: proc() -> (folder: string, ok: bool) {
 	return fmt.tprintf("%s/cache", folder), true
 }
 
+// The assets repository, while developing. The build copies it to the data folder, so what changes there must change here too.
+assets :: proc() -> (folder: string, ok: bool) {
+	folder = data() or_return
+	if !strings.has_suffix(folder, PLACES[1]) { return "", false }
+	folder = fmt.tprintf("%s/../assets", folder)
+	return folder, os.is_directory(folder)
+}
+
 // Then the data folder may belong to the system, so we don't write in it.
 @(private)
 installed :: proc(data: string) -> bool {

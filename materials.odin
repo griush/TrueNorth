@@ -38,7 +38,13 @@ materials_create :: proc(m: ^Ground_Materials, device: ^gpu.Device, models: ^Mod
 	no_normal := gpu.texture_create(device, {size = 4, format = .BC5_Unorm, pixels = flat[:]}) or_return
 	m.grey, m.flat = gpu.texture_index(device, no_color), gpu.texture_index(device, no_normal)
 	for &buffer in m.buffers { buffer = gpu.buffer_create(device, size_of([Ground_Kind]Ground_Material)) or_return }
+	materials_find(m, models)
+	return nil
+}
 
+// Again when the packs change.
+materials_find :: proc(m: ^Ground_Materials, models: ^Models) {
+	m.list = {}
 	missing: bit_set[Ground_Kind]
 	for &material, kind in m.list {
 		found, err := material_find(models, kind)
@@ -49,7 +55,6 @@ materials_create :: proc(m: ^Ground_Materials, device: ^gpu.Device, models: ^Mod
 		}
 	}
 	if missing != {} { log.warnf("The ground looks simple, as no pack in data/packs has these materials: %v", missing) }
-	return nil
 }
 
 @(private="file")

@@ -1,10 +1,12 @@
 package pack
 
+import "core:encoding/base64"
 import "core:log"
 import "core:math"
 import "core:math/linalg"
 import "core:mem"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 
@@ -42,8 +44,8 @@ test_trees :: proc(t: ^testing.T) {
 		model, model_err := read_model(pack, e.id)
 		if !testing.expect_value(t, model_err, nil) { continue }
 		defer delete(model.data)
-		testing.expect(t, abs(model.low.z) < 0.3)                    // stands on the ground
-		testing.expect(t, model.size.z > 13 && model.size.z < 22)
+		testing.expect(t, model.low.z > -5 && model.low.z < 0.3) // stands on the ground, and may have roots
+		testing.expect(t, model.size.z > 0.1 && model.size.z < 120)
 		testing.expect_value(t, len(model.versions), 3)
 
 		last := max(u32)
@@ -54,14 +56,14 @@ test_trees :: proc(t: ^testing.T) {
 				material, material_err := read_material(pack, p.material)
 				testing.expect_value(t, material_err, nil)
 				testing.expect_value(t, pack.entries[pack.by_id[material.color]].kind,  Kind.Texture)
-				if material.cut == 0 { testing.expect_value(t, pack.entries[pack.by_id[material.normal]].kind, Kind.Texture) }
+				if material.normal != 0 { testing.expect_value(t, pack.entries[pack.by_id[material.normal]].kind, Kind.Texture) }
 			}
 			testing.expect(t, count < last && count > 0)
 			last = count
 		}
 		free_all(context.temp_allocator)
 	}
-	testing.expect_value(t, models, 7)
+	testing.expect(t, models > 0)
 }
 
 @(test)
@@ -165,6 +167,71 @@ test_broken_gltf :: proc(t: ^testing.T) {
 	try(t, MATERIAL + `"accessors": []}`, "vertices are broken")
 	try(t, MATERIAL + `"buffers": [{"uri": "data:;base64,AAAA", "byteLength": 3}], "bufferViews": [{"buffer": 0, "byteLength": 3}],` +
 		`"accessors": [{"bufferView": 0, "componentType": 5126, "count": 1000, "type": "VEC3"}]}`, "vertices are broken")
+}
+
+// A small pyramid of a single color, as others could make it.
+@(test)
+test_add_and_remove :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	POINTS := [?][3]f32{{0, 2, 0}, {-1, 0, 1}, {1, 0, 1}, {0, 2, 0}, {1, 0, 1}, {0, 0, -1}, {0, 2, 0}, {0, 0, -1}, {-1, 0, 1}} // y is up
+	gltf :: proc(t: ^testing.T, points: [][3]f32, green: string, asset: string) -> string {
+		path := temporary_path(t, "fsim-*.gltf")
+		data, _ := base64.encode(slice.to_bytes(points), allocator = context.temp_allocator)
+		content := strings.concatenate({`{"asset": `, asset, `, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0, "name": "Pyramid"}],`,
+			`"materials": [{"name": "Material", "pbrMetallicRoughness": {"baseColorFactor": [0.1, `, green, `, 0.1, 1]}}],`,
+			`"meshes": [{"primitives": [{"material": 0, "attributes": {"POSITION": 0}}]}],`,
+			`"buffers": [{"uri": "data:;base64,`, data, `", "byteLength": 108}], "bufferViews": [{"buffer": 0, "byteLength": 108}],`,
+			`"accessors": [{"bufferView": 0, "componentType": 5126, "count": 9, "type": "VEC3"}]}`}, context.temp_allocator)
+		testing.expect_value(t, os.write_entire_file(path, content), nil)
+		return path
+	}
+	SKETCHFAB :: `{"extras": {"author": "Someone", "license": "CC0", "source": "there"}}`
+	green, red, nobody := gltf(t, POINTS[:], "0.8", SKETCHFAB), gltf(t, POINTS[:], "0.1", SKETCHFAB), gltf(t, POINTS[:], "0.8", "{}")
+	defer { os.remove(green); os.remove(red); os.remove(nobody) }
+
+	b := builder_create()
+	defer builder_destroy(&b)
+	options := IMPORT_NORMAL
+	testing.expect_value(t, add_gltf(&b, green, "tree"), nil)
+	testing.expect(t, add_gltf(&b, green) != nil, "the same name twice")
+	options.name, options.scale = "large", 10
+	testing.expect_value(t, add_gltf(&b, green, "", options), nil) // shares its material
+	testing.expect_value(t, len(b.entries), 4)
+	options.name, options.scale = "red", 1
+	testing.expect_value(t, add_gltf(&b, red, "", options), nil) // has another one with the same name
+	testing.expect_value(t, len(b.entries), 7)
+	testing.expect(t, add_gltf(&b, nobody, "", options) != nil, "nobody made it")
+
+	path := temporary_path(t, "fsim-*.pack")
+	defer os.remove(path)
+	testing.expect_value(t, builder_write(&b, path), nil)
+	pack, err := open(path)
+	if !testing.expect_value(t, err, nil) { return }
+	defer close(&pack)
+	_, has_second := find(pack, .Material, "Material 2")
+	testing.expect(t, has_second)
+	small, _    := find(pack, .Model, "Pyramid")
+	large, _    := find(pack, .Model, "large")
+	material, _ := find(pack, .Material, "Material")
+	testing.expect_value(t, text(pack, pack.entries[pack.by_id[small]].notice), "Someone, CC0, there")
+	model, model_err := read_model(pack, large)
+	testing.expect_value(t, model_err, nil)
+	testing.expect(t, linalg.distance(model.size, [3]f32{20, 20, 20}) < 0.01)
+	delete(model.data)
+
+	c := builder_create()
+	defer builder_destroy(&c)
+	testing.expect_value(t, builder_add_pack(&c, pack), nil)
+	testing.expect(t, builder_remove(&c, pack, material) != nil, "two models use it")
+	testing.expect(t, builder_change(&c, small, "large", "") != nil, "the name is taken")
+	testing.expect_value(t, builder_change(&c, small, "small", "rock"), nil)
+	testing.expect_value(t, builder_remove(&c, pack, large), nil)
+	testing.expect_value(t, len(c.entries), 6) // the other one still has the material
+	red_id, _ := find(pack, .Model, "red")
+	testing.expect_value(t, builder_remove(&c, pack, red_id), nil)
+	testing.expect_value(t, len(c.entries), 3)
+	id, found := builder_find(c, .Model, "small")
+	testing.expect(t, found && id == small)
 }
 
 // A wavy square: fewer triangles, but the same shape and outline.

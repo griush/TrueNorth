@@ -3,7 +3,6 @@ rem Like build.sh, for Windows. See there for what each option is for.
 rem Usage: build.bat [release] [run]
 rem        build.bat test
 rem        build.bat terrain            (the generator: build\terrain.exe)
-rem        build.bat packs              (makes the trees in assets\packs again, from assets\models)
 rem        build.bat bundle [--tools]   (build\fsim\: a folder that works anywhere, there is nothing to install)
 setlocal
 cd /d "%~dp0"
@@ -16,12 +15,6 @@ if "%~1"=="test" (
 		odin test %%p -collection:forge=forge -out:build/%%~np_test.exe -vet -strict-style || exit /b 1
 	)
 	call forge\build.bat test
-	exit /b
-)
-
-if "%~1"=="packs" (
-	odin build tools/packs -out:build/packs.exe -vet -strict-style -o:speed || exit /b 1
-	build\packs.exe
 	exit /b
 )
 

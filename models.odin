@@ -19,7 +19,7 @@ Models :: struct {
 	loader:    ^Loader,
 	pipeline:  gpu.Pipeline,
 	packs:     [dynamic]Loaded_Pack,
-	list:      [dynamic]Model,          // of all packs. This and `textures` never change size, as loader threads use them.
+	list:      [dynamic]Model,          // of all packs. This and `textures` only change in `models_open`, as loader threads use them.
 	textures:  [dynamic]Loaded_Texture, // the same
 	placed:    [dynamic]Placed_Model,
 	triangles: int,                     // in the last frame
@@ -104,11 +104,16 @@ models_create :: proc(models: ^Models, device: ^gpu.Device, loader: ^Loader) -> 
 		depth_compare = .Greater,
 		depth_write   = true,
 	}) or_return
+	models_open(models)
+	return nil
+}
 
+@(private="file")
+models_open :: proc(models: ^Models) {
 	data, found := folders.data()
-	if !found { return nil }
+	if !found { return }
 	files, err := os.read_all_directory_by_path(strings.concatenate({data, "/packs"}, context.temp_allocator), context.temp_allocator)
-	if err != nil { return nil }
+	if err != nil { return }
 	slice.sort_by(files, proc(a, b: os.File_Info) -> bool { return a.name < b.name })
 	for file in files {
 		if !strings.has_suffix(file.name, ".pack") { continue }
@@ -132,18 +137,65 @@ models_create :: proc(models: ^Models, device: ^gpu.Device, loader: ^Loader) -> 
 		log.infof("Pack: %s, %d models", file.name, len(models.list) - count)
 		append(&models.packs, Loaded_Pack{pack = opened, name = strings.clone(file.name), textures = textures})
 	}
-	return nil
 }
 
-// After the loader stopped. Destroying the device takes care of what is on the graphics card.
-models_destroy :: proc(models: ^Models) {
-	for &model in models.list { model_forget(&model) }
-	for texture in models.textures { delete(texture.content.data) }
+// Nothing may use them anymore: no loader thread, and not the graphics card.
+@(private="file")
+models_close :: proc(models: ^Models) {
+	for &model in models.list {
+		if model.state == .Ready {
+			gpu.buffer_destroy(models.device, model.vertex_buffer)
+			gpu.buffer_destroy(models.device, model.index_buffer)
+		}
+		model_forget(&model)
+	}
+	for texture in models.textures {
+		if texture.state == .Ready { gpu.texture_destroy(models.device, texture.texture) }
+		delete(texture.content.data)
+	}
 	for &p in models.packs {
 		pack.close(&p.pack)
 		delete(p.name)
 		delete(p.textures)
 	}
+	clear(&models.packs)
+	clear(&models.list)
+	clear(&models.textures)
+}
+
+/*
+Puts a new file in the place of a pack, or next to the others if there is no such pack, and opens all of them again. Whoever has numbers
+of models or textures must look for them again. Not while recording a frame.
+*/
+models_replace_pack :: proc(models: ^Models, file, path: string) -> os.Error {
+	Place :: struct { name: string, id: u32, position: [3]f64 }
+	placed := make([dynamic]Place, context.temp_allocator)
+	for p in models.placed {
+		model := models.list[p.model]
+		append(&placed, Place{strings.clone(models.packs[model.source].name, context.temp_allocator), model.id, p.position})
+	}
+	loader_forget(models.loader, models)
+	gpu.device_wait_idle(models.device)
+	models_close(models)
+	err := os.rename(file, path) // Windows only allows this while nobody has the old one open
+	models_open(models)
+
+	clear(&models.placed)
+	for p in placed {
+		if index, found := models_find(models, p.name, p.id); found { append(&models.placed, Placed_Model{index, p.position}) }
+	}
+	return err
+}
+
+// `source` is the name of the file of the pack.
+models_find :: proc(models: ^Models, source: string, id: u32) -> (index: int, found: bool) {
+	for m, i in models.list { if m.id == id && models.packs[m.source].name == source { return i, true } }
+	return
+}
+
+// After the loader stopped, and when the graphics card is done.
+models_destroy :: proc(models: ^Models) {
+	models_close(models)
 	delete(models.packs)
 	delete(models.list)
 	delete(models.textures)
