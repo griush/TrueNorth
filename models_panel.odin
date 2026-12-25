@@ -87,6 +87,13 @@ entry_button :: proc(ctx: ^mu.Context, p: Loaded_Pack, source: int, id: u32, ins
 	ctx.style.colors[.BUTTON] = color
 }
 
+// Says why there is nothing to see, if there isn't.
+@(private="file")
+loaded_or_label :: proc(ctx: ^mu.Context, state: Load_State) -> (ready: bool) {
+	if state != .Ready { mu.label(ctx, "It's broken: the log says why" if state == .Failed else "Loading...") }
+	return state == .Ready
+}
+
 @(private="file")
 model_details :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, models: ^Models, inspector: ^Inspector) {
 	// `count` of them next to each other in front of the plane, starting with the model `first`.
@@ -107,10 +114,7 @@ model_details :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, mo
 	ctx   := &ui.ctx
 	index := -1
 	for m, i in models.list { if m.source == inspector.source && m.id == inspector.id { index = i } }
-	if index < 0 || !model_load(models, index) {
-		mu.label(ctx, "It's broken: the log says why")
-		return
-	}
+	if index < 0 || !loaded_or_label(ctx, model_use(models, index)) { return }
 	model := models.list[index]
 	debug_ui.value(ui, "Size", "%.1f x %.1f x %.1f m", model.size.x, model.size.y, model.size.z)
 	for v, i in model.versions {
@@ -165,9 +169,9 @@ texture_details :: proc(ui: ^debug_ui.State, models: ^Models, p: ^Loaded_Pack, i
 	mu.layout_row(ctx, {-1}, 360)
 	texture_image(ui, models, p, inspector.id, false)
 	mu.layout_row(ctx, {-1})
-	if t, loaded := p.textures[inspector.id]; loaded {
-		debug_ui.value(ui, "Size", "%d x %d pixels, %d mipmaps", t.width, t.height, t.mipmaps)
-		debug_ui.value(ui, "Format", "%v", t.format)
+	if t := models.textures[p.textures[inspector.id]]; t.state == .Ready {
+		debug_ui.value(ui, "Size", "%d x %d pixels, %d mipmaps", t.content.width, t.content.height, t.content.mipmaps)
+		debug_ui.value(ui, "Format", "%v", t.content.format)
 	}
 	mu.label(ctx, "Used by")
 	for e in p.entries {
@@ -179,10 +183,8 @@ texture_details :: proc(ui: ^debug_ui.State, models: ^Models, p: ^Loaded_Pack, i
 
 @(private="file")
 texture_image :: proc(ui: ^debug_ui.State, models: ^Models, p: ^Loaded_Pack, id: u32, transparent: bool) {
-	if _, err := texture_load(models.device, p, id); err != nil {
-		mu.label(&ui.ctx, fmt.tprintf("It's broken: %v", err))
-		return
-	}
-	t := p.textures[id]
-	debug_ui.image(ui, t.index, {int(t.width), int(t.height)}, transparent)
+	index, found := p.textures[id]
+	if !loaded_or_label(&ui.ctx, texture_use(models, index) if found else .Failed) { return }
+	t := models.textures[index]
+	debug_ui.image(ui, t.index, {int(t.content.width), int(t.content.height)}, transparent)
 }

@@ -6,6 +6,7 @@ import "core:mem"
 import "core:os"
 import "core:slice"
 import "core:strings"
+import "../source"
 
 /*
 Makes packs, new ones or from another. Add everything, and then write it:
@@ -68,7 +69,7 @@ builder_add_pack :: proc(b: ^Builder, pack: Pack) -> Error {
 	assert(len(b.entries) == 0, "the ids of this pack could be in use")
 	for e in pack.entries {
 		stored := make([]u8, e.stored_size) or_return
-		if err := _read_at(pack.file, stored, i64(e.offset)); err != nil {
+		if err := source.read(pack.source, stored, e.offset); err != nil {
 			delete(stored)
 			return err
 		}

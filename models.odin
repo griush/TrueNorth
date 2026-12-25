@@ -1,6 +1,7 @@
 package fsim
 
 import "core:log"
+import "core:math/linalg"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -9,45 +10,70 @@ import "folders"
 import "forge:gpu"
 import "pack"
 
-// The models of all packs in data/packs. One only takes memory once something draws it.
+/*
+The models of all packs in data/packs. Opening a pack only reads the list of what is in it. Models and textures come from the disk when
+somebody uses them, and leave again when nobody has for a while. See loader.odin.
+*/
 Models :: struct {
 	device:    ^gpu.Device,
+	loader:    ^Loader,
 	pipeline:  gpu.Pipeline,
 	packs:     [dynamic]Loaded_Pack,
-	list:      [dynamic]Model, // of all packs
+	list:      [dynamic]Model,          // of all packs. This and `textures` never change size, as loader threads use them.
+	textures:  [dynamic]Loaded_Texture, // the same
 	placed:    [dynamic]Placed_Model,
-	triangles: int,            // in the last frame
+	triangles: int,                     // in the last frame
+	now:       f64,                     // s, only for `last_used`
+	frame:     int,
+	uploads:   [dynamic]Texture_Upload, // that the graphics card may still be copying
 }
+
+KEEP_UNUSED      :: 30.0      // s
+UPLOAD_PER_FRAME :: 6_000_000 // bytes of textures, or one if that is larger. More would be a noticeable pause.
 
 Loaded_Pack :: struct {
 	using pack: pack.Pack,
 	name:       string, // of its file
-	materials:  map[u32]Model_Material, // by id, those that are in memory
-	textures:   map[u32]Loaded_Texture, // the same
+	textures:   map[u32]int, // from id to place in `Models.textures`
 }
 
 Loaded_Texture :: struct {
-	using header: pack.Texture_Header,
-	index:        u32, // where shaders find it
+	name:      string,
+	source:    int, // in `Models.packs`
+	id:        u32,
+	state:     Load_State, // atomic
+	last_used: f64,
+
+	content:   pack.Texture, // only its header, once it's on the graphics card
+	texture:   gpu.Texture,
+	index:     u32, // where shaders find it
 }
 
-Model_Material :: struct {
-	color, normal: u32, // textures. `normal` is NO_TEXTURE if it has none.
-	cut:           f32,
+Texture_Upload :: struct {
+	buffer: gpu.Buffer,
+	frame:  int,
 }
 
 NO_TEXTURE :: max(u32)
 
 Model :: struct {
-	name, tags:        string,
-	source:            int, // in `Models.packs`
-	id:                u32,
-	is_loaded, broken: bool,
+	name, tags:    string,
+	source:        int, // in `Models.packs`
+	id:            u32,
+	state:         Load_State, // atomic
+	last_used:     f64,
 
 	// Only when loaded.
-	using content:     pack.Model, // without its vertices and indices, as those are here:
-	vertex_buffer:     gpu.Buffer,
-	index_buffer:      gpu.Buffer,
+	using content: pack.Model, // once it's on the graphics card, without its vertices and indices, as those are here:
+	vertex_buffer: gpu.Buffer,
+	index_buffer:  gpu.Buffer,
+	materials:     []Model_Material, // of each part
+	radius:        f32, // m, of a cylinder around it
+}
+
+Model_Material :: struct {
+	color, normal: int, // in `Models.textures`. `normal` is -1 if it has none.
+	cut:           f32,
 }
 
 Placed_Model :: struct {
@@ -68,8 +94,9 @@ Model_Constants :: struct {
 	trees, lights:   gpu.Address, // only for forests, instead of `rotation` and `position`
 }
 
-models_create :: proc(models: ^Models, device: ^gpu.Device) -> gpu.Error {
+models_create :: proc(models: ^Models, device: ^gpu.Device, loader: ^Loader) -> gpu.Error {
 	models.device   = device
+	models.loader   = loader
 	models.pipeline = gpu.pipeline_create(device, {
 		shader        = #load("build/shaders/model.spv", []u32),
 		color_formats = {WORLD_FORMAT},
@@ -91,91 +118,213 @@ models_create :: proc(models: ^Models, device: ^gpu.Device) -> gpu.Error {
 			continue
 		}
 		count := len(models.list)
+		textures: map[u32]int
 		for e in opened.entries {
-			if e.kind != .Model { continue }
-			append(&models.list, Model{name = pack.text(opened, e.name), tags = pack.text(opened, e.tags), source = len(models.packs), id = e.id})
+			name := pack.text(opened, e.name)
+			#partial switch e.kind {
+			case .Model:
+				append(&models.list, Model{name = name, tags = pack.text(opened, e.tags), source = len(models.packs), id = e.id})
+			case .Texture:
+				textures[e.id] = len(models.textures)
+				append(&models.textures, Loaded_Texture{name = name, source = len(models.packs), id = e.id})
+			}
 		}
 		log.infof("Pack: %s, %d models", file.name, len(models.list) - count)
-		append(&models.packs, Loaded_Pack{pack = opened, name = strings.clone(file.name)})
+		append(&models.packs, Loaded_Pack{pack = opened, name = strings.clone(file.name), textures = textures})
 	}
 	return nil
 }
 
-// Destroying the device takes care of what is on the graphics card.
+// After the loader stopped. Destroying the device takes care of what is on the graphics card.
 models_destroy :: proc(models: ^Models) {
-	for model in models.list { delete(model.data) }
+	for &model in models.list { model_forget(&model) }
+	for texture in models.textures { delete(texture.content.data) }
 	for &p in models.packs {
 		pack.close(&p.pack)
 		delete(p.name)
-		delete(p.materials)
 		delete(p.textures)
 	}
 	delete(models.packs)
 	delete(models.list)
+	delete(models.textures)
 	delete(models.placed)
+	delete(models.uploads)
 }
 
-// Reads it from the disk the first time. False if it can't be used.
-model_load :: proc(models: ^Models, index: int) -> (ok: bool) {
-	model := &models.list[index]
-	if model.is_loaded || model.broken { return model.is_loaded }
+@(private="file")
+model_forget :: proc(model: ^Model) {
+	// Until it's on the graphics card, these two are parts of `data`.
+	if model.data == nil {
+		delete(model.versions)
+		delete(model.parts)
+	}
+	delete(model.data)
+	delete(model.materials)
+	model.content, model.materials = {}, nil
+}
 
-	load :: proc(models: ^Models, model: ^Model) -> (err: Load_Error) {
-		p := &models.packs[model.source]
-		data, read_err := pack.read_model(p.pack, model.id)
-		if read_err != nil { return read_err }
-		model.content = data
-		for part in data.parts {
-			if part.material in p.materials { continue }
-			material, material_err := pack.read_material(p.pack, part.material)
-			if material_err != nil { return material_err }
-			loaded := Model_Material{normal = NO_TEXTURE, cut = material.cut}
-			loaded.color = texture_load(models.device, p, material.color) or_return
-			if material.normal != 0 { loaded.normal = texture_load(models.device, p, material.normal) or_return }
-			p.materials[part.material] = loaded
+// Call this in every frame in which you want to use it. Only if it returns .Ready you can.
+model_use :: proc(models: ^Models, index: int) -> Load_State {
+	model := &models.list[index]
+	model.last_used = models.now
+	switch load_state(&model.state) {
+	case .Empty:
+		model.state = .Loading
+		loader_add(models.loader, {model_read, models, index})
+		return .Loading
+	case .Loading, .Loaded: return .Loading
+	case .Failed:           return .Failed
+	case .Ready:
+	}
+	result := Load_State.Ready
+	for m in model.materials {
+		for texture in ([2]int{m.color, m.normal}) {
+			if texture < 0 { continue }
+			state := texture_use(models, texture)
+			if state == .Failed { return .Failed }
+			if state != .Ready  { result = .Loading }
 		}
-		if len(data.indices) == 0 { return pack.Error(pack.Pack_Error.Corrupt) }
-		vertices, vertex_err := gpu.buffer_create_from(models.device, data.vertices)
-		if vertex_err != nil { return vertex_err }
-		indices, index_err := gpu.buffer_create_from(models.device, data.indices)
-		if index_err != nil { return index_err }
-		model.vertex_buffer, model.index_buffer = vertices, indices
+	}
+	return result
+}
+
+// The same for a texture, by its place in `Models.textures`.
+texture_use :: proc(models: ^Models, index: int) -> Load_State {
+	texture := &models.textures[index]
+	texture.last_used = models.now
+	state := load_state(&texture.state)
+	if state == .Empty {
+		texture.state = .Loading
+		loader_add(models.loader, {texture_read, models, index})
+	}
+	return state if state == .Ready || state == .Failed else .Loading
+}
+
+@(private="file")
+texture_read :: proc(owner: rawptr, index: int) {
+	models  := (^Models)(owner)
+	texture := &models.textures[index]
+	err: pack.Error
+	texture.content, err = pack.read_texture(models.packs[texture.source].pack, texture.id)
+	if err != nil { log.errorf("Cannot use the texture %s: %v", texture.name, err) }
+	load_done(&texture.state, err == nil)
+}
+
+@(private="file")
+model_read :: proc(owner: rawptr, index: int) {
+	read :: proc(models: ^Models, model: ^Model) -> pack.Error {
+		p := models.packs[model.source]
+		model.content   = pack.read_model(p.pack, model.id) or_return
+		model.materials = make([]Model_Material, len(model.parts)) or_return
+		if len(model.indices) == 0 { return .Corrupt }
+		for part, i in model.parts {
+			material := pack.read_material(p.pack, part.material) or_return
+			color, found := p.textures[material.color]
+			if !found { return .Not_Found }
+			normal := -1
+			if material.normal != 0 {
+				if normal, found = p.textures[material.normal]; !found { return .Not_Found }
+			}
+			model.materials[i] = {color, normal, material.cut}
+		}
+		model.radius = 0
+		for v in model.vertices {
+			from := ([2]f32{f32(v.position.x), f32(v.position.y)} / 65535 - 0.5) * model.size.xy
+			model.radius = max(model.radius, linalg.length(from))
+		}
 		return nil
 	}
-	if err := load(models, model); err != nil {
-		log.errorf("Cannot use the model %s: %v", model.name, err)
-		model.broken = true
-		return false
-	}
-	model.is_loaded = true
-	return true
+	models := (^Models)(owner)
+	model  := &models.list[index]
+	err    := read(models, model)
+	if err != nil { log.errorf("Cannot use the model %s: %v", model.name, err) }
+	load_done(&model.state, err == nil)
 }
 
-Load_Error :: union #shared_nil { pack.Error, gpu.Error }
+// Copies what was loaded to the graphics card, and removes what nobody needs. In every frame, before anything uses it.
+models_update :: proc(models: ^Models, cmd: ^gpu.Command_Buffer, dt: f64) {
+	models.now   += min(dt, 0.1) // so that nothing goes away during a pause, while the graphics card still uses it
+	models.frame += 1
+	for i := 0; i < len(models.uploads); {
+		if models.frame - models.uploads[i].frame < gpu.FRAMES_IN_FLIGHT {
+			i += 1
+			continue
+		}
+		gpu.buffer_destroy(models.device, models.uploads[i].buffer)
+		unordered_remove(&models.uploads, i)
+	}
 
-texture_load :: proc(device: ^gpu.Device, p: ^Loaded_Pack, id: u32) -> (index: u32, err: Load_Error) {
-	if known, found := p.textures[id]; found { return known.index, nil }
-	texture, read_err := pack.read_texture(p.pack, id)
-	if read_err != nil { return 0, read_err }
-	defer delete(texture.data)
+	sent := 0
+	for &texture in models.textures {
+		#partial switch load_state(&texture.state) {
+		case .Loaded:
+			size := len(texture.content.pixels)
+			if sent > 0 && sent + size > UPLOAD_PER_FRAME { continue }
+			sent += size
+			err := texture_send(models, cmd, &texture)
+			if err != nil { log.errorf("Cannot use the texture %s: %v", texture.name, err) }
+			delete(texture.content.data)
+			texture.content.data, texture.content.pixels = nil, nil
+			texture.state = .Ready if err == nil else .Failed
+		case .Ready:
+			if models.now - texture.last_used < KEEP_UNUSED { continue }
+			gpu.texture_destroy(models.device, texture.texture)
+			texture.state = .Empty
+		}
+	}
+	for &model in models.list {
+		#partial switch load_state(&model.state) {
+		case .Loaded:
+			err := model_send(models, &model)
+			if err != nil { log.errorf("Cannot use the model %s: %v", model.name, err) }
+			model.state = .Ready if err == nil else .Failed
+		case .Ready:
+			if models.now - model.last_used < KEEP_UNUSED { continue }
+			gpu.buffer_destroy(models.device, model.vertex_buffer)
+			gpu.buffer_destroy(models.device, model.index_buffer)
+			model_forget(&model)
+			model.state = .Empty
+		}
+	}
+}
 
+@(private="file")
+texture_send :: proc(models: ^Models, cmd: ^gpu.Command_Buffer, t: ^Loaded_Texture) -> gpu.Error {
 	@(static, rodata)
 	FORMATS := [pack.Texture_Format]gpu.Format{.BC1 = .BC1_Srgb, .BC3 = .BC3_Srgb, .BC5 = .BC5_Unorm}
-	created, create_err := gpu.texture_create(device, {
-		size    = {int(texture.width), int(texture.height)},
-		format  = FORMATS[texture.format],
-		pixels  = texture.pixels,
-		mipmaps = int(texture.mipmaps),
-	})
-	if create_err != nil { return 0, create_err }
-	index = gpu.texture_index(device, created)
-	p.textures[id] = {texture.header, index}
-	return index, nil
+	buffer := gpu.buffer_create_from(models.device, t.content.pixels) or_return
+	append(&models.uploads, Texture_Upload{buffer, models.frame})
+	t.texture = gpu.texture_create(models.device, {
+		size    = {int(t.content.width), int(t.content.height)},
+		format  = FORMATS[t.content.format],
+		mipmaps = int(t.content.mipmaps),
+	}) or_return
+	t.index = gpu.texture_index(models.device, t.texture)
+	gpu.cmd_copy_to_texture(cmd, buffer, 0, t.texture, all_mipmaps = true)
+	return nil
+}
+
+@(private="file")
+model_send :: proc(models: ^Models, model: ^Model) -> gpu.Error {
+	model.vertex_buffer = gpu.buffer_create_from(models.device, model.vertices) or_return
+	model.index_buffer  = gpu.buffer_create_from(models.device, model.indices)  or_return
+	model.versions = slice.clone(model.versions)
+	model.parts    = slice.clone(model.parts)
+	delete(model.data)
+	model.data, model.vertices, model.indices = nil, nil, nil
+	return nil
 }
 
 version_parts :: proc(model: Model, version: int) -> []pack.Part {
 	v := model.versions[min(version, len(model.versions) - 1)]
 	return model.parts[v.first_part:][:v.part_count]
+}
+
+// The textures of a part that `version_parts` returned.
+part_material :: proc(models: ^Models, model: Model, version, part: int) -> (color, normal: u32, cut: f32) {
+	v := model.versions[min(version, len(model.versions) - 1)]
+	m := model.materials[int(v.first_part) + part]
+	return models.textures[m.color].index, models.textures[m.normal].index if m.normal >= 0 else NO_TEXTURE, m.cut
 }
 
 // `version` is 0 for the most detailed one.
@@ -184,9 +333,8 @@ models_draw :: proc(models: ^Models, cmd: ^gpu.Command_Buffer, frame: gpu.Addres
 	if len(models.placed) == 0 { return }
 	gpu.cmd_set_pipeline(cmd, models.pipeline)
 	for placed in models.placed {
-		if !model_load(models, placed.model) { continue }
+		if model_use(models, placed.model) != .Ready { continue }
 		model := models.list[placed.model]
-		p     := models.packs[model.source]
 		constants := Model_Constants{
 			frame    = frame,
 			vertices = gpu.buffer_address(models.device, model.vertex_buffer),
@@ -195,10 +343,9 @@ models_draw :: proc(models: ^Models, cmd: ^gpu.Command_Buffer, frame: gpu.Addres
 			low      = model.low,
 			size     = model.size,
 		}
-		for part in version_parts(model, version) {
-			material := p.materials[part.material]
+		for part, i in version_parts(model, version) {
 			constants.uv_low, constants.uv_size = part.uv_low, part.uv_size
-			constants.color, constants.normal, constants.cut = material.color, material.normal, material.cut
+			constants.color, constants.normal, constants.cut = part_material(models, model, version, i)
 			gpu.cmd_push_constants(cmd, &constants)
 			gpu.cmd_draw_indexed(cmd, model.index_buffer, int(part.first_index), int(part.index_count))
 			models.triangles += int(part.index_count) / 3

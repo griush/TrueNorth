@@ -11,7 +11,8 @@ import "vegetation"
 
 /*
 Trees where the map says that there is forest, explained in shaders/forest.slang. The graphics card does nearly everything. Here we decide which
-parts of the ground it has to look at, which species grow there, and make images of them for when they are far away.
+parts of the ground it has to look at, which species grow there, and make images of them for when they are far away. Only the species that
+grow around here are in memory.
 */
 Forest_Renderer :: struct {
 	device:           ^gpu.Device,
@@ -21,11 +22,12 @@ Forest_Renderer :: struct {
 	tree_pipeline:    gpu.Pipeline,
 	impostor_pipeline: gpu.Pipeline,
 	shadow_pipeline:  gpu.Pipeline,
+	bake_pipeline:    gpu.Pipeline,
+	bake_depth:       gpu.Texture,
 
 	kinds:            [dynamic]Tree_Kind,
 	plants:           []u8, // the text of `areas`
 	areas:            []vegetation.Area, // which plants grow where, see package vegetation
-	images_ready:     bool,
 
 	trees:            gpu.Buffer, // Tree, all lists
 	lights:           gpu.Buffer, // Tree_Light, for those that we see
@@ -43,6 +45,9 @@ Forest_Renderer :: struct {
 
 Tree_Kind :: struct {
 	model:         int, // in Models
+	last_used:     f64,
+	has_images:    bool,
+	drawn:         bool, // in this frame. Then its model and images are in memory.
 	shape:         Tree_Shape,
 	color, normal: gpu.Texture, // images from all sides
 }
@@ -70,6 +75,7 @@ TREE_SHADOW_DEPTH  :: 3000.0            // as in frame.slang
 @(private="file") VIEWS          :: 8
 @(private="file") VIEW_PIXELS    :: 128
 @(private="file") VIEW_MIPMAPS   :: 5
+@(private="file") IMAGES_SIZE    :: [2]int{VIEWS * VIEW_PIXELS, VIEWS * VIEW_PIXELS}
 @(private="file") VERSIONS       :: 3
 @(private="file") MAX_KINDS      :: 16
 @(private="file") MAX_AREAS      :: 12
@@ -157,6 +163,7 @@ Forest_Data :: struct {
 	new_shadows:   u32,
 	model_count:   u32,
 	area_count:    u32,
+	ready:         u32, // a bit for each model
 	areas:         [MAX_AREAS]Forest_Area,
 	lists:         [LISTS]struct { first, capacity: u32 },
 }
@@ -207,17 +214,28 @@ forests_create :: proc(f: ^Forest_Renderer, device: ^gpu.Device, models: ^Models
 	desc.vertex_entry, desc.fragment_entry, desc.color_formats, desc.shader = "tree_vertex", "tree_fragment", {WORLD_FORMAT}, model_shader
 	f.tree_pipeline = gpu.pipeline_create(device, desc) or_return
 
+	f.bake_pipeline = gpu.pipeline_create(device, {
+		shader         = model_shader,
+		vertex_entry   = "bake_vertex",
+		fragment_entry = "bake_fragment",
+		color_formats  = {.RGBA8_Srgb, .RGBA8_Unorm},
+		depth_format   = .D32_Float,
+		depth_compare  = .Greater,
+		depth_write    = true,
+	}) or_return
+	f.bake_depth = gpu.texture_create(device, {size = IMAGES_SIZE, format = .D32_Float}) or_return
+
 	wrong_line: int
 	f.plants, _ = asset_read("earth/plants.txt", "all trees grow everywhere")
 	f.areas, wrong_line = vegetation.parse(string(f.plants))
 	if wrong_line != 0 { log.errorf("data/earth/plants.txt has a mistake in line %d, so all trees grow everywhere", wrong_line) }
-	for _, i in models.list {
-		if !vegetation.has_tag(models.list[i].tags, "tree") || !model_load(models, i) { continue }
+	for model, i in models.list {
+		if !vegetation.has_tag(model.tags, "tree") { continue }
 		if len(f.kinds) == MAX_KINDS {
 			log.warnf("Forests can't have more than %d models of trees", MAX_KINDS)
 			break
 		}
-		append(&f.kinds, tree_kind(f, models.list[i], i) or_return)
+		append(&f.kinds, Tree_Kind{model = i})
 	}
 	if len(f.kinds) == 0 { log.warn("There are no trees, as no model in data/packs has that tag") }
 
@@ -239,39 +257,94 @@ forests_destroy :: proc(f: ^Forest_Renderer) {
 	delete(f.plants)
 }
 
-@(private="file")
-tree_kind :: proc(f: ^Forest_Renderer, model: Model, index: int) -> (kind: Tree_Kind, err: gpu.Error) {
-	kind.model = index
-	size := [2]int{VIEWS, VIEWS} * VIEW_PIXELS
-	kind.color  = gpu.texture_create(f.device, {size = size, format = .RGBA8_Srgb,  mipmaps = VIEW_MIPMAPS}) or_return
-	kind.normal = gpu.texture_create(f.device, {size = size, format = .RGBA8_Unorm, mipmaps = VIEW_MIPMAPS}) or_return
-	kind.shape  = {
-		center      = model.low + model.size / 2,
-		half_height = model.size.z / 2,
-		color       = gpu.texture_index(f.device, kind.color),
-		normal      = gpu.texture_index(f.device, kind.normal),
-	}
-	for v in model.vertices {
-		at := model.low.xy + [2]f32{f32(v.position.x), f32(v.position.y)} / 65535 * model.size.xy
-		kind.shape.radius = max(kind.shape.radius, linalg.distance(at, kind.shape.center.xy))
-	}
-	return
-}
-
 // What can grow around here. The heights are up to the shader, as mountains are high enough to have more than one climate.
 @(private="file")
 forest_areas :: proc(f: ^Forest_Renderer, models: ^Models, data: ^Forest_Data, at: earth.Location) {
 	data.model_count = u32(len(f.kinds))
+	failed: [MAX_KINDS]bool
+	for kind, i in f.kinds { failed[i] = load_state(&models.list[kind.model].state) == .Failed }
 	for area in f.areas {
 		amount := vegetation.amount(area, math.to_degrees(at.latitude), math.to_degrees(at.longitude))
 		if amount == 0 || data.area_count == MAX_AREAS { continue }
 		to := &data.areas[data.area_count]
 		to^ = {low = f32(area.low) if area.low > 0 else -1000, high = f32(area.high), town = area.ground == .Town}
 		for kind, i in f.kinds {
-			if vegetation.matches(area.tags, models.list[kind.model].tags) { to.chances[i] = f32(area.chance * amount) }
+			if !failed[i] && vegetation.matches(area.tags, models.list[kind.model].tags) { to.chances[i] = f32(area.chance * amount) }
 		}
 		data.area_count += 1
 	}
+}
+
+// Which trees can be somewhere around here, as bits.
+@(private="file")
+forest_wanted :: proc(data: ^Forest_Data) -> (wanted: u32) {
+	STEP, HIGHEST :: 100, 4500 // m. Nowhere on Earth are there forests higher up.
+	for height := f32(0); height <= HIGHEST; height += STEP {
+		in_forest: u32
+		for &area in data.areas[:data.area_count] {
+			if height < area.low - vegetation.EDGE_HEIGHT || height > area.high + vegetation.EDGE_HEIGHT { continue }
+			for chance, i in area.chances {
+				if chance == 0 { continue }
+				wanted |= 1 << uint(i)
+				if !area.town && height >= area.low && height <= area.high { in_forest |= 1 << uint(i) }
+			}
+		}
+		if in_forest == 0 { return 1 << data.model_count - 1 } // in a forest where nothing fits, the shader takes any of them
+	}
+	return
+}
+
+// Gets the trees that we need into memory, and the others out of it. Until one is there, the shader leaves its places empty.
+@(private="file")
+forest_load :: proc(f: ^Forest_Renderer, models: ^Models, cmd: ^gpu.Command_Buffer, wanted: u32, memory: ^Forest_Memory, shapes: gpu.Address) -> (ready: u32) {
+	baked := false
+	for &kind, i in f.kinds {
+		kind.drawn = false
+		if wanted & (1 << uint(i)) == 0 {
+			if kind.has_images && models.now - kind.last_used > KEEP_UNUSED {
+				gpu.texture_destroy(f.device, kind.color)
+				gpu.texture_destroy(f.device, kind.normal)
+				kind.has_images = false
+			}
+			continue
+		}
+		kind.last_used = models.now
+		if model_use(models, kind.model) != .Ready { continue }
+		if !kind.has_images {
+			if baked { continue } // one per frame, as it takes a while
+			baked = true
+			if err := forest_images_create(f, &kind, models.list[kind.model]); err != nil {
+				log.errorf("Cannot make the images of %s: %v", models.list[kind.model].name, err)
+				models.list[kind.model].state = .Failed
+				continue
+			}
+			memory.shapes[i] = kind.shape
+			forest_images_draw(f, models, cmd, kind, shapes + gpu.Address(i * size_of(Tree_Shape)))
+			kind.has_images = true
+		}
+		memory.shapes[i] = kind.shape
+		kind.drawn = true
+		ready |= 1 << uint(i)
+	}
+	return
+}
+
+@(private="file")
+forest_images_create :: proc(f: ^Forest_Renderer, kind: ^Tree_Kind, model: Model) -> (err: gpu.Error) {
+	kind.color = gpu.texture_create(f.device, {size = IMAGES_SIZE, format = .RGBA8_Srgb,  mipmaps = VIEW_MIPMAPS}) or_return
+	kind.normal, err = gpu.texture_create(f.device, {size = IMAGES_SIZE, format = .RGBA8_Unorm, mipmaps = VIEW_MIPMAPS})
+	if err != nil {
+		gpu.texture_destroy(f.device, kind.color)
+		return
+	}
+	kind.shape = {
+		center      = model.low + model.size / 2,
+		radius      = model.radius,
+		half_height = model.size.z / 2,
+		color       = gpu.texture_index(f.device, kind.color),
+		normal      = gpu.texture_index(f.device, kind.normal),
+	}
+	return
 }
 
 // Before drawing anything that uses its shadows. Returns where the shaders find a `Forests`.
@@ -287,15 +360,9 @@ forests_update :: proc(
 	f.frame += 1
 	f.drawn  = false
 	defer mem.copy_non_overlapping(&memory.data, &data, size_of(data))
-	if len(f.kinds) == 0 || graphics.forests <= 0 { return address }
+	if len(f.kinds) == 0 { return address }
 
-	for kind, i in f.kinds { memory.shapes[i] = kind.shape }
-	if !f.images_ready {
-		forests_make_images(f, models, cmd, address + gpu.Address(offset_of(Forest_Memory, shapes)))
-		f.images_ready = true
-	}
-
-	reach := FOREST_REACH * graphics.forests
+	reach := FOREST_REACH * max(graphics.forests, 0)
 	data.forests.reach = f32(reach)
 	location := earth.location(camera.position)
 	axes     := earth.axes(camera.position)
@@ -357,7 +424,10 @@ forests_update :: proc(
 			blocks += 1
 		}
 	}
-	if blocks == 0 {
+	if blocks > 0 && reach > 0 { forest_areas(f, models, &data, location) }
+	wanted := forest_wanted(&data) if blocks > 0 && reach > 0 else 0
+	data.ready = forest_load(f, models, cmd, wanted, memory, address + gpu.Address(offset_of(Forest_Memory, shapes)))
+	if data.ready == 0 {
 		data.forests.has_shadows = false
 		f.shadows = {} // they are old when we get to a forest
 		return address
@@ -389,7 +459,6 @@ forests_update :: proc(
 	data.commands    = gpu.buffer_address(f.device, f.commands)
 	for d, i in FOREST_VERSIONS { data.versions[i] = f32(d * graphics.forests) }
 	data.all     = f32(FOREST_ALL * graphics.forests)
-	forest_areas(f, models, &data, location)
 	first := 0
 	for &list, i in data.lists {
 		most := MOST_SHADOWS
@@ -406,6 +475,7 @@ forests_update :: proc(
 	}
 	for list in IMPOSTORS..<LISTS { add(memory, &data, list, 0, 6) }
 	for kind, k in f.kinds {
+		if !kind.drawn { continue }
 		model := models.list[kind.model]
 		for v in 0..<VERSIONS {
 			for part in version_parts(model, v) { add(memory, &data, k * VERSIONS + v, int(part.first_index), int(part.index_count)) }
@@ -443,8 +513,8 @@ forests_draw :: proc(f: ^Forest_Renderer, models: ^Models, cmd: ^gpu.Command_Buf
 	gpu.cmd_set_pipeline(cmd, f.tree_pipeline)
 	command := LISTS - IMPOSTORS
 	for kind, k in f.kinds {
+		if !kind.drawn { continue }
 		model := models.list[kind.model]
-		p     := models.packs[model.source]
 		constants := Model_Constants{
 			frame    = frame,
 			vertices = gpu.buffer_address(f.device, model.vertex_buffer),
@@ -455,10 +525,9 @@ forests_draw :: proc(f: ^Forest_Renderer, models: ^Models, cmd: ^gpu.Command_Buf
 			first := (k * VERSIONS + v) * MOST_NEAR
 			constants.trees  = trees + gpu.Address(first * size_of(Tree))
 			constants.lights = lights + gpu.Address(first * size_of(Tree_Light))
-			for part in version_parts(model, v) {
-				material := p.materials[part.material]
+			for part, i in version_parts(model, v) {
 				constants.uv_low, constants.uv_size = part.uv_low, part.uv_size
-				constants.color, constants.normal, constants.cut = material.color, material.normal, material.cut
+				constants.color, constants.normal, constants.cut = part_material(models, model, v, i)
 				gpu.cmd_push_constants(cmd, &constants)
 				gpu.cmd_draw_indexed_indirect(cmd, model.index_buffer, f.commands, command * size_of(gpu.Indirect_Draw))
 				command += 1
@@ -472,49 +541,30 @@ forests_draw :: proc(f: ^Forest_Renderer, models: ^Models, cmd: ^gpu.Command_Buf
 	gpu.cmd_draw_indexed_indirect(cmd, f.square, f.commands, 0)
 }
 
-// Each tree from all directions, next to each other in one texture. Only once, as they never change.
+// A tree from all directions, next to each other in one texture. Only once, as they never change.
 @(private="file")
-forests_make_images :: proc(f: ^Forest_Renderer, models: ^Models, cmd: ^gpu.Command_Buffer, shapes: gpu.Address) {
-	size := [2]int{VIEWS, VIEWS} * VIEW_PIXELS
-	pipeline, pipeline_err := gpu.pipeline_create(f.device, {
-		shader         = #load("build/shaders/model.spv", []u32),
-		vertex_entry   = "bake_vertex",
-		fragment_entry = "bake_fragment",
-		color_formats  = {.RGBA8_Srgb, .RGBA8_Unorm},
-		depth_format   = .D32_Float,
-		depth_compare  = .Greater,
-		depth_write    = true,
-	})
-	depth, depth_err := gpu.texture_create(f.device, {size = size, format = .D32_Float})
-	if pipeline_err != nil || depth_err != nil {
-		log.errorf("Cannot make the images of trees: %v %v", pipeline_err, depth_err)
-		return
+forest_images_draw :: proc(f: ^Forest_Renderer, models: ^Models, cmd: ^gpu.Command_Buffer, kind: Tree_Kind, shape: gpu.Address) {
+	model := models.list[kind.model]
+	gpu.cmd_begin_rendering(cmd, IMAGES_SIZE, {{texture = kind.color}, {texture = kind.normal}}, gpu.Depth_Target{texture = f.bake_depth, load_op = .Clear})
+	gpu.cmd_set_pipeline(cmd, f.bake_pipeline)
+	constants := Bake_Constants{
+		vertices = gpu.buffer_address(f.device, model.vertex_buffer),
+		shape    = shape,
+		low      = model.low,
+		size     = model.size,
 	}
-	for kind, k in f.kinds {
-		model := models.list[kind.model]
-		p     := models.packs[model.source]
-		gpu.cmd_begin_rendering(cmd, size, {{texture = kind.color}, {texture = kind.normal}}, gpu.Depth_Target{texture = depth, load_op = .Clear})
-		gpu.cmd_set_pipeline(cmd, pipeline)
-		constants := Bake_Constants{
-			vertices = gpu.buffer_address(f.device, model.vertex_buffer),
-			shape    = shapes + gpu.Address(k * size_of(Tree_Shape)),
-			low      = model.low,
-			size     = model.size,
+	for i in 0..<VIEWS * VIEWS {
+		view := [2]int{i % VIEWS, i / VIEWS}
+		gpu.cmd_set_scissor(cmd, view * VIEW_PIXELS, VIEW_PIXELS)
+		constants.view = {i32(view.x), i32(view.y)}
+		for part, j in version_parts(model, 0) {
+			constants.uv_low, constants.uv_size = part.uv_low, part.uv_size
+			constants.color, _, constants.cut   = part_material(models, model, 0, j)
+			gpu.cmd_push_constants(cmd, &constants)
+			gpu.cmd_draw_indexed(cmd, model.index_buffer, int(part.first_index), int(part.index_count))
 		}
-		for i in 0..<VIEWS * VIEWS {
-			view := [2]int{i % VIEWS, i / VIEWS}
-			gpu.cmd_set_scissor(cmd, view * VIEW_PIXELS, VIEW_PIXELS)
-			constants.view = {i32(view.x), i32(view.y)}
-			for part in version_parts(model, 0) {
-				material := p.materials[part.material]
-				constants.uv_low, constants.uv_size = part.uv_low, part.uv_size
-				constants.color, constants.cut      = material.color, material.cut
-				gpu.cmd_push_constants(cmd, &constants)
-				gpu.cmd_draw_indexed(cmd, model.index_buffer, int(part.first_index), int(part.index_count))
-			}
-		}
-		gpu.cmd_end_rendering(cmd)
-		gpu.cmd_make_mipmaps(cmd, kind.color)
-		gpu.cmd_make_mipmaps(cmd, kind.normal)
 	}
+	gpu.cmd_end_rendering(cmd)
+	gpu.cmd_make_mipmaps(cmd, kind.color)
+	gpu.cmd_make_mipmaps(cmd, kind.normal)
 }

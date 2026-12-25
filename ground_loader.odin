@@ -1,6 +1,5 @@
 package fsim
 
-import "base:intrinsics"
 import "core:log"
 import "core:math"
 import "core:math/linalg"
@@ -8,7 +7,6 @@ import "core:mem"
 import "core:os"
 import "core:slice"
 import "core:strings"
-import "core:sync"
 import "earth"
 import "folders"
 import "terrain"
@@ -57,29 +55,19 @@ ground_open_world :: proc(ground: ^Ground) -> terrain.Region {
 }
 
 // Runs on the loader threads.
-ground_loader :: proc(ground: ^Ground) {
-	for {
-		index: int
-		{
-			sync.guard(&ground.mutex)
-			for len(ground.queue) == 0 && !ground.quit { sync.cond_wait(&ground.wake, &ground.mutex) }
-			if ground.quit { return }
-			index = pop_front(&ground.queue)
-		}
-
-		slot := &ground.slots[index]
-		if err := ground_load(ground, slot, &ground.tiles[index], &ground.images[index], colors_corner(index)); err != nil {
-			log.errorf("Cannot load terrain tile %v: %v", slot.tile, err)
-			intrinsics.atomic_store(&slot.state, .Failed)
-		} else {
-			intrinsics.atomic_store(&slot.state, .Loaded) // last, as from now on others read it
-		}
-		free_all(context.temp_allocator)
-	}
+ground_load :: proc(owner: rawptr, index: int) {
+	ground := (^Ground)(owner)
+	slot   := &ground.slots[index]
+	room   := &ground.rooms[slot.room]
+	err    := ground_read_tile(ground, slot, &room.tile, &room.colors, colors_corner(index))
+	if err != nil { log.errorf("Cannot load terrain tile %v: %v", slot.tile, err) }
+	ground.heights[index] = room.tile.heights
+	slot.height_offset, slot.height_scale, slot.colors = room.tile.height_offset, room.tile.height_scale, room.tile.colors
+	load_done(&slot.state, err == nil)
 }
 
 @(private="file")
-ground_load :: proc(ground: ^Ground, slot: ^Slot, out: ^Terrain_Tile, colors: ^terrain.Tile_Colors, colors_corner: [2]int) -> terrain.Error {
+ground_read_tile :: proc(ground: ^Ground, slot: ^Slot, out: ^Terrain_Tile, colors: ^terrain.Tile_Colors, colors_corner: [2]int) -> terrain.Error {
 	// Large tiles can be in several regions, each with another part of them.
 	header: terrain.Header
 	parts := 0

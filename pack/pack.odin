@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:compress/deflate"
 import "core:mem"
 import "core:os"
+import "../source"
 
 /*
 A pack is one file with many models, and the materials and textures that they use:
@@ -108,7 +109,8 @@ MAX_TEXTURE :: 8192
 
 Error :: union #shared_nil {
 	Pack_Error,
-	os.Error,
+	source.Error,
+	os.Error, // when writing
 	runtime.Allocator_Error,
 	deflate.Error,
 }
@@ -122,7 +124,7 @@ Pack_Error :: enum {
 }
 
 Pack :: struct {
-	file:    ^os.File,
+	source:  source.Source, // of its bytes
 	entries: []Entry,
 	texts:   []u8,
 	by_id:   map[u32]int, // place in `entries`
@@ -130,13 +132,13 @@ Pack :: struct {
 
 @(require_results)
 open :: proc(path: string, allocator := context.allocator) -> (pack: Pack, err: Error) {
-	pack.file = os.open(path) or_return
+	pack.source = source.open_file(path) or_return
 	defer if err != nil { close(&pack, allocator) }
-	size := u64(os.file_size(pack.file) or_return)
+	size := pack.source.size
 
 	header: Header
 	if size < size_of(Header) { return pack, .Not_A_Pack }
-	_read_at(pack.file, mem.ptr_to_bytes(&header), 0) or_return
+	source.read(pack.source, mem.ptr_to_bytes(&header), 0) or_return
 	if header.magic != MAGIC { return pack, .Not_A_Pack }
 	if header.version != VERSION { return pack, .Wrong_Version }
 
@@ -144,8 +146,8 @@ open :: proc(path: string, allocator := context.allocator) -> (pack: Pack, err: 
 	if header.index_offset > size || index + u64(header.texts_size) > size - header.index_offset { return pack, .Corrupt }
 	pack.entries = make([]Entry, header.entry_count, allocator) or_return
 	pack.texts   = make([]u8, header.texts_size, allocator) or_return
-	if index > 0 { _read_at(pack.file, mem.slice_to_bytes(pack.entries), i64(header.index_offset)) or_return }
-	if len(pack.texts) > 0 { _read_at(pack.file, pack.texts, i64(header.index_offset + index)) or_return }
+	source.read(pack.source, mem.slice_to_bytes(pack.entries), header.index_offset) or_return
+	source.read(pack.source, pack.texts, header.index_offset + index) or_return
 
 	pack.by_id = make(map[u32]int, len(pack.entries), allocator)
 	for e, i in pack.entries {
@@ -160,7 +162,7 @@ open :: proc(path: string, allocator := context.allocator) -> (pack: Pack, err: 
 }
 
 close :: proc(pack: ^Pack, allocator := context.allocator) {
-	if pack.file != nil { os.close(pack.file) }
+	source.close(&pack.source)
 	delete(pack.entries, allocator)
 	delete(pack.texts, allocator)
 	delete(pack.by_id)
@@ -255,17 +257,6 @@ read_texture :: proc(pack: Pack, id: u32, allocator := context.allocator) -> (te
 	return
 }
 
-// Everything from there, or an error.
-@(private)
-_read_at :: proc(file: ^os.File, bytes: []u8, offset: i64) -> Error {
-	for done := 0; done < len(bytes); {
-		n := os.read_at(file, bytes[done:], offset + i64(done)) or_return
-		if n == 0 { return .Corrupt }
-		done += n
-	}
-	return nil
-}
-
 @(private)
 _find :: proc(pack: Pack, id: u32, kind: Kind) -> (entry: Entry, err: Error) {
 	i, found := pack.by_id[id]
@@ -278,7 +269,7 @@ _find :: proc(pack: Pack, id: u32, kind: Kind) -> (entry: Entry, err: Error) {
 _read :: proc(pack: Pack, entry: Entry, allocator: runtime.Allocator) -> (data: []u8, err: Error) {
 	stored := make([]u8, entry.stored_size, context.temp_allocator) or_return
 	if len(stored) == 0 { return nil, .Corrupt }
-	_read_at(pack.file, stored, i64(entry.offset)) or_return
+	source.read(pack.source, stored, entry.offset) or_return
 
 	size  := int(entry.size)
 	split := make([dynamic]u8, 0, size, context.temp_allocator) or_return

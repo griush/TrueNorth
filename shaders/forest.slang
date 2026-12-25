@@ -75,6 +75,7 @@ struct Forest_Data {
 	float            all;      // m, up to where all trees are there. Further away there are fewer and fewer, but wider ones.
 	uint             new_shadows; // bits, which of both to make
 	uint             model_count, area_count;
+	uint             ready;    // bits, which models are in memory
 	Forest_Area      areas[MAX_AREAS];
 	Forest_List      lists[LISTS];
 };
@@ -174,6 +175,7 @@ void place_main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
 	}
 	if (town && next(random) >= total / d->model_count * 2) return;
 	if (total == 0) model = min(uint(next(random) * d->model_count), d->model_count - 1);
+	if ((d->ready >> model & 1) == 0) return; // it will be soon
 
 	tree.turned = next(random) * 2 * PI;
 	tree.height = lerp(0.7, 1.15, next(random));

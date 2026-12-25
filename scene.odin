@@ -130,7 +130,7 @@ Scene :: struct {
 	colors:             gpu.Texture, // the land from space, in a single image
 	moon:               gpu.Texture,
 	noise:              gpu.Texture, // random numbers
-	materials:          gpu.Buffer,  // Ground_Material
+	materials:          Ground_Materials,
 	// One for each frame that can be in flight, as the GPU may still be reading the previous one.
 	frame_constants:    [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
 	plane_vertices:     [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
@@ -187,7 +187,7 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format, models: ^Mo
 	scene.moon = moon_create(device) or_return
 
 	scene.noise = noise_create(device) or_return
-	scene.materials = materials_create(device, models) or_return
+	materials_create(&scene.materials, device, models) or_return
 	shadows_create(&scene.shadows, device) or_return
 	forests_create(&scene.forests, device, models) or_return
 	sea_create(&scene.sea, device) or_return
@@ -260,7 +260,6 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	constants.noise    = gpu.texture_index(scene.device, scene.noise)
 	constants.colors   = gpu.texture_index(scene.device, scene.colors)
 	constants.tile_colors = gpu.texture_index(scene.device, ground.colors)
-	constants.materials   = gpu.buffer_address(scene.device, scene.materials)
 	constants.tint        = f32(view.graphics.tint)
 	buffer        := scene.frame_constants[frame.index]
 	frame_address := gpu.buffer_address(scene.device, buffer)
@@ -270,6 +269,8 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	plane_buffer := scene.plane_vertices[frame.index]
 	copy(gpu.buffer_bytes(scene.device, plane_buffer), slice.to_bytes(plane.vertices[:plane.count]))
 	ground_upload(ground, frame)
+	models_update(view.models, cmd, view.dt)
+	constants.materials = materials_update(&scene.materials, view.models, frame, earth.height(camera.position))
 
 	plane_constants := Plane_Constants{
 		frame    = frame_address,

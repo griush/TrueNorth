@@ -7,6 +7,7 @@ import "core:mem"
 import "core:os"
 import "core:slice"
 import "core:strings"
+import "../source"
 
 /*
 A region file holds the tiles of a part of the world, at several levels:
@@ -98,14 +99,14 @@ Region_Error :: enum {
 
 Error :: union #shared_nil {
 	Region_Error,
+	source.Error,
 	os.Error,
 	runtime.Allocator_Error,
 	deflate.Error,
 }
 
 Region :: struct {
-	file:   ^os.File, // or nil, and then it's in `data`
-	data:   []u8,
+	source: source.Source, // of its bytes
 	header: Header,
 	notice: string,
 	tiles:  map[Tile][Layer]Part,
@@ -117,21 +118,18 @@ Part :: struct {
 	size:   u32,
 }
 
+// Only reads which tiles there are.
 @(require_results)
 region_open :: proc(path: string, allocator := context.allocator) -> (region: Region, err: Error) {
-	region.file = os.open(path) or_return
-	defer if err != nil { region_close(&region) }
-	size := os.file_size(region.file) or_return
-	_region_read_index(&region, u64(size), allocator) or_return
-	return
+	return region_open_source(source.open_file(path) or_return, allocator)
 }
 
-// For a region file that is already in memory, such as with #load. `data` must stay there.
+// The region closes it, also after an error.
 @(require_results)
-region_open_memory :: proc(data: []u8, allocator := context.allocator) -> (region: Region, err: Error) {
-	region.data = data
+region_open_source :: proc(from: source.Source, allocator := context.allocator) -> (region: Region, err: Error) {
+	region.source = from
 	defer if err != nil { region_close(&region) }
-	_region_read_index(&region, u64(len(data)), allocator) or_return
+	_region_read_index(&region, allocator) or_return
 	return
 }
 
@@ -154,7 +152,7 @@ region_only_sea :: proc(allocator := context.allocator) -> (region: Region, data
 	heights := new(Heights, allocator) or_return
 	defer free(heights, allocator)
 	data = heights_compress(heights, allocator) or_return
-	region.data          = data
+	region.source        = source.from_memory(data)
 	region.header        = {magic = MAGIC, version = VERSION, samples = SAMPLES, border = BORDER, max_level = WORLD_MAX_LEVEL, height_scale = 1}
 	region.header.area   = {-90, -180, 90, 180}
 	region.tiles         = make(map[Tile][Layer]Part, 512, allocator)
@@ -169,13 +167,14 @@ region_only_sea :: proc(allocator := context.allocator) -> (region: Region, data
 }
 
 @(private)
-_region_read_index :: proc(region: ^Region, file_size: u64, allocator: runtime.Allocator) -> Error {
+_region_read_index :: proc(region: ^Region, allocator: runtime.Allocator) -> Error {
 	region.tiles.allocator = allocator
+	file_size := region.source.size
 
 	// Other people make these files too, so don't trust any number in them.
 	h := &region.header
 	if file_size < size_of(Header) { return .Not_A_Region }
-	_region_read(region^, mem.ptr_to_bytes(h), 0) or_return
+	source.read(region.source, mem.ptr_to_bytes(h), 0) or_return
 	if h.magic != MAGIC { return .Not_A_Region }
 	if h.version < OLDEST_VERSION || h.version > VERSION { return .Wrong_Version }
 
@@ -188,7 +187,7 @@ _region_read_index :: proc(region: ^Region, file_size: u64, allocator: runtime.A
 
 	index := make([]Index_Entry, h.entry_count, allocator) or_return
 	defer delete(index, allocator)
-	_region_read(region^, slice.to_bytes(index), h.index_offset) or_return
+	source.read(region.source, slice.to_bytes(index), h.index_offset) or_return
 	reserve(&region.tiles, len(index)) or_return
 	for entry in index {
 		if entry.layer > max(Layer) { continue } // from the future
@@ -207,23 +206,14 @@ _region_read_index :: proc(region: ^Region, file_size: u64, allocator: runtime.A
 
 	notice := make([]u8, h.notice_size, allocator) or_return
 	region.notice = string(notice)
-	_region_read(region^, notice, h.index_offset + index_size) or_return
-	return nil
-}
-
-@(private)
-_region_read :: proc(region: Region, out: []u8, offset: u64) -> Error {
-	if region.file != nil { return _read_all(region.file, out, offset) }
-	size := u64(len(region.data))
-	if offset > size || u64(len(out)) > size - offset { return .Corrupt }
-	copy(out, region.data[offset:])
+	source.read(region.source, notice, h.index_offset + index_size) or_return
 	return nil
 }
 
 region_close :: proc(region: ^Region) {
 	delete(region.notice, region.tiles.allocator)
 	delete(region.tiles)
-	if region.file != nil { os.close(region.file) }
+	source.close(&region.source)
 	region^ = {}
 }
 
@@ -272,7 +262,7 @@ _region_read_layer :: proc(region: Region, tile: Tile, layer: Layer) -> (compres
 	part  := parts[layer]
 	if part.size == 0 { return nil, .No_Such_Tile }
 	compressed = make([]u8, part.size, context.temp_allocator) or_return
-	_region_read(region, compressed, part.offset) or_return
+	source.read(region.source, compressed, part.offset) or_return
 	return
 }
 
@@ -424,19 +414,7 @@ writer_destroy :: proc(writer: ^Writer) {
 	writer^ = {}
 }
 
-// Reading and writing may stop halfway, and must then be continued.
-@(private)
-_read_all :: proc(file: ^os.File, data: []u8, offset: u64) -> Error {
-	data, offset := data, offset
-	for len(data) > 0 {
-		n := os.read_at(file, data, i64(offset)) or_return
-		if n == 0 { return .Corrupt }
-		data = data[n:]
-		offset += u64(n)
-	}
-	return nil
-}
-
+// It may stop halfway, and must then be continued.
 @(private)
 _write_all :: proc(file: ^os.File, data: []u8, offset: u64) -> Error {
 	data, offset := data, offset

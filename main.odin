@@ -129,9 +129,10 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 	}) or_return
 	defer gpu.swapchain_destroy(swapchain)
 
+	loader: Loader
 	models: Models
 	defer models_destroy(&models)
-	models_create(&models, device) or_return
+	models_create(&models, device, &loader) or_return
 	inspector: Inspector
 
 	scene := scene_create(device, swapchain.format, &models) or_return
@@ -142,7 +143,9 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		gpu.device_wait_idle(device)
 		ground_destroy(&ground)
 	}
-	ground_create(&ground, device) or_return
+	ground_create(&ground, device, &loader) or_return
+	loader_start(&loader)
+	defer loader_stop(&loader)
 
 	ui := debug_ui.create(device, swapchain.format) or_return
 	defer {

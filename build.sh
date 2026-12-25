@@ -131,7 +131,7 @@ uninstall() {
 case "${1:-}" in
 	test)
 		mkdir -p build
-		for package in flight earth astronomy terrain airports weather vegetation folders pack; do
+		for package in flight earth astronomy terrain airports weather vegetation folders source pack; do
 			odin test $package -collection:forge=forge -out:"build/$(basename $package)_test" -vet -strict-style
 		done
 		exec forge/build.sh test ;;
