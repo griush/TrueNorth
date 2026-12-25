@@ -218,7 +218,7 @@ static const float WET = 0.45; // how much light wet sand reflects, compared to 
 float4 fragment_main(Varyings input) : SV_Target {
 	Frame_Constants *f = constants.frame;
 	Sea_Point point = sea_point(f, input.relative);
-	float3    light;
+	float4    light;
 	float2    dx = ddx(input.at) * 2, dy = ddy(input.at) * 2; // here, for the same reason as `sea_point`
 
 	// Where we look through the surface of the sea. We see its bottom further away.
@@ -268,20 +268,20 @@ float4 fragment_main(Varyings input) : SV_Target {
 		light = surface_light(f, color, input.relative, normal);
 		if (water > 0) {
 			float3 below = light_below(f, input.relative, 20, 0, false, point);
-			light = lerp(light, water_light(f, input.relative, below, place, place_x, place_y, 0.35, 0, pixel), water);
+			light = lerp(light, float4(water_light(f, input.relative, below, place, place_x, place_y, 0.35, 0, pixel), 0), water);
 		}
 	} else {
 		float3 bottom = sand() * lerp(WET, 1, smoothstep(0, -15, input.shore)); // the same as on land, where waves slide back over it
 		bottom = lerp(bottom, wet_rock(), input.cliff);
-		light = light_below(f, surface, depth_at(input.shore, input.cliff), bottom, true, point);
+		light = float4(light_below(f, surface, depth_at(input.shore, input.cliff), bottom, true, point), 0);
 		// Further than the surface with real waves (sea_surface.slang), we draw everything here.
 		if (length(place) > f->sea->reach) {
 			float foam = surf(f, surface, -input.shore, 1, input.cliff, pixel);
-			light = water_light(f, surface, light, place, place_x, place_y, 1, foam, pixel);
+			light.rgb = water_light(f, surface, light.rgb, place, place_x, place_y, 1, foam, pixel);
 		}
 	}
 
-	return float4(stored(f, through_air(f, light, input.relative)), 1);
+	return stored(f, through_air(air_until(f, input.relative), light));
 }
 
 // For shadows: how high it is, seen from above. See shadows.odin.

@@ -16,3 +16,6 @@ public float light_scale(uint adapted) {
 public float3 stored(Frame_Constants *f, float3 light) {
 	return min(light * light_scale(f->adapted), 65000); // that is about the most that 16 bits can hold
 }
+
+// The same for what `surface_light` returns, see atmosphere.slang.
+public float4 stored(Frame_Constants *f, float4 light) { return float4(stored(f, light.rgb), light.a); }

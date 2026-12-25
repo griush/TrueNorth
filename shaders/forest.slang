@@ -344,7 +344,7 @@ float4 fragment_main(Impostor_Varyings input) : SV_Target {
 	// Where the leaf really is. In the plane of the image, half of the tree would be in its own shadow.
 	float3 leaf = input.relative + tree_to_world(f, tree, toward * clamp(other.w, -1, 1) * deepest(shape) * float3(tree.width, tree.width, tree.height));
 	color.rgb = with_snow(color.rgb / color.a * tree_shade(tree), tree_snow(tree), dot(normal, f->local_up));
-	return float4(stored(f, tree_light(f, d->lights[input.tree], color.rgb, leaf, normal, 1, true)), 1);
+	return stored(f, tree_light(f, d->lights[input.tree], color.rgb, leaf, normal, 1, true));
 }
 
 [shader("fragment")]

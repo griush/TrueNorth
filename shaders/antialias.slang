@@ -106,7 +106,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 	float4 last = float4(view, 0); // the sky
 	if (nearest > 0) {
 		last = float4(view * f->near / nearest, 1);
-		if (plane < 0.5) { // only the plane writes 0 there
+		if (plane < 0) { // see `surface_light` in atmosphere.slang
 			float3 place = rotate(float4(-d->rotation.xyz, d->rotation.w), last.xyz - d->position);
 			last.xyz = d->last_position + rotate(d->last_rotation, place);
 		} else {

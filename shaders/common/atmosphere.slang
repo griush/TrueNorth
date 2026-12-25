@@ -360,6 +360,12 @@ public Air air_until(Frame_Constants *f, float3 relative) {
 	return { lerp(a.light, b.light, mix), lerp(a.transmitted, b.transmitted, mix) };
 }
 
+// The same for what `surface_light` returns.
+public float4 through_air(Air air, float4 light) {
+	float3 left = light.rgb * air.transmitted, all = left + air.light;
+	return float4(all, light.a * dot(left, 1) / max(dot(all, 1), 1e-20));
+}
+
 // What is left of light from this place, relative to the camera, and what the air on the way adds.
 public float3 through_air(Frame_Constants *f, float3 light, float3 relative) {
 	Air air = air_until(f, relative);
@@ -400,8 +406,11 @@ public float3 empty_sky(Frame_Constants *f, float3 direction) {
 /*
 Light from a solid surface, lit by the Sun and the sky. The air in front of it comes later, with `through_air`.
 `relative` is its position relative to the camera, and `normal` which way it faces.
+
+Alpha is how much of the light comes from the sky and the ground, instead of straight from the Sun: from 0 to 1. The image of the world keeps
+that for corners.slang. Only the plane is different there, 2 less, so that antialias.slang knows what moves along with the camera.
 */
-public float3 surface_light(Frame_Constants *f, float3 color, float3 relative, float3 normal) {
+public float4 surface_light(Frame_Constants *f, float3 color, float3 relative, float3 normal) {
 	return surface_light(f, color, relative, normal, 0);
 }
 
@@ -424,16 +433,18 @@ public Light light_at(Frame_Constants *f, float3 relative) {
 }
 
 // `through` is the color of the light that gets through it, such as in leaves. Then a tree in front of the Sun glows a bit.
-public float3 surface_light(Frame_Constants *f, float3 color, float3 relative, float3 normal, float3 through) {
+public float4 surface_light(Frame_Constants *f, float3 color, float3 relative, float3 normal, float3 through) {
 	Light light = light_at(f, relative);
 	if (any(light.sun > 0) && (dot(normal, f->sun_direction) > 0 || any(through > 0))) light.sun *= sun_visible(f, relative);
 	return surface_light(f, light, color, up_at(f, relative), normal, through);
 }
 
 // The same if the light is known, with shadows.
-public float3 surface_light(Frame_Constants *f, Light light, float3 color, float3 up, float3 normal, float3 through) {
+public float4 surface_light(Frame_Constants *f, Light light, float3 color, float3 up, float3 normal, float3 through) {
 	float  side   = dot(normal, f->sun_direction);
 	float3 direct = light.sun * (side > 0 ? color * side : through * -side) + light.moon * color * max(dot(normal, f->moon_direction), 0);
 	// Surfaces facing up get light from the whole sky, those facing down only what the ground reflects, and walls half of both.
-	return (direct + color * lerp(light.reflected, light.sky, 0.5 + 0.5 * dot(normal, up))) / PI;
+	float3 around = color * lerp(light.reflected, light.sky, 0.5 + 0.5 * dot(normal, up));
+	float3 all    = direct + around;
+	return float4(all / PI, dot(around, 1) / max(dot(all, 1), 1e-20));
 }

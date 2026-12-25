@@ -79,7 +79,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 	if (constants.normal != 0xFFFFFFFF && !leaves) {
 		normal = bumpy(normal, sample_texture(constants.normal, Sampler.Sharp_Repeat, input.uv).xy * 2 - 1, input.relative, input.uv);
 	}
-	return float4(stored(f, tree_light(f, tree_light_at(f, input.relative), color.rgb, input.relative, normal, input.open, leaves)), 1);
+	return stored(f, tree_light(f, tree_light_at(f, input.relative), color.rgb, input.relative, normal, input.open, leaves));
 }
 
 // The same for the trees of a forest: many at once, from a list that forest.slang makes.
@@ -116,7 +116,7 @@ float4 tree_fragment(Tree_Varyings input) : SV_Target {
 	if (!fade_visible(tree.fade, frac(noise + 0.5))) discard;
 	float3 normal = normalize(input.model.normal);
 	color.rgb = with_snow(color.rgb * (leaves ? tree_shade(tree) : 1), tree_snow(tree), dot(normal, f->local_up));
-	return float4(stored(f, tree_light(f, constants.lights[input.tree], color.rgb, input.model.relative, normal, input.model.open, leaves)), 1);
+	return stored(f, tree_light(f, constants.lights[input.tree], color.rgb, input.model.relative, normal, input.model.open, leaves));
 }
 
 // Makes the images of a tree from all sides, see trees.slang. There is no camera: every image is a part of the same texture.

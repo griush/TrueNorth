@@ -14,6 +14,7 @@ Graphics :: struct {
 	field_of_view:   f64,  // degrees, from top to bottom
 	tint:            f64,  // how much the ground gets the color that satellites see, instead of that of its material
 	beams:           f64,  // of sunlight between clouds. 0 is how it looks in dry air.
+	corners:         f64,  // how much darker they are, 1 is real
 	using quality:   Quality,
 }
 
@@ -27,8 +28,9 @@ Quality :: struct {
 	tree_shadows:    bool,
 	antialias:       bool,
 	show_bloom:      bool,
+	show_corners:    bool,
 }
-QUALITY_NORMAL :: Quality{terrain_detail = 1, terrain_shadows = true, plane_shadows = true, forests = 1, tree_shadows = true, antialias = true, show_bloom = true}
+QUALITY_NORMAL :: Quality{terrain_detail = 1, terrain_shadows = true, plane_shadows = true, forests = 1, tree_shadows = true, antialias = true, show_bloom = true, show_corners = true}
 
 // Of the world, compared to the window. Text and lines are always sharp.
 Resolution :: enum { Full, High, Medium, Low, Half }
@@ -72,7 +74,7 @@ LOOKS := [View]Look{
 }
 
 graphics_default :: proc() -> Graphics {
-	return {look = LOOKS[.Eye], automatic = true, field_of_view = 60, tint = 0.5, beams = 1, quality = QUALITY_NORMAL}
+	return {look = LOOKS[.Eye], automatic = true, field_of_view = 60, tint = 0.5, beams = 1, corners = 1, quality = QUALITY_NORMAL}
 }
 
 graphics_panel :: proc(ui: ^debug_ui.State, g: ^Graphics) {
@@ -93,6 +95,7 @@ graphics_panel :: proc(ui: ^debug_ui.State, g: ^Graphics) {
 			mu.checkbox(ctx, "Shadows of trees",       &g.tree_shadows)
 			mu.checkbox(ctx, "Smooth edges (anti-aliasing)", &g.antialias)
 			mu.checkbox(ctx, "Glow around lights (bloom)",   &g.show_bloom)
+			mu.checkbox(ctx, "Ambient occlusion (SSAO)",     &g.show_corners)
 		}
 		if .ACTIVE in mu.header(ctx, "Effects", {.EXPANDED}) {
 			if .ACTIVE in mu.treenode(ctx, "Exposure", {.EXPANDED}) {
@@ -123,6 +126,7 @@ graphics_panel :: proc(ui: ^debug_ui.State, g: ^Graphics) {
 					debug_ui.slider(ui, "Blades",    &g.blades,    3, 12, "%.0f")
 					debug_ui.slider(ui, "Roundness", &g.roundness, 0, 1,  "%.2f")
 				}
+				if g.show_corners { debug_ui.slider(ui, "SSAO", &g.corners, 0, 2, "%.2f") }
 				debug_ui.slider(ui, "Dark corners", &g.vignette, 0, 1, "%.2f")
 				mu.layout_row(ctx, {-1})
 			}

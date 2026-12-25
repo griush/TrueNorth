@@ -65,12 +65,11 @@ void depth_fragment(Depth_Varyings input) {
 
 static const float SHININESS = 300; // the higher, the smaller the reflection of the Sun
 
-[shader("fragment")]
-float4 fragment_main(Varyings input) : SV_Target {
+float4 plane_light(Varyings input) {
 	Frame_Constants *f = constants.frame;
 	float3 direction = normalize(input.relative);
 	float3 normal    = normalize(input.normal);
-	float3 light     = surface_light(f, input.color.rgb, input.relative, normal);
+	float4 light     = surface_light(f, input.color.rgb, input.relative, normal);
 
 	// "Fresnel": everything smooth is like a mirror when seen from the side. Schlick's approximation of it.
 	float3 mirrored = reflect(direction, normal);
@@ -79,11 +78,14 @@ float4 fragment_main(Varyings input) : SV_Target {
 	// The sky, or the ground, which is a lot darker.
 	float3 seen = skylight_at(f, f->height, f->local_up) / PI * lerp(0.2, 1, smoothstep(-0.1, 0.1, upward));
 	seen += sunlight_at(f, f->height, f->local_up) * pow(saturate(dot(mirrored, f->sun_direction)), SHININESS) * 10 * sun_visible(f, input.relative);
-	light = lerp(light, seen, saturate(mirror));
+	light = lerp(light, float4(seen, 0), saturate(mirror));
 
-	return float4(stored(f, through_air(f, light, input.relative)), input.color.a);
+	return stored(f, through_air(air_until(f, input.relative), light));
 }
 
-// Everything that isn't the propeller. 0 says that this is the plane, for antialias.slang.
 [shader("fragment")]
-float4 solid_fragment(Varyings input) : SV_Target { return float4(fragment_main(input).rgb, 0); }
+float4 fragment_main(Varyings input) : SV_Target { return float4(plane_light(input).rgb, input.color.a); }
+
+// Everything that isn't the propeller. 2 less says that this is the plane, see `surface_light`.
+[shader("fragment")]
+float4 solid_fragment(Varyings input) : SV_Target { return plane_light(input) - float4(0, 0, 0, 2); }

@@ -58,7 +58,7 @@ PART_GROUPS := [Part_Group][]string{
 	.Ground  = {"Terrain", "Runways", "Forests", "Models", "Shadows"},
 	.Sky     = {"Clouds", "Air", "Sky", "Stars"},
 	.Sea     = {"Waves", "Sea"},
-	.Picture = {"Edges", "Bloom", "Picture"},
+	.Picture = {"SSAO", "Edges", "Bloom", "Picture"},
 	.Other   = {},
 }
 

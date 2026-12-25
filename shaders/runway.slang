@@ -261,6 +261,6 @@ float4 fragment_main(Varyings input) : SV_Target {
 	float3 along  = cross(constants.up, constants.across);
 	float3 normal = normalize(constants.up - constants.across * s.slope.x - along * s.slope.y);
 
-	float3 light = surface_light(f, color * s.color, input.relative, normal);
-	return float4(stored(f, through_air(f, light, input.relative)), 1);
+	float4 light = surface_light(f, color * s.color, input.relative, normal);
+	return stored(f, through_air(air_until(f, input.relative), light));
 }

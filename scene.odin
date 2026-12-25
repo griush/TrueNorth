@@ -147,6 +147,7 @@ Scene :: struct {
 	clouds:             Cloud_Renderer,
 	picture:            Picture,
 	antialias:          Antialias,
+	corners:            Corners,
 	snow:               Snow_Map,
 	depth:              gpu.Texture,
 	depth_size:         [2]int,
@@ -204,6 +205,7 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format, models: ^Mo
 	picture_create(&scene.picture, device, screen_format) or_return
 	snow_create(&scene.snow, device) or_return
 	antialias_create(&scene.antialias, device) or_return
+	corners_create(&scene.corners, device) or_return
 	for &buffer in scene.frame_constants {
 		buffer = gpu.buffer_create(device, size_of(Frame_Constants)) or_return
 	}
@@ -249,6 +251,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 		}
 		picture_resize(&scene.picture, frame.size) or_return
 		antialias_resize(&scene.antialias, frame.size) or_return
+		corners_resize(&scene.corners, frame.size) or_return
 		clouds_resize(&scene.clouds, frame.size) or_return
 		scene.depth      = gpu.texture_create(scene.device, {size = frame.size, format = .D32_Float}) or_return
 		if frame.size != screen.size { scene.screen_depth = gpu.texture_create(scene.device, {size = screen.size, format = .D32_Float}) or_return }
@@ -331,6 +334,16 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 
 	gpu.cmd_time(cmd, "Runways")
 	airports_draw(&ground.airports, cmd, frame_address, camera)
+
+	// Not from space: there is nothing close enough.
+	if view.graphics.show_corners && view.graphics.corners > 0 && earth.height(camera.position) < 15_000 {
+		gpu.cmd_end_rendering(cmd)
+		gpu.cmd_time(cmd, "SSAO")
+		corners_draw(&scene.corners, frame, frame_address, scene.picture.image, scene.depth, view.graphics.corners, real_camera, camera.position, view.jumped)
+		gpu.cmd_begin_rendering(cmd, frame.size, {{texture = scene.picture.image, load_op = .Load}}, gpu.Depth_Target{texture = scene.depth, load_op = .Load})
+	} else {
+		scene.corners.has_last = false
+	}
 
 	gpu.cmd_time(cmd, "Sky")
 	sky_constants := Only_Frame{frame = frame_address}

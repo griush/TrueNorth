@@ -66,14 +66,15 @@ public bool fade_visible(float fade, float noise) {
 }
 
 // What we see of a tree from the camera. `open` is how much light gets there between the branches.
-public float3 tree_light(Frame_Constants *f, Tree_Light at, float3 color, float3 relative, float3 normal, float open, bool leaves) {
+public float4 tree_light(Frame_Constants *f, Tree_Light at, float3 color, float3 relative, float3 normal, float open, bool leaves) {
 	float3 through = 0;
 	if (leaves) {
 		through = color * float3(0.35, 0.4, 0.2);
 		color  *= 0.9;
 	}
 	if (any(at.light.sun > 0) && (leaves || dot(normal, f->sun_direction) > 0)) at.light.sun *= near_shadows(f, relative);
-	return surface_light(f, at.light, color, f->local_up, normal, through) * open * at.air.transmitted + at.air.light;
+	float4 light = surface_light(f, at.light, color, f->local_up, normal, through);
+	return through_air(at.air, float4(light.rgb * open, light.a));
 }
 
 public float3 with_snow(float3 color, float snow, float up) {
