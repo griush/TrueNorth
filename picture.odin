@@ -256,15 +256,15 @@ picture_draw :: proc(p: ^Picture, frame: gpu.Frame, image: gpu.Texture, size: [2
 		night      = f32(g.night),
 		vignette   = f32(g.vignette),
 	}
-	draw_full_screen(cmd, p.meter_pipeline, &constants, METER_SIZE, p.meter)
-	draw_full_screen(cmd, p.blur_pipeline,  &constants, METER_SIZE, p.regions)
-	draw_full_screen(cmd, p.adapt_pipeline, &constants, 1, p.adapted[p.current])
-	constants.adapted = gpu.texture_index(p.device, p.adapted[p.current])
 	if constants.strength > 0 {
 		gpu.cmd_time(cmd, "Bloom")
 		constants.bloom = bloom_draw(&p.bloom, cmd, image, size, g)
 		gpu.cmd_time(cmd, "Picture")
 	}
+	draw_full_screen(cmd, p.meter_pipeline, &constants, METER_SIZE, p.meter)
+	draw_full_screen(cmd, p.blur_pipeline,  &constants, METER_SIZE, p.regions)
+	draw_full_screen(cmd, p.adapt_pipeline, &constants, 1, p.adapted[p.current])
+	constants.adapted = gpu.texture_index(p.device, p.adapted[p.current])
 	draw_full_screen(cmd, p.show_pipeline, &constants, frame.size, frame.target)
 }
 

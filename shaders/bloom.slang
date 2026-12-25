@@ -207,7 +207,7 @@ void pattern_rows(uint thread : SV_GroupIndex, uint3 group : SV_GroupID) {
 				float  light      = lerp(
 					lerp(power(corner),              power(corner + int2(1, 0)), part.x),
 					lerp(power(corner + int2(0, 1)), power(corner + int2(1, 1)), part.x), part.y);
-				sum += light * scale * scale / 1024 * wavelength_color(wavelength); // smaller, for `pack_cell`
+				sum += light * scale * scale * wavelength_color(wavelength);
 			}
 			// Most light goes straight on, to the center. That's the picture itself, and here we only want the rest.
 			sum = max(sum, 0) * smoothstep(1, 4, distance) * smoothstep(1, 0.7, distance / constants.reach);

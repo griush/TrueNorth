@@ -2,7 +2,7 @@
 From light to a picture. The world is drawn with real amounts of light, where the Sun can be thousands of times as bright
 as a shadow. A screen can't show that, and neither can an eye or a camera see it all at once. So:
 
-	1. meter:  measure how bright the image is, in a small version of it.
+	1. meter:  measure how bright the image is, in a small version of it. With the bloom, as the glare of the Sun is what blinds us.
 	   blur:   make that blurry, so that it says how bright each region is.
 	2. adapt:  move the eye towards that, a bit every frame. The result is a texture of a single pixel.
 	3. show:   add the bloom, multiply everything by the exposure that belongs to it, and squeeze the rest between black and white.
@@ -46,6 +46,28 @@ float used_to() { return sample_texture_mipmap(constants.adapted, Sampler.Neares
 
 float luminance(float3 color) { return dot(color, float3(0.2126, 0.7152, 0.0722)); }
 
+// A mix of the 4 closest cells, as a sampler does with textures.
+float4 bloom_at(float2 uv) {
+	float2 p    = clamp(uv * constants.bloom_size - 0.5, 0, constants.bloom_size - 1);
+	uint2  a    = uint2(p), b = min(a + 1, uint2(constants.bloom_size) - 1);
+	float2 part = p - a;
+	return lerp(
+		lerp(unpack_cell(constants.bloom[cell_at(a.x, a.y)]), unpack_cell(constants.bloom[cell_at(b.x, a.y)]), part.x),
+		lerp(unpack_cell(constants.bloom[cell_at(a.x, b.y)]), unpack_cell(constants.bloom[cell_at(b.x, b.y)]), part.x), part.y);
+}
+
+/*
+The light that goes astray, still multiplied by `light_scale`, and in w which part of the image is left. Near the edge of the screen, less comes
+in from outside, as we don't know what is there. So take away less too, or the edges would be darker.
+*/
+float4 glare_at(float2 uv) {
+	if (constants.strength == 0) return float4(0, 0, 0, 1);
+	float4 bloom = bloom_at(uv);
+	return float4(bloom.rgb * constants.strength, 1 - constants.strength * bloom.a);
+}
+
+static const float DAY = -0.9; // log2 of how bright a landscape is on a normal day
+
 // ---- 1
 
 static const int2 METER_SIZE = int2(64, 36);
@@ -59,8 +81,10 @@ float meter_fragment(Screen_Varyings input) : SV_Target {
 	float sum = 0, light = 0, scale = light_scale(constants.scaled_by);
 	for (int y = 0; y < 4; y++) {
 		for (int x = 0; x < 4; x++) {
-			float2 uv = input.uv + (float2(x, y) - 1.5) / 4 / METER_SIZE;
-			float  bright = clamp(luminance(sample_texture_mipmap(constants.image, Sampler.Linear_Clamp, uv, 0).rgb) / scale, 1e-9, 64);
+			float2 uv     = input.uv + (float2(x, y) - 1.5) / 4 / METER_SIZE;
+			float4 glare  = glare_at(uv);
+			float3 color  = sample_texture_mipmap(constants.image, Sampler.Linear_Clamp, uv, 0).rgb * glare.w + glare.rgb;
+			float  bright = clamp(luminance(color) / scale, 1e-9, 64);
 			sum   += log2(bright);
 			light += bright;
 		}
@@ -107,8 +131,6 @@ float adapt_fragment(Screen_Varyings input) : SV_Target {
 }
 
 // ---- 3
-
-static const float DAY = -0.9; // log2 of how bright a landscape is on a normal day
 
 static const uint CURVE_ACES = 1, CURVE_NEUTRAL = 2; // and 0 is AgX
 
@@ -181,28 +203,12 @@ float3 to_screen(float3 color) {
 	}
 }
 
-// A mix of the 4 closest cells, as a sampler does with textures.
-float4 bloom_at(float2 uv) {
-	float2 p    = clamp(uv * constants.bloom_size - 0.5, 0, constants.bloom_size - 1);
-	uint2  a    = uint2(p), b = min(a + 1, uint2(constants.bloom_size) - 1);
-	float2 part = p - a;
-	return lerp(
-		lerp(unpack_cell(constants.bloom[cell_at(a.x, a.y)]), unpack_cell(constants.bloom[cell_at(b.x, a.y)]), part.x),
-		lerp(unpack_cell(constants.bloom[cell_at(a.x, b.y)]), unpack_cell(constants.bloom[cell_at(b.x, b.y)]), part.x), part.y);
-}
-
 [shader("fragment")]
 float4 show_fragment(Screen_Varyings input) : SV_Target {
-	float3 color = sample_texture_mipmap(constants.image, Sampler.Linear_Clamp, input.uv, 0).rgb;
-
-	// What goes astray is missing where it came from. Near the edge of the screen, less comes in from outside, as we don't know
-	// what is there. So take away less too, or the edges would be darker.
-	if (constants.strength > 0) {
-		float4 bloom = bloom_at(input.uv);
-		color = color * (1 - constants.strength * bloom.a) + bloom.rgb * constants.strength;
-	}
-
-	color /= light_scale(constants.scaled_by);
+	float  scale = light_scale(constants.scaled_by);
+	float4 glare = glare_at(input.uv);
+	float3 color = sample_texture_mipmap(constants.image, Sampler.Linear_Clamp, input.uv, 0).rgb * glare.w / scale;
+	glare.rgb /= scale;
 	float exposure = constants.exposure;
 	if (constants.automatic != 0) {
 		float used = used_to();
@@ -213,13 +219,17 @@ float4 show_fragment(Screen_Varyings input) : SV_Target {
 		// Each part of an eye also adapts a bit by itself, so we can see what is in a shadow while the sky is bright. The
 		// regions are very blurry, or there would be a bright line around every mountain.
 		float region = sample_texture_mipmap(constants.regions, Sampler.Linear_Clamp, input.uv, 0).x;
-		exposure *= exp2(clamp((used - region) * constants.local, -1, 2));
+		// That doesn't help against glare, as it's not in the world but in the eye itself.
+		float local = exp2(clamp((used - region) * constants.local, -1, 2));
+		color = color * local + glare.rgb * min(local, 1);
 
 		// In the dark, only the cells in our eyes that don't see color still work. They prefer blue: a red
 		// flower turns black at night before its leaves do.
 		float dark  = (1 - smoothstep(-17, -7, used)) * constants.night;
 		float seen  = dot(color, float3(0.06, 0.5, 0.44));
 		color       = lerp(color, seen * float3(0.93, 0.99, 1.14), dark);
+	} else {
+		color += glare.rgb;
 	}
 	color *= exposure;
 

@@ -17,9 +17,18 @@ public uint cell_at(uint x, uint y) {
 }
 
 /*
-A cell is 4 halves. Transforming adds up a whole line of them, so with the Sun in it that gets too large for a half. It's still too large
-after this when the picture is nearly all Sun, and then a bit less light is better than infinite light.
+A cell is 4 numbers in 64 bits. As 4 halves, each would have only 11 bits for its digits. That's too coarse when the Sun is in the picture: next to it
+there would be a line of colored noise. So all 4 share the exponent (8 bits) of the largest one, and have 14 bits each.
 */
-static const float SMALLER = 1.0 / 256;
-public uint2  pack_cell(float4 v)  { return pack_halves(clamp(v * SMALLER, -65000, 65000)); }
-public float4 unpack_cell(uint2 v) { return unpack_halves(v) / SMALLER; }
+public uint2 pack_cell(float4 v) {
+	float4 size     = abs(v);
+	uint   exponent = clamp(asuint(max(max(size.x, size.y), max(size.z, size.w))) >> 23, 20, 250);
+	uint4  digits   = uint4(int4(round(v / asfloat((exponent + 1) << 23) * 8191))) & 0x3fff;
+	return uint2(digits.x | digits.y << 14 | exponent << 28, digits.z | digits.w << 14 | (exponent >> 4) << 28);
+}
+
+public float4 unpack_cell(uint2 v) {
+	uint exponent = v.x >> 28 | (v.y >> 28) << 4;
+	int4 digits   = int4(uint4(v.x << 18, v.x << 4, v.y << 18, v.y << 4)) >> 18; // with their sign
+	return digits * (asfloat((exponent + 1) << 23) / 8191);
+}
