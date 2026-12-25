@@ -101,6 +101,43 @@ float3 sky_at(Frame_Constants *f, float height, float slope) {
 	return SUNLIGHT * table_at(f->skylight, SKYLIGHT_SLOPES, SKYLIGHT_HEIGHTS, x, y);
 }
 
+/*
+A solar eclipse: which part of the light of the Sun and of the sky is left at this place, relative to the camera.
+
+The Moon's shadow is only about 100 to 300 km wide. So this is different for each place, also in the air. From inside of it you see lit air all
+around at the horizon, and from space it's a dark spot on the Earth.
+*/
+public float2 sun_left(Frame_Constants *f, float3 relative) {
+	if (f->eclipse == 0) return 1;
+	float3 moon = f->moon_place - relative;
+	float  away = length(moon);
+	float  size = 1737400 / away / f->sun_size;                                  // of the Moon, if the Sun is 1
+	float  d    = length(cross(moon / away, f->sun_direction)) / f->sun_size;    // between their centers
+	float  left = 1;
+	if (d <= abs(1 - size)) {
+		left = 1 - min(size * size, 1);
+	} else if (d < 1 + size) {
+		// The area that two circles share.
+		float a = acos(clamp((d * d + 1 - size * size) / (2 * d), -1, 1));
+		float b = acos(clamp((d * d + size * size - 1) / (2 * d * size), -1, 1));
+		float c = sqrt(max((-d + 1 + size) * (d + 1 - size) * (d - 1 + size) * (d + 1 + size), 0)) / 2;
+		left = saturate(1 - (a + size * size * b - c) / PI);
+	}
+	// In the shadow, the sky still gets some light from the air outside of it. About as much as half an hour after sunset.
+	return float2(left, lerp(4e-4, 1, left));
+}
+
+// The same for a place at this height with this direction as up.
+public float2 sun_left(Frame_Constants *f, float height, float3 up) {
+	if (f->eclipse == 0) return 1;
+	return sun_left(f, (up - f->stretched_up) * RADIUS + up * height - f->stretched_up * f->stretched_height);
+}
+
+// Sunlight that arrives there, without shadows of clouds and mountains.
+public float3 sunlight_at(Frame_Constants *f, float height, float3 up) {
+	return sunlight_at(f, height, dot(up, f->sun_direction)) * sun_left(f, height, up).x;
+}
+
 // From all stars together, and from the air itself, which glows a little. About 1 / 150 of the light of a full Moon.
 public static const float3 NIGHT_SKY = float3(3.0e-7, 3.3e-7, 3.6e-7);
 
@@ -113,14 +150,16 @@ public bool is_dark(float sun_slope) { return sun_slope < 0.05; }
 // Light from the whole sky, by day and by night, on a surface facing up. `up` is where that is.
 public float3 skylight_at(Frame_Constants *f, float height, float3 up) {
 	float  slope = dot(up, f->sun_direction);
-	float3 light = sky_at(f, height, slope) + NIGHT_SKY;
+	float2 left  = sun_left(f, height, up);
+	float3 sun   = sunlight_at(f, height, slope) * left.x;
+	float3 light = sky_at(f, height, slope) * left.y + NIGHT_SKY;
 	// Real air has more dust than ours. It scatters some sunlight in all colors, so shadows are lighter and not that blue. With
 	// this, the sky gives about 11% of all light on a clear day. Measurements say 10 to 15%.
-	light += sunlight_at(f, height, slope) * (max(slope, 0) * 0.05 * exp(-max(height, 0) / 2000));
+	light += sun * (max(slope, 0) * 0.05 * exp(-max(height, 0) / 2000));
 	if (is_dark(slope)) { light += f->moon_light * sky_at(f, height, dot(up, f->moon_direction)); }
 	if (f->clouds->overcast > 0) {
 		float2 under = under_clouds(f, height);
-		light = light * under.x + sunlight_at(f, height, slope) * (max(slope, 0) * under.y);
+		light = light * under.x + sun * (max(slope, 0) * under.y);
 	}
 	return light;
 }
@@ -160,8 +199,9 @@ public struct Line_Of_Sight {
 
 		// The Sun's slope also changes along the way, as the Earth curves.
 		float  s        = clamp((radius * sun_slope + t * sun_angle) / (RADIUS + h), -1, 1);
-		float3 sunlight = sunlight_at(frame, h, s);
-		float3 around   = sky_at(frame, h, s);
+		float2 left     = sun_left(frame, direction * ((start + t) / scale));
+		float3 sunlight = sunlight_at(frame, h, s) * left.x;
+		float3 around   = sky_at(frame, h, s) * left.y;
 		float  drops    = 0;
 		if (frame->clouds->cover > 0 && start == 0) {
 			// Without this, air below a gray sky would shine as if the Sun was there. And it gives beams between clouds.
@@ -376,7 +416,7 @@ public Light light_at(Frame_Constants *f, float3 relative) {
 	float  height = f->stretched_height + dot(relative, f->stretched_up);
 	float  slope  = dot(up, f->sun_direction);
 	Light light;
-	light.sun       = sunlight_at(f, height, slope);
+	light.sun       = sunlight_at(f, height, up);
 	light.moon      = is_dark(slope) ? f->moon_light * sunlight_at(f, height, dot(up, f->moon_direction)) : 0;
 	light.sky       = skylight_at(f, height, up);
 	light.reflected = (light.sky + light.sun * max(slope, 0)) * GROUND_REFLECTS;

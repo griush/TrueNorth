@@ -12,9 +12,10 @@ import screen;
 import sea;
 import waves;
 
-// The surface of the Sun. It should be 300000: 20 of sunlight, from such a small circle. But this keeps it inside of what our
-// image can hold, also when the eye is used to less light.
-static const float SUN = 60000;
+// The surface of the Sun: 20 of sunlight, from such a small circle. But we draw it with less, to keep it inside of what our image can
+// hold, also when the eye is used to less light.
+static const float TRUE_SUN = 300000;
+static const float SUN      = 60000;
 
 [[vk::push_constant]] ConstantBuffer<Only_Frame> constants;
 
@@ -57,6 +58,25 @@ float3 moon_light(Frame_Constants *f, float3 direction, float pixel) {
 	return color * light * f->moon_brightness;
 }
 
+/*
+During an eclipse. The Moon covers the Sun by less than a pixel more than it needs, and the smallest piece of the Sun that is left is still
+very bright: the "diamond ring". So look at many places within the pixel. `x` and `y` are where the next pixels look.
+*/
+float3 eclipsed_sun(Frame_Constants *f, float3 direction, float3 x, float3 y) {
+	const int PLACES = 8;
+	float3 light = 0;
+	for (int i = 0; i < PLACES * PLACES; i++) {
+		float2 at     = (float2(i % PLACES, i / PLACES) + 0.5) / PLACES - 0.5;
+		float3 place  = normalize(direction + x * at.x + y * at.y);
+		float  radius = length(cross(place, f->sun_direction)) / f->sun_size;
+		if (length(cross(place, f->moon_direction)) < f->moon_size) continue;
+		if (radius < 1) { light += SUN; continue; }
+		// The corona: gas around the Sun, a million times less bright than the Sun itself. Measured by Baumbach in 1937.
+		light += TRUE_SUN * 1e-6 * (0.0532 * pow(radius, -2.5) + 1.425 * pow(radius, -7) + 2.565 * pow(radius, -17));
+	}
+	return light / (PLACES * PLACES);
+}
+
 [shader("fragment")]
 float4 fragment_main(Varyings input) : SV_Target {
 	Frame_Constants *f = constants.frame;
@@ -68,6 +88,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 	Sea_Point point    = sea_point(f, relative);
 	float2    place    = water_place(f, relative);
 	float2    place_x  = ddx(place), place_y = ddy(place);
+	float3    next_x   = ddx(direction), next_y = ddy(direction);
 
 	float3 light = 0;
 	if (distance > f->near) {
@@ -79,8 +100,12 @@ float4 fragment_main(Varyings input) : SV_Target {
 		// These directions are so close together that dot products lose all precision. The sine doesn't.
 		float sun_offset = length(cross(direction, f->sun_direction));
 		if (dot(direction, f->sun_direction) > 0) {
-			// A smooth edge of one pixel, or its light would flicker while it moves.
-			light += SUN * saturate((SUN_SIZE - sun_offset) / pixel + 0.5);
+			if (f->eclipse != 0 && sun_offset < f->sun_size * 20) {
+				light += eclipsed_sun(f, direction, next_x, next_y);
+			} else {
+				// A smooth edge of one pixel, or its light would flicker while it moves.
+				light += SUN * saturate((f->sun_size - sun_offset) / pixel + 0.5);
+			}
 		}
 
 		float3 moon     = f->moon_direction;

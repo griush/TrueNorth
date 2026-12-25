@@ -5,8 +5,9 @@ Astronomers use axes that don't turn: z through the north pole, and x towards th
 crosses the equator in March. Everything is calculated in those "equatorial" axes first, and then turned
 into the Earth-fixed axes of package earth. That last step alone makes everything rise and set.
 
-The formulas are from Jean Meeus, Astronomical Algorithms, shortened to the largest terms. The Sun is off
-by about 0.01 degrees and the Moon by about 0.02, while both are 0.5 degrees wide in the sky.
+The formulas are from Jean Meeus, Astronomical Algorithms. Compared to those of JPL, which sends probes to other planets, the Sun is
+off by less than 3 arcseconds and the Moon by less than 8, while both are 1900 wide in the sky. Eclipses need that: 4 arcseconds
+move the shadow of the Moon by about 7 km.
 */
 package astronomy
 
@@ -112,18 +113,77 @@ equatorial_from_ecliptic :: proc(longitude, latitude: f64, T: f64) -> [3]f64 {
 	return {cos_lat * cos_lon, y * cos_tilt - sin_lat * sin_tilt, y * sin_tilt + sin_lat * cos_tilt}
 }
 
+@(private)
+Sun_Term :: struct {
+	size, phase, speed: f64, // hundred millionths of a radian, radians, and radians per thousand years
+}
+
+/*
+The Earth's path is an ellipse, on which it moves faster when it's closer to the Sun. And then the Moon and the other planets pull it
+a bit back and forth. Added up, these waves give its place. The first group is for the year 2000. The others are how that changes in
+a thousand years, and how that change changes. It's the start of a theory called VSOP87.
+*/
+@(private, rodata)
+SUN_TERMS := [?]Sun_Term{
+	{175347046, 0, 0},
+	{3341656, 4.6692568, 6283.0758500},
+	{34894, 4.62610, 12566.15170},
+	{3497, 2.7441, 5753.3849},
+	{3418, 2.8289, 3.5231},
+	{3136, 3.6277, 77713.7715},
+	{2676, 4.4181, 7860.4194},
+	{2343, 6.1352, 3930.2097},
+	{1324, 0.7425, 11506.7698},
+	{1273, 2.0371, 529.6910},
+	{1199, 1.1096, 1577.3435},
+	{990, 5.233, 5884.927},
+	{902, 2.045, 26.298},
+	{857, 3.508, 398.149},
+	{780, 1.179, 5223.694},
+	{753, 2.533, 5507.553},
+	{505, 4.583, 18849.228},
+	{492, 4.205, 775.523},
+	{357, 2.920, 0.067},
+	{317, 5.849, 11790.629},
+	{284, 1.899, 796.298},
+	{271, 0.315, 10977.079},
+}
+
+@(private, rodata)
+SUN_TERMS_CHANGE := [?]Sun_Term{
+	{628331966747, 0, 0},
+	{206059, 2.678235, 6283.075850},
+	{4303, 2.6351, 12566.1517},
+	{425, 1.590, 3.523},
+	{119, 5.796, 26.298},
+	{109, 2.966, 1577.344},
+	{93, 2.59, 18849.23},
+	{72, 1.14, 529.69},
+}
+
+@(private, rodata)
+SUN_TERMS_CHANGE_2 := [?]Sun_Term{
+	{52919, 0, 0},
+	{8720, 1.0721, 6283.0758},
+	{309, 0.867, 12566.152},
+}
+
 // In radians and meters.
 @(private)
 sun_ecliptic :: proc(T: f64) -> (longitude, distance: f64) {
-	mean_longitude := 280.46646 + 36000.76983 * T + 0.0003032 * T * T
-	M := (357.52911 + 35999.05029 * T - 0.0001537 * T * T) * DEG
-	e := 0.016708634 - 0.000042037 * T
+	add :: proc(terms: []Sun_Term, t: f64) -> (sum: f64) {
+		for term in terms { sum += term.size * math.cos(term.phase + term.speed * t) }
+		return sum * 1e-8
+	}
+	ABERRATION :: -20.49 / 3600.0 * DEG // the light is 8 minutes old
+	t        := T / 10
+	earth    := add(SUN_TERMS[:], t) + add(SUN_TERMS_CHANGE[:], t) * t + add(SUN_TERMS_CHANGE_2[:], t) * t * t
+	longitude = earth + math.PI + ABERRATION // we see the Sun on the other side
 
-	// The Earth's path is an ellipse, on which it moves faster when it's closer to the Sun.
-	center := (1.914602 - 0.004817 * T) * math.sin(M) + (0.019993 - 0.000101 * T) * math.sin(2 * M) + 0.000289 * math.sin(3 * M)
-	ABERRATION :: -0.00569 // degrees: the light is 8 minutes old
-	longitude = (mean_longitude + center + ABERRATION) * DEG
-	distance  = 1.000001018 * (1 - e * e) / (1 + e * math.cos(M + center * DEG)) * ASTRONOMICAL_UNIT
+	M      := (357.52911 + 35999.05029 * T - 0.0001537 * T * T) * DEG
+	e      := 0.016708634 - 0.000042037 * T
+	center := ((1.914602 - 0.004817 * T) * math.sin(M) + (0.019993 - 0.000101 * T) * math.sin(2 * M)) * DEG
+	distance = 1.000001018 * (1 - e * e) / (1 + e * math.cos(M + center)) * ASTRONOMICAL_UNIT
 	return
 }
 
@@ -173,6 +233,39 @@ MOON_TERMS := [?]Moon_Term{
 	{2,  0,  2,  0,    3994,    -10445},
 	{4,  0,  0,  0,    3861,    -11650},
 	{2,  0, -3,  0,    3665,     14403},
+	{0,  1, -2,  0,   -2689,     -7003},
+	{2,  0, -1,  2,   -2602,         0},
+	{2, -1, -2,  0,    2390,     10056},
+	{1,  0,  1,  0,   -2348,      6322},
+	{2, -2,  0,  0,    2236,     -9884},
+	{0,  1,  2,  0,   -2120,      5751},
+	{0,  2,  0,  0,   -2069,         0},
+	{2, -2, -1,  0,    2048,     -4950},
+	{2,  0,  1, -2,   -1773,      4130},
+	{2,  0,  0,  2,   -1595,         0},
+	{4, -1, -1,  0,    1215,     -3958},
+	{0,  0,  2,  2,   -1110,         0},
+	{3,  0, -1,  0,    -892,      3258},
+	{2,  1,  1,  0,    -810,      2616},
+	{4, -1, -2,  0,     759,     -1897},
+	{0,  2, -1,  0,    -713,     -2117},
+	{2,  2, -1,  0,    -700,      2354},
+	{2,  1, -2,  0,     691,         0},
+	{2, -1,  0, -2,     596,         0},
+	{4,  0,  1,  0,     549,     -1423},
+	{0,  0,  4,  0,     537,     -1117},
+	{4, -1,  0,  0,     520,     -1571},
+	{1,  0, -2,  0,    -487,     -1739},
+	{2,  1,  0, -2,    -399,         0},
+	{0,  0,  2, -2,    -381,     -4421},
+	{1,  1,  1,  0,     351,         0},
+	{3,  0, -2,  0,    -340,         0},
+	{4,  0, -3,  0,     330,         0},
+	{2, -1,  2,  0,     327,         0},
+	{0,  2,  1,  0,    -323,      1165},
+	{1,  1, -1,  0,     299,         0},
+	{2,  0,  3,  0,     294,         0},
+	{2,  0, -1, -2,       0,      8752},
 }
 
 @(private, rodata)
@@ -190,6 +283,53 @@ MOON_LATITUDE_TERMS := [?]Moon_Latitude_Term{
 	{2, -1,  0, -1,    8216},
 	{2,  0, -2, -1,    4324},
 	{2,  0,  1,  1,    4200},
+	{2,  1,  0, -1,   -3359},
+	{2, -1, -1,  1,    2463},
+	{2, -1,  0,  1,    2211},
+	{2, -1, -1, -1,    2065},
+	{0,  1, -1, -1,   -1870},
+	{4,  0, -1, -1,    1828},
+	{0,  1,  0,  1,   -1794},
+	{0,  0,  0,  3,   -1749},
+	{0,  1, -1,  1,   -1565},
+	{1,  0,  0,  1,   -1491},
+	{0,  1,  1,  1,   -1475},
+	{0,  1,  1, -1,   -1410},
+	{0,  1,  0, -1,   -1344},
+	{1,  0,  0, -1,   -1335},
+	{0,  0,  3,  1,    1107},
+	{4,  0,  0, -1,    1021},
+	{4,  0, -1,  1,     833},
+	{0,  0,  1, -3,     777},
+	{4,  0, -2,  1,     671},
+	{2,  0,  0, -3,     607},
+	{2,  0,  2, -1,     596},
+	{2, -1,  1, -1,     491},
+	{2,  0, -2,  1,    -451},
+	{0,  0,  3, -1,     439},
+	{2,  0,  2,  1,     422},
+	{2,  0, -3, -1,     421},
+	{2,  1, -1,  1,    -366},
+	{2,  1,  0,  1,    -351},
+	{4,  0,  0,  1,     331},
+	{2, -1,  1,  1,     315},
+	{2, -2,  0, -1,     302},
+	{0,  0,  1,  3,    -283},
+	{2,  1,  1, -1,    -229},
+	{1,  1,  0, -1,     223},
+	{1,  1,  0,  1,     223},
+	{0,  1, -2, -1,    -220},
+	{2,  1, -1, -1,    -220},
+	{1,  0,  1,  1,    -185},
+	{2, -1, -2, -1,     181},
+	{0,  1,  2,  1,    -177},
+	{4,  0, -2, -1,     176},
+	{4, -1, -1, -1,     166},
+	{1,  0,  1, -1,    -164},
+	{4,  0,  1, -1,     132},
+	{1,  0, -1, -1,    -119},
+	{4, -1,  0, -1,     115},
+	{2, -2,  0,  1,     107},
 }
 
 // In radians and meters.
@@ -205,15 +345,22 @@ moon_ecliptic :: proc(T: f64) -> (longitude, latitude, distance: f64) {
 	sum_longitude, sum_latitude, sum_distance: f64
 	for term in MOON_TERMS {
 		angle := term.D * D + term.M * M + term.Mm * Mm + term.F * F
-		scale := E if term.M != 0 else 1
+		scale := math.pow(E, abs(term.M))
 		sum_longitude += term.longitude * scale * math.sin(angle)
 		sum_distance  += term.distance  * scale * math.cos(angle)
 	}
 	for term in MOON_LATITUDE_TERMS {
 		angle := term.D * D + term.M * M + term.Mm * Mm + term.F * F
-		scale := E if term.M != 0 else 1
+		scale := math.pow(E, abs(term.M))
 		sum_latitude += term.latitude * scale * math.sin(angle)
 	}
+	// The pull of Venus and Jupiter, and the Earth isn't a sphere.
+	L     := mean * DEG
+	venus := (119.75 + 131.849 * T) * DEG
+	sum_longitude += 3958 * math.sin(venus) + 1962 * math.sin(L - F) + 318 * math.sin((53.09 + 479264.290 * T) * DEG)
+	sum_latitude  += 382 * math.sin((313.45 + 481266.484 * T) * DEG) + 175 * (math.sin(venus - F) + math.sin(venus + F))
+	sum_latitude  += 127 * math.sin(L - Mm) - 115 * math.sin(L + Mm) - 2235 * math.sin(L)
+
 	longitude = (mean + sum_longitude * 1e-6) * DEG
 	latitude  = sum_latitude * 1e-6 * DEG
 	distance  = 385_000_560 + sum_distance
@@ -225,6 +372,12 @@ sun_position :: proc(time: Time) -> [3]f64 {
 	T := centuries(time)
 	longitude, distance := sun_ecliptic(T)
 	return earth_from_equatorial(time) * equatorial_from_ecliptic(longitude, 0, T) * distance
+}
+
+// If the Moon hides a part of the Sun somewhere on the Earth. From one side of it to the other, the Moon moves 2 degrees in the sky.
+eclipse_somewhere :: proc(time: Time) -> bool {
+	sun, moon := linalg.normalize(sun_position(time)), linalg.normalize(moon_position(time))
+	return linalg.dot(sun, moon) > 0 && linalg.length(linalg.cross(sun, moon)) < 0.027
 }
 
 // In meters from the center of the Earth, in Earth-fixed axes. The Moon is so close that it is in a

@@ -157,6 +157,9 @@ public struct Frame_Constants {
 	public float4   moon_rotation;  // to the Moon's own axes
 	public uint     moon_map;       // texture: longitude goes right, latitude up
 	public float    moon_brightness;
+	public float3   moon_place;     // relative to the camera, in meters
+	public float    sun_size;       // radians, from the center to the edge
+	public uint     eclipse;        // 1 if the Moon hides the Sun somewhere on the Earth, see `sun_left` in atmosphere.slang
 
 	public float    season;         // 1 when the north has most snow (February), -1 when the south has (August)
 	public float3   noise_offset;   // the camera's position, within one period of noise.slang
@@ -197,7 +200,7 @@ public struct Only_Frame {
 };
 
 public static const float EARTH_RADIUS = 6371000; // meters, on average
-public static const float SUN_SIZE     = 0.00465; // radians, from the center to the edge
+public static const float SUN_SIZE     = 0.00465; // radians, from the center to the edge, on average
 
 // Rotates `v` by quaternion `q`: the usual q * v * conjugate(q), simplified.
 public float3 rotate(float4 q, float3 v) {

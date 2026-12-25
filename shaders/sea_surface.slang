@@ -120,7 +120,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 	// Harbors are too dirty to see the bottom.
 	float  slope = dot(up, f->sun_direction);
 	float  dirt  = (1 - input.exposed) * 0.85 * (1 - surface.opacity);
-	float3 dirty = float3(0.018, 0.045, 0.045) * (sunlight_at(f, 0, slope) * max(slope, 0) * sun_visible(f, input.relative) + skylight_at(f, 0, up)) / PI;
+	float3 dirty = float3(0.018, 0.045, 0.045) * (sunlight_at(f, 0, up) * max(slope, 0) * sun_visible(f, input.relative) + skylight_at(f, 0, up)) / PI;
 	surface.light    = (surface.light * surface.opacity + dirty * dirt) / (surface.opacity + dirt);
 	surface.opacity += dirt;
 

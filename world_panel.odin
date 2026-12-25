@@ -1,10 +1,8 @@
 package fsim
 
 import "astronomy"
-import "core:fmt"
 import "core:math"
 import "core:strings"
-import "core:time/datetime"
 import "earth"
 import "flight"
 import "forge:debug_ui"
@@ -12,7 +10,7 @@ import "terrain"
 import mu "vendor:microui"
 
 // The time, the weather, and where on Earth we are. Drag a slider, or shift + click to type.
-world_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view: ^Weather_View) {
+world_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view: ^Weather_View, clock: ^Clock) {
 	ctx := &ui.ctx
 
 	// Where the sliders point to. It must survive until the next frame.
@@ -23,7 +21,12 @@ world_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view
 		here := earth.location(sim.current.position)
 
 		if .ACTIVE in mu.header(ctx, "Time", {.EXPANDED}) {
-			debug_ui.value(ui, "Time (UTC)", "%s", time_text(sim^))
+			longitude := math.to_degrees(here.longitude)
+			clock_move(clock, math.to_degrees(here.latitude), longitude)
+			offset := clock_offset(clock^, longitude, sim.time)
+			debug_ui.value(ui, "Time (UTC)", "%s", time_text(sim.time))
+			debug_ui.value(ui, "Local time", "%s", time_text(sim.time + astronomy.Time(offset)))
+			debug_ui.value(ui, "Time zone",  "UTC%+.4g %s", offset / 3600, clock.name if clock.rules != nil else "")
 
 			hour := math.mod(f64(sim.time), SECONDS_PER_DAY) / 3600
 			before := hour
@@ -39,6 +42,34 @@ world_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view
 			mu.layout_row(ctx, {157, -1})
 			if .SUBMIT in mu.button(ctx, "Now")        { sim.time = real_time() }
 			if .SUBMIT in mu.button(ctx, "Noon today") { sim.time = noon_today(sim.start) }
+
+			// The planet's own weather and snow go along with it, but the plane, the wind and the waves don't.
+			debug_ui.slider(ui, "Time speed", &sim.time_speed, 0, 1000, "%.0f x")
+			mu.layout_row(ctx, {60, 60, 60, 60, -1})
+			if .SUBMIT in mu.button(ctx, "Stop")   { sim.time_speed = 0 }
+			if .SUBMIT in mu.button(ctx, "1 x")    { sim.time_speed = 1 }
+			if .SUBMIT in mu.button(ctx, "10 x")   { sim.time_speed = 10 }
+			if .SUBMIT in mu.button(ctx, "100 x")  { sim.time_speed = 100 }
+			if .SUBMIT in mu.button(ctx, "1000 x") { sim.time_speed = 1000 }
+
+			// A local date and time to go to. It must survive until the next frame.
+			@(static) date: struct{day, month, year, hour, minute: f32}
+			if date.year == 0 {
+				year, month, day, hour, minute := date_at(sim.time + astronomy.Time(offset))
+				date = {f32(day), f32(month), f32(year), f32(hour), f32(minute)}
+			}
+			mu.layout_row(ctx, {debug_ui.NAME_WIDTH, 50, 50, -1})
+			mu.label(ctx, "Day, month, year")
+			mu.slider(ctx, &date.day,   1,    31,   1, "%.0f")
+			mu.slider(ctx, &date.month, 1,    12,   1, "%.0f")
+			mu.slider(ctx, &date.year,  1900, 2100, 1, "%.0f")
+			mu.layout_row(ctx, {debug_ui.NAME_WIDTH, 50, 50, -1})
+			mu.label(ctx, "Local hour, min")
+			mu.slider(ctx, &date.hour,   0, 23, 1, "%.0f")
+			mu.slider(ctx, &date.minute, 0, 59, 1, "%.0f")
+			if .SUBMIT in mu.button(ctx, "Go to this time") {
+				sim.time = clock_moment(clock^, longitude, int(date.year), int(date.month), int(date.day), int(date.hour), int(date.minute))
+			}
 			mu.layout_row(ctx, {-1})
 		}
 
@@ -74,12 +105,4 @@ world_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view
 			mu.text(ctx, colors_notice)
 		}
 	}
-}
-
-// Valid until the end of the frame.
-time_text :: proc(sim: Simulation) -> string {
-	seconds := i64(sim.time)
-	date, _ := datetime.ordinal_to_date(datetime.unsafe_date_to_ordinal({1970, 1, 1}) + seconds / SECONDS_PER_DAY)
-	of_day  := seconds % SECONDS_PER_DAY
-	return fmt.tprintf("%d-%02d-%02d %02d:%02d", date.year, date.month, date.day, of_day / 3600, of_day / 60 % 60)
 }

@@ -70,6 +70,9 @@ Frame_Constants :: struct {
 	moon_rotation:    [4]f32,
 	moon_map:         u32,
 	moon_brightness:  f32,
+	moon_place:       [3]f32,
+	sun_size:         f32,
+	eclipse:          b32,
 
 	season:           f32,
 	noise_offset:     [3]f32,
@@ -415,8 +418,12 @@ frame_constants_make :: proc(camera: Camera, now: astronomy.Time, screen: [2]int
 	degrees := [2]f64{location.longitude, location.latitude} * math.DEG_PER_RAD
 	c.place         = {f32(degrees.x), f32(degrees.y)}
 
-	sun  := linalg.normalize(astronomy.sun_position(now) - camera.position)
+	sun  := astronomy.sun_position(now) - camera.position
 	moon := astronomy.moon_position(now) - camera.position
+	c.moon_place = vec3_f32(moon)
+	c.sun_size   = f32(astronomy.SUN_RADIUS / linalg.length(sun))
+	c.eclipse    = b32(astronomy.eclipse_somewhere(now))
+	sun          = linalg.normalize(sun)
 	moon_distance  := linalg.length(moon)
 	moon           /= moon_distance
 	c.sun_direction  = vec3_f32(sun)

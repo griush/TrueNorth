@@ -3,6 +3,7 @@ package astronomy
 import "core:math"
 import "core:math/linalg"
 import "core:testing"
+import "../earth"
 
 // Expected values are the worked examples in Meeus, Astronomical Algorithms, unless noted otherwise.
 
@@ -26,16 +27,16 @@ earth_rotation :: proc(t: ^testing.T) {
 moon_example :: proc(t: ^testing.T) {
 	// 1992 April 12, 0:00
 	longitude, latitude, distance := moon_ecliptic(-0.077221081451)
-	near(t, degrees(longitude), 133.162655, 0.02, "longitude")
-	near(t, latitude / DEG, -3.229126, 0.02, "latitude")
-	near(t, distance / 1000, 368409.7, 50, "distance in km")
+	near(t, degrees(longitude), 133.162655, 0.0001, "longitude")
+	near(t, latitude / DEG, -3.229126, 0.0001, "latitude")
+	near(t, distance / 1000, 368409.7, 0.1, "distance in km")
 }
 
 @(test)
 sun_example :: proc(t: ^testing.T) {
 	// 1992 October 13, 0:00
 	longitude, distance := sun_ecliptic(-0.072183436)
-	near(t, degrees(longitude), 199.90895, 0.005, "longitude")
+	near(t, degrees(longitude), 199.901643, 0.0005, "longitude") // the book adds a small wobble of the axis, that we don't have
 	near(t, distance / ASTRONOMICAL_UNIT, 0.99766, 0.00005, "distance")
 }
 
@@ -57,14 +58,21 @@ sun_is_where_it_should_be :: proc(t: ^testing.T) {
 	near(t, math.atan2(sun.y, sun.x) / DEG, 0, 1, "longitude below the Sun")
 }
 
+// From JPL Horizons: how far apart the centers of the Sun and the Moon are, seen from three places in Catalonia. It's total where that
+// is less than 31 arcseconds, so in Reus and Lleida, but not in Barcelona.
 @(test)
 eclipse_of_2026 :: proc(t: ^testing.T) {
-	// August 12, 17:46 UTC, from NASA: greatest eclipse at 65.2 N 25.2 W. There, both are in the same place.
-	TIME :: 1786556760
-	lat, lon := 65.2 * DEG, -25.2 * DEG
-	viewer := [3]f64{math.cos(lat) * math.cos(lon), math.cos(lat) * math.sin(lon), math.sin(lat)} * 6_360_000
-	sun, moon := linalg.normalize(sun_position(TIME) - viewer), linalg.normalize(moon_position(TIME) - viewer)
-	near(t, math.acos(min(linalg.dot(sun, moon), 1)) / DEG, 0, 0.1, "angle between Sun and Moon")
+	EXAMPLES := [?]struct{name: string, latitude, longitude: f64, time: Time, apart: f64}{
+		{"Barcelona", 41.39, 2.17, 1786559340, 38.3}, // August 12, 18:29 UTC
+		{"Reus",      41.12, 1.25, 1786559400, 24.1},
+		{"Lleida",    41.62, 0.62, 1786559340, 32.8},
+		{"Lleida",    41.62, 0.62, 1786559580, 134.3},
+	}
+	for example in EXAMPLES {
+		viewer    := earth.position(earth.location_degrees(example.latitude, example.longitude, 20))
+		sun, moon := linalg.normalize(sun_position(example.time) - viewer), linalg.normalize(moon_position(example.time) - viewer)
+		near(t, math.asin(linalg.length(linalg.cross(sun, moon))) / DEG * 3600, example.apart, 8, example.name)
+	}
 }
 
 @(test)

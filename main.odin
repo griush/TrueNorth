@@ -158,6 +158,8 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 	weather_view := new(Weather_View)
 	weather_view.spacing = 100
 	defer free(weather_view)
+	clock := clock_create()
+	defer clock_destroy(&clock)
 
 	plane_look := new(Plane_Mesh) // too large for the stack
 	defer free(plane_look)
@@ -210,7 +212,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 
 		_ = debug_ui.begin(ui, window)
 		if .Flight      in panels { flight_panel(ui, &sim, &ground, &force_view) }
-		if .World       in panels { world_panel(ui, &sim, &ground, weather_view) }
+		if .World       in panels { world_panel(ui, &sim, &ground, weather_view, &clock) }
 		if .Performance in panels { performance_panel(ui, performance) }
 		if .Controls    in panels { controls_panel(ui, controls) }
 		if .Graphics    in panels { graphics_panel(ui, &graphics) }

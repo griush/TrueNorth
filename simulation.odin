@@ -28,6 +28,7 @@ Simulation :: struct {
 	previous, current: flight.State,
 	unspent:           f64,   // time that has passed but is too short for a step, in seconds
 	time:              astronomy.Time, // decides where the Sun, Moon and stars are
+	time_speed:        f64,   // how many seconds of that pass in a real one. Everything that flies or blows stays at normal speed.
 	planet:            weather.Planet, // before `weather`, as after that this name is the field
 	snow:              weather.Snow, // on the ground, from the weather of the last days
 	weather:           weather.Weather,
@@ -52,10 +53,11 @@ PARKED_THROTTLE  :: 0.1
 PLACING_TIME     :: 1.0 // s after loading, for the detailed terrain to load, which may be higher or lower than what was there before
 
 simulation_create :: proc(design: flight.Design, place: Place) -> (sim: Simulation) {
-	sim.design   = design
-	sim.original = design
-	sim.time     = noon_today(place)
-	sim.weather  = weather.NORMAL
+	sim.design     = design
+	sim.original   = design
+	sim.time       = noon_today(place)
+	sim.time_speed = 1
+	sim.weather    = weather.NORMAL
 	simulation_redesign(&sim)
 	simulation_teleport(&sim, place)
 	return
@@ -146,22 +148,22 @@ simulation_planet_temperature :: proc(sim: ^Simulation) -> f64 {
 }
 
 simulation_advance :: proc(sim: ^Simulation, ground: ^Ground, dt: f64) {
-	simulation_look_at_valleys(sim, ground, dt)
+	// After a long pause, slow down time rather than trying to catch up, which could take even longer.
+	passed   := min(dt, 0.25)
+	sim.time += astronomy.Time(passed * sim.time_speed)
+	simulation_look_at_valleys(sim, ground, passed)
 	simulation_weather(sim)
 	if sim.stopped {
-		sim.time += astronomy.Time(dt)
-		weather.advance(&sim.weather, sim.current.position.z < 0, dt)
+		weather.advance(&sim.weather, sim.current.position.z < 0, passed)
 		return
 	}
 
 	if sim.controls.throttle > PARKED_THROTTLE { sim.parked = false }
 	if sim.parked { sim.controls.brake = 1 }
 
-	// After a long pause, slow down time rather than trying to catch up, which could take even longer.
-	sim.unspent += min(dt, 0.25)
+	sim.unspent += passed
 	for sim.unspent >= STEP {
 		sim.unspent -= STEP
-		sim.time    += STEP
 		sim.previous = sim.current
 		weather.advance(&sim.weather, sim.current.position.z < 0, STEP)
 		air_map_move(&sim.air_map, sim.current.position)

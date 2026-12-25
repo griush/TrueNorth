@@ -76,10 +76,9 @@ float4 fragment_main(Varyings input) : SV_Target {
 	float3 mirrored = reflect(direction, normal);
 	float  mirror   = input.gloss * (1 + 24 * pow(1 - saturate(abs(dot(direction, normal))), 5));
 	float  upward   = dot(mirrored, f->local_up);
-	float  sun      = dot(f->sun_direction, f->local_up);
 	// The sky, or the ground, which is a lot darker.
 	float3 seen = skylight_at(f, f->height, f->local_up) / PI * lerp(0.2, 1, smoothstep(-0.1, 0.1, upward));
-	seen += sunlight_at(f, f->height, sun) * pow(saturate(dot(mirrored, f->sun_direction)), SHININESS) * 10 * sun_visible(f, input.relative);
+	seen += sunlight_at(f, f->height, f->local_up) * pow(saturate(dot(mirrored, f->sun_direction)), SHININESS) * 10 * sun_visible(f, input.relative);
 	light = lerp(light, seen, saturate(mirror));
 
 	return float4(stored(f, through_air(f, light, input.relative)), input.color.a);

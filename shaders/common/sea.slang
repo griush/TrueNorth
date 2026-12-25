@@ -94,7 +94,7 @@ static const float3 SAND     = float3(0.26, 0.215, 0.145);
 public float3 light_below(Frame_Constants *f, float3 relative, float depth, float3 bottom, bool is_sea, Sea_Point point) {
 	float3 up       = up_at(f, relative);
 	float  slope    = dot(up, f->sun_direction);
-	float3 sunlight = sunlight_at(f, 0, slope) * sun_visible(f, relative) * max(slope, 0);
+	float3 sunlight = sunlight_at(f, 0, up) * sun_visible(f, relative) * max(slope, 0);
 	float3 light    = (sunlight + skylight_at(f, 0, up)) / PI;
 
 	float3 water  = is_sea ? WATER : LAKE;
@@ -231,7 +231,7 @@ public Water_Surface water_surface(Frame_Constants *f, float3 relative, float2 p
 
 	float3 sun      = f->sun_direction;
 	float  slope    = dot(up, sun);
-	float3 sunlight = sunlight_at(f, 0, slope);
+	float3 sunlight = sunlight_at(f, 0, up);
 	if (any(sunlight > 0)) sunlight *= sun_visible(f, relative);
 	float3 skylight = skylight_at(f, 0, up);
 

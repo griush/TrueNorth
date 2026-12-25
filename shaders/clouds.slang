@@ -146,7 +146,7 @@ Planet_View planet_seen(Frame_Constants *f, float3 direction, float behind) {
 	float slope  = dot(at, f->sun_direction);
 	float relief = clouds.y - planet_clouds(f, normalize(at + f->sun_direction * 0.0035), blur).y;
 	float bright = saturate(slope + 0.02) * (1 + clamp(relief * 2.5, -0.5, 0.5) * (1 - 0.6 * saturate(slope)));
-	float3 white = (sunlight_at(f, LAYER, slope) * bright + skylight_at(f, LAYER, at)) * (0.72 / PI);
+	float3 white = (sunlight_at(f, LAYER, at) * bright + skylight_at(f, LAYER, at)) * (0.72 / PI);
 	result.left     = 1 - clouds.x * 0.94;
 	result.light    = white * (1 - result.left);
 	result.distance = t / scale;
@@ -207,6 +207,7 @@ March march_fragment(Screen_Varyings input) {
 		float3 skylight = 0, below_light = 0;
 		{
 			float3 up = up_at(f, direction * start);
+			sunlight   *= sun_left(f, direction * start).x;
 			skylight    = skylight_at(f, c->base + c->thickness, up) / (2 * PI);
 			below_light = (skylight_at(f, 0, up) + sunlight * max(sun_up, 0) * (1 - c->cover * 0.8)) * 0.25 / (2 * PI);
 		}
@@ -255,7 +256,7 @@ March march_fragment(Screen_Varyings input) {
 	if (high_t > 0 && high_t < min(behind, CLOUD_REACH * 1.5) && c->high > 0) {
 		float  thick  = high_clouds(c, cloud_place(f, direction * high_t), high_t * 0.0015 / max(abs(slope), 0.05)) * smoothstep(CLOUD_REACH * 1.5, CLOUD_REACH * 0.8, high_t);
 		float  passes = exp(-thick / max(abs(slope), 0.25));
-		float3 sun    = sunlight_at(f, HIGH, sun_up), moon = f->moon_light * sunlight_at(f, HIGH, moon_up);
+		float3 sun    = sunlight_at(f, HIGH, sun_up) * sun_left(f, direction * high_t).x, moon = f->moon_light * sunlight_at(f, HIGH, moon_up);
 		float3 here   = sun * (phase(dot(direction, f->sun_direction), 0.7) * 0.6 + 0.045) + moon * 0.08 + skylight_at(f, HIGH, f->local_up) / (2 * PI);
 		float3 high   = here * (1 - passes);
 		bool   front  = f->height >= HIGH;
