@@ -28,7 +28,8 @@ world_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view
 			debug_ui.value(ui, "Local time", "%s", time_text(sim.time + astronomy.Time(offset)))
 			debug_ui.value(ui, "Time zone",  "UTC%+.4g %s", offset / 3600, clock.name if clock.rules != nil else "")
 
-			hour := math.mod(f64(sim.time), SECONDS_PER_DAY) / 3600
+			days := f64(sim.time) / SECONDS_PER_DAY
+			hour := (days - math.floor(days)) * 24 // also right before 1970, when time is negative
 			before := hour
 			if .CHANGE in debug_ui.slider(ui, "Hour (UTC)", &hour, 0, 23.99, "%.2f") {
 				sim.time += astronomy.Time((hour - before) * 3600)
