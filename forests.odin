@@ -23,7 +23,8 @@ Forest_Renderer :: struct {
 	shadow_pipeline:  gpu.Pipeline,
 
 	kinds:            [dynamic]Tree_Kind,
-	areas:            []vegetation.Area,
+	plants:           []u8, // the text of `areas`
+	areas:            []vegetation.Area, // which plants grow where, see package vegetation
 	images_ready:     bool,
 
 	trees:            gpu.Buffer, // Tree, all lists
@@ -50,9 +51,6 @@ Tree_Shadow_Place :: struct {
 	center:    [3]f64,
 	half_size: f64, // 0 if it wasn't drawn yet
 }
-
-// Which plants grow where, see package vegetation.
-PLANTS :: #load("assets/earth/plants.txt", string)
 
 /*
 How far away things change, in meters. The simplest model has as many triangles as fit in its pixels, and after it an image looks the same.
@@ -210,8 +208,9 @@ forests_create :: proc(f: ^Forest_Renderer, device: ^gpu.Device, models: ^Models
 	f.tree_pipeline = gpu.pipeline_create(device, desc) or_return
 
 	wrong_line: int
-	f.areas, wrong_line = vegetation.parse(PLANTS)
-	assert(wrong_line == 0, "assets/earth/plants.txt is broken")
+	f.plants, _ = asset_read("earth/plants.txt", "all trees grow everywhere")
+	f.areas, wrong_line = vegetation.parse(string(f.plants))
+	if wrong_line != 0 { log.errorf("data/earth/plants.txt has a mistake in line %d, so all trees grow everywhere", wrong_line) }
 	for _, i in models.list {
 		if !vegetation.has_tag(models.list[i].tags, "tree") || !model_load(models, i) { continue }
 		if len(f.kinds) == MAX_KINDS {
@@ -237,6 +236,7 @@ forests_create :: proc(f: ^Forest_Renderer, device: ^gpu.Device, models: ^Models
 forests_destroy :: proc(f: ^Forest_Renderer) {
 	delete(f.kinds)
 	delete(f.areas)
+	delete(f.plants)
 }
 
 @(private="file")

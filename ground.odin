@@ -30,6 +30,7 @@ Ground :: struct {
 	indices:  gpu.Buffer,
 	starts:   [4 * QUADRANT_BLOCKS + 1]int, // of each block in `indices`
 	regions:  [dynamic]terrain.Region, // the first is the whole Earth
+	sea:      []u8, // what the first one reads from, if there is no file of the world
 	airports: Airports,
 
 	// Memory for a fixed number of tiles. When it's full, the one that was not needed for longest makes room.
@@ -191,6 +192,7 @@ ground_destroy :: proc(ground: ^Ground) {
 	airports_destroy(&ground.airports)
 	for &region in ground.regions { terrain.region_close(&region) }
 	delete(ground.regions)
+	delete(ground.sea)
 	delete(ground.slots)
 	delete(ground.tiles)
 	delete(ground.images)

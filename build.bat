@@ -3,11 +3,13 @@ rem Like build.sh, for Windows. See there for what each option is for.
 rem Usage: build.bat [release] [run]
 rem        build.bat test
 rem        build.bat terrain            (the generator: build\terrain.exe)
-rem        build.bat packs              (makes the packs in assets\packs again, from assets\models)
+rem        build.bat packs              (makes the trees in assets\packs again, from assets\models)
 rem        build.bat bundle [--tools]   (build\fsim\: a folder that works anywhere, there is nothing to install)
 setlocal
 cd /d "%~dp0"
 if not exist build\shaders mkdir build\shaders
+rem From the submodule in assets\. The game works without them, but there isn't much to see then.
+set assets=earth\world.terrain earth\world_colors.bin earth\airports.txt earth\plants.txt sky\stars.bin sky\moon.jpg packs\ground.pack packs\trees.pack
 
 if "%~1"=="test" (
 	for %%p in (flight earth astronomy terrain airports weather vegetation folders pack) do (
@@ -63,7 +65,10 @@ rem Only replaces our own files: somebody may have played in it, and have terrai
 if exist build\fsim\fsim.exe del build\fsim\fsim.exe
 if exist build\fsim\terrain.exe del build\fsim\terrain.exe
 if exist build\fsim\data\devices rmdir /s /q build\fsim\data\devices
+for %%f in (%assets%) do if exist build\fsim\data\%%f del build\fsim\data\%%f
 call :make_data build\fsim\data || exit /b 1
+rem Others should get all of it.
+if defined missing exit /b 1
 copy /y README.md build\fsim >nul || exit /b 1
 rem Without this subsystem, a black window would open behind the game.
 set flags=-o:speed -define:BUNDLE=true -subsystem:windows
@@ -77,17 +82,24 @@ exit /b 0
 
 rem What the game reads when it starts, in this folder. Terrain is generated, see the README.
 :make_data
-rem Without Git LFS, git leaves a small text instead of our large files.
-for %%f in (assets\packs\*.pack) do (
-	findstr /b /c:"version https://git-lfs" %%f >nul && (
-		echo %%f is not here yet. Install git-lfs, and then: git lfs install, git lfs pull
-		exit /b 1
-	)
+for %%d in (devices earth sky packs) do if not exist %1\%%d mkdir %1\%%d
+copy /y devices\*.ini %1\devices >nul || exit /b 1
+set missing=
+for %%f in (%assets%) do call :copy_asset %1 %%f || exit /b 1
+if defined missing (
+	echo Not in assets\:%missing%
+	echo To get them, install git-lfs, and then: git lfs install, git submodule update --init, git -C assets lfs pull
 )
-if not exist %1\devices mkdir %1\devices
-copy /y assets\devices\*.ini %1\devices >nul || exit /b 1
-if not exist %1\packs mkdir %1\packs
-copy /y assets\packs\*.pack %1\packs >nul || exit /b 1
+exit /b 0
+
+rem Without Git LFS, git leaves a small text instead of our large files.
+:copy_asset
+if not exist assets\%2 goto no_asset
+findstr /b /c:"version https://git-lfs" assets\%2 >nul && goto no_asset
+copy /y assets\%2 %1\%2 >nul || exit /b 1
+exit /b 0
+:no_asset
+set missing=%missing% %2
 exit /b 0
 
 rem Makes the file %1, with %flags%. Those are not an argument, because cmd would split -define:BUNDLE=true at the =.

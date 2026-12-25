@@ -15,13 +15,9 @@ import "terrain"
 
 // Where ground.odin gets its tiles from: finding the region files, and reading tiles on other threads.
 
-// A height every 5 km. Made by `build/terrain world`.
-WORLD := #load("assets/earth/world.terrain")
-
+// The first region is always the whole world.
 ground_open_regions :: proc(ground: ^Ground) {
-	world, world_err := terrain.region_open_memory(WORLD)
-	assert(world_err == nil, "assets/earth/world.terrain is broken")
-	append(&ground.regions, world)
+	append(&ground.regions, ground_open_world(ground))
 
 	for folder in folders.terrain() {
 		files, err := os.read_all_directory_by_path(folder, context.temp_allocator)
@@ -40,6 +36,24 @@ ground_open_regions :: proc(ground: ^Ground) {
 			append(&ground.regions, region)
 		}
 	}
+}
+
+// A height every 5 km. Made by `build/terrain world`. Without it, the planet is a smooth ball of water, with the detailed regions as islands.
+@(private="file")
+ground_open_world :: proc(ground: ^Ground) -> terrain.Region {
+	path, found := asset_path("earth/world.terrain")
+	if found {
+		world, err := terrain.region_open(path)
+		if err == nil && terrain.region_is_world(world) { return world }
+		if err == nil { terrain.region_close(&world) }
+		log.errorf("data/earth/world.terrain is broken: %v", err)
+	} else {
+		log.warn("There is no data/earth/world.terrain: outside of detailed terrain there is only sea")
+	}
+	world, sea, err := terrain.region_only_sea()
+	assert(err == nil, "out of memory")
+	ground.sea = sea
+	return world
 }
 
 // Runs on the loader threads.

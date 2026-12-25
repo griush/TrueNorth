@@ -2,7 +2,7 @@
 # Usage: ./build.sh [release] [run]     (build/fsim-dev)
 #        ./build.sh test
 #        ./build.sh terrain             (the generator: build/terrain)
-#        ./build.sh packs               (makes the packs in assets/packs again, from assets/models)
+#        ./build.sh packs               (makes the trees in assets/packs again, from assets/models)
 #        ./build.sh bundle [--tools]    (build/fsim/: all that somebody needs to play. With --tools, the generator too)
 #        ./build.sh install [--tools]   (makes a bundle and installs it in PREFIX, which is ~/.local)
 #        ./build.sh uninstall
@@ -22,22 +22,26 @@ compile_shader() {
 		-warnings-as-errors all -warnings-disable 41012
 }
 
+# From the submodule in assets/. The game works without them, but there isn't much to see then.
+ASSETS="earth/world.terrain earth/world_colors.bin earth/airports.txt earth/plants.txt sky/stars.bin sky/moon.jpg packs/ground.pack packs/trees.pack"
+
 # What the game reads when it starts, in this folder. Terrain is generated, see the README.
 make_data() {
-	check_large_files
-	mkdir -p "$1/devices" "$1/packs"
-	cp assets/devices/*.ini "$1/devices/"
-	cp assets/packs/*.pack "$1/packs/"
-}
-
-# Without Git LFS, git leaves a small text instead of our large files.
-check_large_files() {
-	for file in assets/packs/*.pack; do
-		if [ "$(head -c 4 "$file")" = vers ]; then
-			echo "$file is not here yet. Install git-lfs, and then: git lfs install && git lfs pull" >&2
-			exit 1
+	mkdir -p "$1/devices" "$1/earth" "$1/sky" "$1/packs"
+	cp devices/*.ini "$1/devices/"
+	missing=""
+	for file in $ASSETS; do
+		# Without Git LFS, git leaves a small text instead of our large files.
+		if [ ! -f "assets/$file" ] || head -c 40 "assets/$file" | grep -aq "^version https://git-lfs"; then
+			missing="$missing $file"
+		else
+			cp "assets/$file" "$1/$file"
 		fi
 	done
+	if [ -n "$missing" ]; then
+		echo "Not in assets/:$missing" >&2
+		echo "To get them, install git-lfs, and then: git lfs install && git submodule update --init && git -C assets lfs pull" >&2
+	fi
 }
 
 # build_game FILE FLAGS...
@@ -71,14 +75,19 @@ bundle() {
 	if [ -f build/fsim ]; then rm build/fsim; fi # the game was here before there were bundles
 	# Only replaces our own files: somebody may have played in it, and have terrain there.
 	rm -f build/fsim/fsim build/fsim/terrain
-	rm -rf build/fsim/data/devices build/fsim/data/packs/ground.pack build/fsim/data/packs/trees.pack
+	rm -rf build/fsim/data/devices
+	for file in $ASSETS; do rm -f "build/fsim/data/$file"; done
 	make_data build/fsim/data
+	if [ -n "$missing" ]; then exit 1; fi # others should get all of it
 	cp README.md build/fsim/
 	build_game build/fsim/fsim -o:speed -define:BUNDLE=true
 	if [ -n "$tools" ]; then build_tools build/fsim/terrain; fi
 	echo "The bundle is in build/fsim"
 	for folder in build/fsim/data/*/; do
-		if [ "$folder" != build/fsim/data/devices/ ] && [ "$folder" != build/fsim/data/packs/ ]; then echo "It also has $folder from before. Remove that if you want to share it."; fi
+		case "$(basename "$folder")" in
+			devices|earth|sky|packs) ;;
+			*) echo "It also has $folder from before. Remove that if you want to share it." ;;
+		esac
 	done
 }
 
@@ -92,16 +101,16 @@ find_prefix() {
 }
 
 install_bundle() {
-	mkdir -p "$to/bin" "$to/share/fsim/data/devices" "$to/share/fsim/data/packs" "$to/share/applications" "$to/share/icons/hicolor/scalable/apps"
+	mkdir -p "$to/bin" "$to/share/fsim/data/devices" "$to/share/fsim/data/earth" "$to/share/fsim/data/sky" "$to/share/fsim/data/packs" "$to/share/applications" "$to/share/icons/hicolor/scalable/apps"
 	install -m 755 build/fsim/fsim "$to/bin/fsim"
 	rm -f "$to/bin/fsim-terrain" # it could be older than the game
 	if [ -f build/fsim/terrain ]; then install -m 755 build/fsim/terrain "$to/bin/fsim-terrain"; fi
 	install -m 644 build/fsim/data/devices/*.ini "$to/share/fsim/data/devices/"
-	install -m 644 build/fsim/data/packs/ground.pack build/fsim/data/packs/trees.pack "$to/share/fsim/data/packs/"
+	for file in $ASSETS; do install -m 644 "build/fsim/data/$file" "$to/share/fsim/data/$file"; done
 	# With the whole path, as many desktops don't look in ~/.local/bin.
-	sed "s|@PREFIX@|$PREFIX|" assets/linux/fsim.desktop > "$to/share/applications/fsim.desktop"
+	sed "s|@PREFIX@|$PREFIX|" linux/fsim.desktop > "$to/share/applications/fsim.desktop"
 	chmod 644 "$to/share/applications/fsim.desktop"
-	install -m 644 assets/linux/fsim.svg "$to/share/icons/hicolor/scalable/apps/fsim.svg"
+	install -m 644 linux/fsim.svg "$to/share/icons/hicolor/scalable/apps/fsim.svg"
 	echo "Installed in $to"
 	case ":$PATH:" in
 		*":$PREFIX/bin:"*) ;;
@@ -112,9 +121,9 @@ install_bundle() {
 # Only what we installed. Terrain and settings stay.
 uninstall() {
 	rm -f "$to/bin/fsim" "$to/bin/fsim-terrain" "$to/share/applications/fsim.desktop" "$to/share/icons/hicolor/scalable/apps/fsim.svg"
-	for file in assets/devices/*.ini; do rm -f "$to/share/fsim/data/devices/$(basename "$file")"; done
-	rm -f "$to/share/fsim/data/packs/ground.pack" "$to/share/fsim/data/packs/trees.pack"
-	for folder in fsim/data/devices fsim/data/packs fsim/data fsim; do rmdir "$to/share/$folder" 2>/dev/null || true; done # if they are empty
+	for file in devices/*.ini; do rm -f "$to/share/fsim/data/devices/$(basename "$file")"; done
+	for file in $ASSETS; do rm -f "$to/share/fsim/data/$file"; done
+	for folder in fsim/data/devices fsim/data/earth fsim/data/sky fsim/data/packs fsim/data fsim; do rmdir "$to/share/$folder" 2>/dev/null || true; done # if they are empty
 	echo "Uninstalled from $to"
 	if [ -d "$to/share/fsim" ]; then echo "$to/share/fsim is still there, as it has files that are yours."; fi
 }

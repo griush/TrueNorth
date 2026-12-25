@@ -135,6 +135,39 @@ region_open_memory :: proc(data: []u8, allocator := context.allocator) -> (regio
 	return
 }
 
+// Does it have all tiles that the game expects of the whole Earth?
+@(require_results)
+region_is_world :: proc(region: Region) -> bool {
+	for face in Face {
+		for level in u8(0)..=WORLD_MAX_LEVEL {
+			for y in 0..<u32(1) << level {
+				for x in 0..<u32(1) << level { if (Tile{face, level, x, y}) not_in region.tiles { return false } }
+			}
+		}
+	}
+	return true
+}
+
+// A whole Earth without any land. All of its tiles are the same one, in `data`, which must be deleted after the region.
+@(require_results)
+region_only_sea :: proc(allocator := context.allocator) -> (region: Region, data: []u8, err: Error) {
+	heights := new(Heights, allocator) or_return
+	defer free(heights, allocator)
+	data = heights_compress(heights, allocator) or_return
+	region.data          = data
+	region.header        = {magic = MAGIC, version = VERSION, samples = SAMPLES, border = BORDER, max_level = WORLD_MAX_LEVEL, height_scale = 1}
+	region.header.area   = {-90, -180, 90, 180}
+	region.tiles         = make(map[Tile][Layer]Part, 512, allocator)
+	for face in Face {
+		for level in u8(0)..=WORLD_MAX_LEVEL {
+			for y in 0..<u32(1) << level {
+				for x in 0..<u32(1) << level { region.tiles[Tile{face, level, x, y}] = {.Heights = {0, u32(len(data))}, .Cover = {}, .Airports = {}, .Shore = {}, .Colors = {}} }
+			}
+		}
+	}
+	return
+}
+
 @(private)
 _region_read_index :: proc(region: ^Region, file_size: u64, allocator: runtime.Allocator) -> Error {
 	region.tiles.allocator = allocator

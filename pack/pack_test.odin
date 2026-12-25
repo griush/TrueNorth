@@ -1,5 +1,6 @@
 package pack
 
+import "core:log"
 import "core:math"
 import "core:math/linalg"
 import "core:mem"
@@ -10,10 +11,23 @@ import "core:testing"
 @(private="file") PATH   :: #directory + "../assets/packs/trees.pack"
 @(private="file") GROUND :: #directory + "../assets/packs/ground.pack"
 
+// The assets are in another repository, and everything has to work without them.
+@(private="file")
+are_here :: proc(paths: ..string) -> bool {
+	for path in paths {
+		if !os.is_file(path) {
+			log.warnf("Not tested, as it isn't here: %s", path)
+			return false
+		}
+	}
+	return true
+}
+
 // Everything in the pack of the game can be read, and refers to something that exists.
 @(test)
 test_trees :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
+	if !are_here(PATH) { return }
 	pack, err := open(PATH)
 	if !testing.expect_value(t, err, nil) { return }
 	defer close(&pack)
@@ -53,6 +67,7 @@ test_trees :: proc(t: ^testing.T) {
 @(test)
 test_textures :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
+	if !are_here(PATH, GROUND) { return }
 	for path in ([]string{PATH, GROUND}) {
 		pack, err := open(path)
 		if !testing.expect_value(t, err, nil) { return }
@@ -80,6 +95,7 @@ temporary_path :: proc(t: ^testing.T, pattern: string) -> string {
 @(test)
 test_copy :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
+	if !are_here(GROUND) { return }
 	old, err := open(GROUND)
 	if !testing.expect_value(t, err, nil) { return }
 	defer close(&old)
@@ -187,6 +203,7 @@ test_simplify :: proc(t: ^testing.T) {
 @(test)
 test_broken :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
+	if !are_here(PATH) { return }
 	bytes, read_err := os.read_entire_file(PATH, context.allocator)
 	if !testing.expect_value(t, read_err, nil) { return }
 	defer delete(bytes)

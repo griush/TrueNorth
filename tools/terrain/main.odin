@@ -31,10 +31,10 @@ USAGE :: `Makes terrain for fsim from Copernicus heights, ESA WorldCover ground 
 		The same, and if there are changes, makes the file again with them. Also for files of an older version of the game.
 
 	terrain world
-		Makes assets/earth/world.terrain and world_colors.bin, the coarse Earth that is built into the game. Only in the source code folder.
+		Makes assets/earth/world.terrain and world_colors.bin, the coarse Earth that comes with the game. Only in the source code folder.
 
 	terrain airports
-		Makes assets/earth/airports.txt, the list of all airports that is built into the game. Only in the source code folder.
+		Makes assets/earth/airports.txt, the list of all airports that comes with the game. Only in the source code folder.
 
 	terrain materials
 		Makes assets/packs/ground.pack, what the ground looks like up close. Only in the source code folder.

@@ -26,16 +26,22 @@ materials_create :: proc(device: ^gpu.Device, models: ^Models) -> (buffer: gpu.B
 	no_color  := gpu.texture_create(device, {size = 4, format = .BC3_Srgb,  pixels = grey[:]}) or_return
 	no_normal := gpu.texture_create(device, {size = 4, format = .BC5_Unorm, pixels = flat[:]}) or_return
 
+	missing: bit_set[Ground_Kind]
 	table: [Ground_Kind]Ground_Material
 	for &m, kind in table {
 		m = {average = 0.2234, color = gpu.texture_index(device, no_color), normal = gpu.texture_index(device, no_normal), repeats = 1} // of GREY
 		loaded, load_err := ground_material_load(models, kind)
+		if load_err == pack.Error(pack.Pack_Error.Not_Found) {
+			missing += {kind}
+			continue
+		}
 		if load_err != nil {
 			log.errorf("The ground looks simple, as the packs have no usable material %v: %v", kind, load_err)
 			continue
 		}
 		m = loaded
 	}
+	if missing != {} { log.warnf("The ground looks simple, as no pack in data/packs has these materials: %v", missing) }
 	return gpu.buffer_create_from(device, ([^]Ground_Material)(&table)[:len(table)])
 }
 

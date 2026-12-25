@@ -8,7 +8,7 @@ import "core:slice"
 import "core:time"
 
 /*
-The whole Earth with little detail, which is built into the game. Regions fill in the detail.
+The whole Earth with little detail, which comes with the game. Regions fill in the detail.
 
 Heights are from ETOPO 2022, by NOAA: land, ice and sea floor, one for every arcminute, or 1.9 km. It doesn't
 say what is sea, as some land is lower than that. So coastlines come from Natural Earth, a map of the world.

@@ -1,3 +1,6 @@
 [submodule "forge"]
 	path = forge
 	url = ../forge.git
+[submodule "assets"]
+	path = assets
+	url = ../fsim-assets.git

@@ -1,13 +1,19 @@
 package vegetation
 
+import "core:log"
+import "core:os"
 import "core:testing"
-
-@(private="file") PLANTS :: #load("../assets/earth/plants.txt", string)
 
 @(test)
 test_places :: proc(t: ^testing.T) {
 	PINE, FIR, JACARANDA :: "tree mediterranean temperate", "tree cold", "tree yungas gardens"
-	areas, wrong_line := parse(PLANTS)
+	text, err := os.read_entire_file(#directory + "../assets/earth/plants.txt", context.allocator)
+	if err != nil { // the assets are in another repository, and everything has to work without them
+		log.warn("Not tested, as it isn't here: assets/earth/plants.txt")
+		return
+	}
+	defer delete(text)
+	areas, wrong_line := parse(string(text))
 	defer delete(areas)
 	testing.expect_value(t, wrong_line, 0)
 

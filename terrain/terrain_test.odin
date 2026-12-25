@@ -1,10 +1,12 @@
 package terrain
 
 import "../earth"
+import "core:log"
 import "core:math"
 import "core:math/linalg"
 import "core:math/rand"
 import "core:os"
+import "core:strings"
 import "core:testing"
 
 @(private="file")
@@ -147,12 +149,38 @@ write_and_read_region :: proc(t: ^testing.T) {
 	}
 }
 
-// The Earth that is built into the game: complete, and recognizable.
+// The one that the game makes when it has no other.
+@(test)
+earth_without_land :: proc(t: ^testing.T) {
+	sea, data, err := region_only_sea()
+	testing.expect_value(t, err, nil)
+	defer delete(data)
+	defer region_close(&sea)
+	testing.expect(t, region_is_world(sea))
+	heights := new(Heights)
+	defer free(heights)
+	testing.expect_value(t, region_read_tile(sea, {max(Face), WORLD_MAX_LEVEL, 7, 5}, heights), nil)
+	for h in heights { if sample_to_height(sea.header, h) != 0 { testing.fail_now(t, "there is land") } }
+}
+
+// The assets are in another repository, and everything has to work without them.
+@(private="file")
+asset :: proc(name: string) -> (path: string, found: bool) {
+	path = strings.concatenate({#directory + "../assets/", name}, context.temp_allocator)
+	if os.is_file(path) { return path, true }
+	log.warnf("Not tested, as it isn't here: assets/%s", name)
+	return "", false
+}
+
+// The Earth that comes with the game: complete, and recognizable.
 @(test)
 world_is_like_the_real_one :: proc(t: ^testing.T) {
-	world, err := region_open_memory(#load("../assets/earth/world.terrain"))
+	path, found := asset("earth/world.terrain")
+	if !found { return }
+	world, err := region_open(path)
 	testing.expect_value(t, err, nil)
 	defer region_close(&world)
+	testing.expect(t, region_is_world(world))
 	testing.expect_value(t, len(world.tiles), 6 * (1 + 4 + 16 + 64))
 
 	heights := new(Heights)
@@ -182,7 +210,12 @@ world_is_like_the_real_one :: proc(t: ^testing.T) {
 
 @(test)
 colors_are_at_the_right_place :: proc(t: ^testing.T) {
-	blocks, err := world_colors_decompress(#load("../assets/earth/world_colors.bin"))
+	path, found := asset("earth/world_colors.bin")
+	if !found { return }
+	compressed, read_err := os.read_entire_file(path, context.allocator)
+	testing.expect_value(t, read_err, nil)
+	defer delete(compressed)
+	blocks, err := world_colors_decompress(compressed)
 	defer delete(blocks)
 	testing.expect(t, err == nil)
 	if err != nil { return }

@@ -74,8 +74,6 @@ Runway_Layer :: enum u32 {
 	Crossing, // once more where it crosses a shorter one, without the lines at its edges
 }
 
-WORLD_AIRPORTS :: #load("assets/earth/airports.txt", string)
-
 RUNWAY_DISTANCE :: 40_000 // m. Further away, the terrain doesn't fit them anymore.
 
 // After `ground_create`, as they are in the same files.
@@ -117,7 +115,10 @@ airports_create :: proc(a: ^Airports, ground: ^Ground) -> gpu.Error {
 	}
 	detailed := len(list)
 
-	parsed := airports.parse(WORLD_AIRPORTS)
+	// All airports of the world, made by `build/terrain airports`.
+	world_text, _ := asset_read("earth/airports.txt", "only airports in detailed terrain are in the list")
+	append(&a.texts, string(world_text))
+	parsed := airports.parse(string(world_text))
 	append(&a.parsed, parsed)
 	world: for airport in parsed {
 		if airport.code in by_code { continue }
