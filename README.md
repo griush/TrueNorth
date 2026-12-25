@@ -42,7 +42,7 @@ On Windows, use `build.bat` instead of `./build.sh`, with the same words after i
 `data/` is not in the repository. The game finds it from where the executable is, so you can start it from anywhere.
 
 - `data/devices`: what the keyboard, joysticks and gamepads control. The build copies them from `devices/`, so change them there. What you save in the game goes to `~/.config/fsim/devices` (on Windows `data/settings/devices`) and wins.
-- `data/packs`: the materials of the ground, and 3D models such as trees, with their textures. The build copies those of the game from `assets/packs`, and the game loads every `.pack` file there. With F7 you can look at them, add models from glTF files, and change or remove what is there. While developing, that also changes `assets/packs`.
+- `data/packs`: the materials of the ground, and 3D models such as trees, with their textures. `default.pack` is the one of the game, and the build copies it from `assets/packs`. The game loads every `.pack` file there, so put your own models in a pack of your own, as a new version of the game replaces its pack. With F7 you can look at them, add models from glTF files, and change or remove what is there. While developing, that also changes `assets/packs`.
 - `data/earth` and `data/sky`: the coarse Earth, all airports, what grows where, the stars and the Moon. Also from `assets/`.
 - `data/terrain`: detailed terrain, see below. On Linux the game also looks in `~/.local/share/fsim/terrain`, which is where an installed generator puts it.
 - `data/cache`: downloads of the terrain generator (`~/.cache/fsim` when it's installed). Safe to delete.
@@ -63,7 +63,7 @@ Heights come from [Copernicus](https://registry.opendata.aws/copernicus-dem/), a
 
 The whole Earth comes with the game, with little detail (`build/terrain world` makes it again, and needs `unzip`). Its colors come from [NASA's Blue Marble](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/). For real detail, it loads every `.terrain` file in `data/terrain/`.
 
-Up close, the ground is made of materials from [Poly Haven](https://polyhaven.com) (CC0), in `data/packs/ground.pack`. The satellite only changes their colors a little, except in towns. `build/terrain materials` makes them again.
+Up close, the ground is made of materials from [Poly Haven](https://polyhaven.com) (CC0), in `data/packs/default.pack`. The satellite only changes their colors a little, except in towns. `build/terrain materials` makes them again.
 
 Trees stand where WorldCover says that there is forest. Which ones depends on the place: `assets/earth/plants.txt` has areas of the Earth with tags, and trees have tags in their pack. How far away you see them is in the graphics panel (F5).
 

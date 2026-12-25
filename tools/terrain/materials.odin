@@ -15,7 +15,7 @@ edges, in two images:
 - its color, with its height in the fourth channel (BC3)
 - which way each point faces, from the left and from above (BC5): the "normal map", which makes light show bumps that aren't in the triangles
 */
-MATERIALS_FILE   :: "assets/packs/ground.pack"
+MATERIALS_FILE   :: "assets/packs/default.pack"
 MATERIALS_CACHE  :: "materials"
 MATERIALS_SERVER :: "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k"
 
@@ -84,6 +84,23 @@ generate_materials :: proc() -> (ok: bool) {
 
 	b := pack.builder_create()
 	defer pack.builder_destroy(&b)
+	// The models of the game are in there too, and they stay.
+	if os.exists(MATERIALS_FILE) {
+		old, err := pack.open(MATERIALS_FILE)
+		if err == nil { err = pack.builder_add_pack(&b, old) }
+		if err != nil {
+			fmt.eprintfln("cannot read %s: %v", MATERIALS_FILE, err)
+			return
+		}
+		defer pack.close(&old)
+		for m in MATERIALS {
+			id := pack.find(old, .Material, m.name) or_continue
+			if problem, failed := pack.builder_remove(&b, old, id).?; failed {
+				fmt.eprintfln("cannot replace %s: %s", m.name, problem)
+				return
+			}
+		}
+	}
 	add :: proc(b: ^pack.Builder, m: Material, e: Encoded) -> (err: pack.Error) {
 		notice   := fmt.tprintf("%s by Poly Haven (polyhaven.com/a/%s), CC0", m.source, m.source)
 		material := pack.Material{average = e.average, repeats = m.repeats, largest = m.largest}

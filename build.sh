@@ -22,7 +22,7 @@ compile_shader() {
 }
 
 # From the submodule in assets/. The game works without them, but there isn't much to see then.
-ASSETS="earth/world.terrain earth/world_colors.bin earth/airports.txt earth/plants.txt earth/timezones.txt sky/stars.bin sky/moon.jpg packs/ground.pack packs/trees.pack"
+ASSETS="earth/world.terrain earth/world_colors.bin earth/airports.txt earth/plants.txt earth/timezones.txt sky/stars.bin sky/moon.jpg packs/default.pack"
 
 # What the game reads when it starts, in this folder. Terrain is generated, see the README.
 make_data() {

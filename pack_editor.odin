@@ -23,6 +23,7 @@ the main thread puts that in the place of the old one, and everything loads agai
 Pack_Editor :: struct {
 	using inspector: Inspector,
 	edit:            ^Pack_Edit, // the last one, or nil
+	developing:      bool, // the game runs from its source code
 
 	// The form to add a model.
 	adding:          bool,
@@ -75,6 +76,7 @@ pack_editor_create :: proc() -> ^Pack_Editor {
 	editor := new(Pack_Editor)
 	editor.scale = 1
 	folder, developing := folders.assets()
+	editor.developing = developing
 	if developing { folder = fmt.tprintf("%s/models", folder) }
 	if !developing || !os.is_directory(folder) { folder, _ = os.user_home_dir(context.temp_allocator) }
 	if full, err := filepath.abs(folder, context.temp_allocator); err == nil { folder = full }
@@ -311,12 +313,23 @@ tags_rows :: proc(ui: ^debug_ui.State, editor: ^Pack_Editor, forests: ^Forest_Re
 	if len(forests.kinds) == MAX_KINDS { mu.text(ctx, fmt.tprintf("Forests already have %d models of trees, and can't have more.", MAX_KINDS)) }
 }
 
+// Players may change everything, but should know what happens to it.
+@(private="file")
+default_pack_warning :: proc(ctx: ^mu.Context, editor: ^Pack_Editor, pack: string) {
+	if editor.developing || pack != "default.pack" { return }
+	color := ctx.style.colors[.TEXT]
+	ctx.style.colors[.TEXT] = {255, 190, 80, 255}
+	mu.text(ctx, "This pack comes with the game, and a new version of the game replaces it. Better put your models in a pack of your own.")
+	ctx.style.colors[.TEXT] = color
+}
+
 pack_editor_add_form :: proc(ui: ^debug_ui.State, editor: ^Pack_Editor, forests: ^Forest_Renderer) {
 	ctx := &ui.ctx
 	if editor.new_pack {
 		text_row(ui, "Name of the pack", editor.pack[:32], &editor.pack_size)
 	} else {
 		debug_ui.value(ui, "Pack", "%s", string(editor.pack[:editor.pack_size]))
+		default_pack_warning(ctx, editor, string(editor.pack[:editor.pack_size]))
 	}
 
 	mu.label(ctx, "Choose a glTF file (.gltf or .glb)")
@@ -391,6 +404,7 @@ pack_editor_change_form :: proc(ui: ^debug_ui.State, editor: ^Pack_Editor, fores
 		field_set(&editor.tags, pack.text(p.pack, entry.tags))
 	}
 	mu.label(ctx, "Change it")
+	default_pack_warning(ctx, editor, p.name)
 	if entry.kind == .Model {
 		text_row(ui, "Name", editor.name.bytes[:], &editor.name.size)
 		tags_rows(ui, editor, forests)

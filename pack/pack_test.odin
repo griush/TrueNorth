@@ -10,8 +10,7 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 
-@(private="file") PATH   :: #directory + "../assets/packs/trees.pack"
-@(private="file") GROUND :: #directory + "../assets/packs/ground.pack"
+@(private="file") PATH :: #directory + "../assets/packs/default.pack"
 
 // The assets are in another repository, and everything has to work without them.
 @(private="file")
@@ -69,18 +68,16 @@ test_trees :: proc(t: ^testing.T) {
 @(test)
 test_textures :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	if !are_here(PATH, GROUND) { return }
-	for path in ([]string{PATH, GROUND}) {
-		pack, err := open(path)
-		if !testing.expect_value(t, err, nil) { return }
-		defer close(&pack)
-		for e in pack.entries {
-			if e.kind != .Texture { continue }
-			texture, texture_err := read_texture(pack, e.id)
-			testing.expect_value(t, texture_err, nil)
-			delete(texture.data)
-			free_all(context.temp_allocator)
-		}
+	if !are_here(PATH) { return }
+	pack, err := open(PATH)
+	if !testing.expect_value(t, err, nil) { return }
+	defer close(&pack)
+	for e in pack.entries {
+		if e.kind != .Texture { continue }
+		texture, texture_err := read_texture(pack, e.id)
+		testing.expect_value(t, texture_err, nil)
+		delete(texture.data)
+		free_all(context.temp_allocator)
 	}
 }
 
@@ -97,8 +94,8 @@ temporary_path :: proc(t: ^testing.T, pattern: string) -> string {
 @(test)
 test_copy :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	if !are_here(GROUND) { return }
-	old, err := open(GROUND)
+	if !are_here(PATH) { return }
+	old, err := open(PATH)
 	if !testing.expect_value(t, err, nil) { return }
 	defer close(&old)
 

@@ -16,7 +16,7 @@ Makes packs, new ones or from another. Add everything, and then write it:
 	defer builder_destroy(&b)
 	builder_add_pack(&b, old_pack) or_return
 	add_gltf(&b, "tree.gltf") ...
-	builder_write(&b, "trees.pack") or_return
+	builder_write(&b, "my.pack") or_return
 */
 Builder :: struct {
 	entries:   [dynamic]New_Entry,

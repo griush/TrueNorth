@@ -63,11 +63,12 @@ material_find :: proc(models: ^Models, kind: Ground_Kind) -> (m: Pack_Material, 
 		.Grass = "Grass", .Shrubs = "Shrubs", .Rock = "Rock", .Soil = "Soil", .Stones = "Stones", .Sand = "Sand", .Snow = "Snow", .Asphalt = "Asphalt",
 	}
 	for p in models.packs {
-		id := pack.find(p.pack, .Material, names[kind]) or_continue
+		id   := pack.find(p.pack, .Material, names[kind]) or_continue
 		from := pack.read_material(p.pack, id) or_return
+		if from.repeats <= 0 { continue } // of a model, such as a "Rock"
 		color, has_color   := p.textures[from.color]
 		normal, has_normal := p.textures[from.normal]
-		if from.repeats <= 0 || !has_color || !has_normal { return m, .Corrupt }
+		if !has_color || !has_normal { return m, .Corrupt }
 		return {from, {color, normal}}, nil
 	}
 	return m, .Not_Found
