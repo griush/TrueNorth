@@ -6,6 +6,7 @@ import "core:math"
 import "core:math/linalg"
 import "core:math/rand"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 
@@ -336,4 +337,52 @@ refined_neighbors_fit :: proc(t: ^testing.T) {
 		testing.expect(t, abs(sample_to_height(a_header, a[i]) - sample_to_height(b_header, b[j])) < 0.05)
 		testing.expect(t, abs(a_shore[i] - b_shore[j]) < 0.01)
 	}
+}
+
+@(test)
+roads_stay_the_same :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	a := []Road_Point{{{-300, 70000}, 0, false}, {{100, 65000}, 12000, true}, {{5000, 0}, -32767, false}, {{5001, -1}, 0, true}}
+	b := []Road_Point{{{65536, 65536}, 1, true}, {{0, 0}, 0, false}}
+	roads := []Road{
+		{kind = {.Motorway, .Asphalt, 3, 50, {.One_Way, .Lit, .Bridge}, 1}, start = 123_456, points = a},
+		{kind = {.Track, .Dirt, 1, 10, {}, -1}, points = b},
+	}
+	compressed, err := roads_compress(roads)
+	defer delete(compressed)
+	testing.expect(t, err == nil)
+	again, again_err := roads_decompress(compressed)
+	defer roads_delete(again)
+	testing.expect(t, again_err == nil && len(again) == 2)
+	for road, i in roads {
+		testing.expect(t, again[i].kind == road.kind && again[i].start == road.start && slice.equal(again[i].points, road.points))
+	}
+
+	// Broken files must give an error, or at least not crash.
+	bytes, _ := _decompress(compressed[4:], int((^u32le)(raw_data(compressed))^), context.temp_allocator)
+	for i in 0..<len(bytes) {
+		for value in ([]u8{0, 1, 127, 128, 255}) {
+			broken := slice.clone(bytes, context.temp_allocator)
+			broken[i] = value
+			packed, _ := _compress(broken, context.temp_allocator)
+			size: u32le = u32le(len(broken))
+			whole := slice.concatenate([][]u8{(cast([^]u8)&size)[:4], packed}, context.temp_allocator)
+			if r, e := roads_decompress(whole); e == nil { roads_delete(r) }
+		}
+	}
+	none, none_err := roads_compress(nil, context.temp_allocator)
+	testing.expect(t, none_err == nil)
+	r, e := roads_decompress(none)
+	testing.expect(t, e == nil && len(r) == 0)
+	roads_delete(r)
+}
+
+@(test)
+places_outside_tiles :: proc(t: ^testing.T) {
+	place := earth.location_degrees(41.9, 2.76, 0)
+	tile, sample := tile_at(place, ROADS_LEVEL)
+	testing.expect(t, linalg.distance(tile_sample(tile, place), sample) < 1e-6)
+	next := tile
+	next.x += 1
+	testing.expect(t, linalg.distance(tile_sample(next, place), sample - {QUADS, 0}) < 1e-6)
 }

@@ -24,9 +24,9 @@ The sea is exactly at height 0, and land never is, as some land is lower than th
 */
 
 MAGIC   :: [4]u8{'F', 'S', 'T', 'R'}
-VERSION :: 5 // increase with every change of the format
+VERSION :: 6 // increase with every change of the format
 
-// Version 1 only had heights, version 2 had no airports, version 3 no shore, and version 4 no colors. They are the same otherwise.
+// Version 1 only had heights, version 2 had no airports, version 3 no shore, version 4 no colors, and version 5 no roads. They are the same otherwise.
 OLDEST_VERSION :: 1
 
 Header :: struct #packed {
@@ -64,6 +64,7 @@ Layer :: enum u8 {
 	Airports, // text, see package airports. Only the tile with the middle of the airport has it, at AIRPORTS_LEVEL.
 	Shore,    // see shore.odin
 	Colors,   // see Tile_Colors
+	Roads,    // see roads.odin
 }
 
 // Tiles of 78 km, or the most detailed ones if the region has none like that.
@@ -159,7 +160,7 @@ region_only_sea :: proc(allocator := context.allocator) -> (region: Region, data
 	for face in Face {
 		for level in u8(0)..=WORLD_MAX_LEVEL {
 			for y in 0..<u32(1) << level {
-				for x in 0..<u32(1) << level { region.tiles[Tile{face, level, x, y}] = {.Heights = {0, u32(len(data))}, .Cover = {}, .Airports = {}, .Shore = {}, .Colors = {}} }
+				for x in 0..<u32(1) << level { region.tiles[Tile{face, level, x, y}] = {.Heights = {0, u32(len(data))}, .Cover = {}, .Airports = {}, .Shore = {}, .Colors = {}, .Roads = {}} }
 			}
 		}
 	}

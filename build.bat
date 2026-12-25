@@ -11,7 +11,7 @@ rem From the submodule in assets\. The game works without them, but there isn't 
 set assets=earth\world.terrain earth\world_colors.bin earth\airports.txt earth\plants.txt earth\timezones.txt sky\stars.bin sky\moon.jpg packs\default.pack
 
 if "%~1"=="test" (
-	for %%p in (flight earth astronomy terrain airports weather vegetation folders source pack) do (
+	for %%p in (flight earth astronomy terrain airports roads weather vegetation folders source pack) do (
 		odin test %%p -collection:forge=forge -out:build/%%~np_test.exe -vet -strict-style || exit /b 1
 	)
 	call forge\build.bat test

@@ -116,6 +116,17 @@ tile_at :: proc(location: earth.Location, level: u8) -> (tile: Tile, sample: [2]
 	return
 }
 
+// The place in a tile, as in `tile_at`, also of something outside of it. It must be on the same half of the Earth.
+tile_sample :: proc(tile: Tile, location: earth.Location) -> [2]f64 {
+	sin_lat, cos_lat := math.sincos(location.latitude)
+	sin_lon, cos_lon := math.sincos(location.longitude)
+	p     := [3]f64{cos_lat * cos_lon, cos_lat * sin_lon, sin_lat * (earth.POLE_RADIUS / earth.EQUATOR_RADIUS)}
+	axes  := FACE_AXES[tile.face]
+	out   := linalg.dot(p, axes.out)
+	point := [2]f64{math.atan(linalg.dot(p, axes.x) / out), math.atan(linalg.dot(p, axes.y) / out)} * 4 / math.PI
+	return ((point + 1) / 2 * f64(u32(1) << tile.level) - {f64(tile.x), f64(tile.y)}) * QUADS
+}
+
 // The tile one level up that covers this one.
 tile_parent :: proc(tile: Tile) -> Tile {
 	assert(tile.level > 0)

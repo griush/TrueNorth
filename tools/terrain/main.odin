@@ -17,7 +17,7 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 
-USAGE :: `Makes terrain for fsim from Copernicus heights, ESA WorldCover ground cover and colors, and OpenStreetMap coastlines and runways, which it downloads.
+USAGE :: `Makes terrain for fsim from Copernicus heights, ESA WorldCover ground cover and colors, and OpenStreetMap coastlines, runways and roads, which it downloads.
 
 	terrain <south> <west> <north> <east> <file> [level]
 		Makes a region file. The area is in degrees. Each level more is twice as detailed and up to 4 times as
@@ -151,6 +151,7 @@ generate :: proc(area: terrain.Area, path: string, level: u8) -> (ok: bool) {
 	satellite_load(source.satellite, area, level) or_return
 
 	source.runways = runways_fit(source.heights, list)
+	source.roads   = roads_load(area, source.heights, level) or_return
 
 	return write_region(path, {
 		min_level     = MIN_LEVEL,
@@ -178,7 +179,7 @@ check :: proc(path: string, update: bool) -> (ok: bool) {
 	fmt.printfln("%s has data from OpenStreetMap of %s.", path, osm_date(header.osm_time))
 	changed := osm_has_changed(header.area, header.osm_time) or_return
 	is_old  := header.version < terrain.VERSION
-	if is_old { fmt.println("It was made by an older version of this program, so it lacks something, such as real colors.") }
+	if is_old { fmt.println("It was made by an older version of this program, so it lacks something, such as roads.") }
 	switch {
 	case !changed && !is_old: fmt.println("Nothing new.")
 	case !update:             fmt.printfln("There is something new: `terrain update %s` makes it again.", path)
@@ -195,6 +196,7 @@ Region_Source :: struct {
 	satellite: Satellite_Source,
 	runways:   []airports.Shape,
 	coast:     Coast,
+	roads:     Roads,
 }
 
 Tile_Layers :: struct {
@@ -205,6 +207,7 @@ Tile_Layers :: struct {
 	has_shore:  bool,
 	colors:     terrain.Tile_Colors,
 	has_colors: bool,
+	roads:      []terrain.Road,
 }
 
 region_tile :: proc(source: ^Region_Source, header: terrain.Header, tile: terrain.Tile, out: ^Tile_Layers) -> (has_data: bool) {
@@ -213,6 +216,7 @@ region_tile :: proc(source: ^Region_Source, header: terrain.Header, tile: terrai
 	out.has_colors = tile_colors(source.satellite, source.cover, tile, &out.colors)
 	coast_into_tile(&source.coast, header, tile, out)
 	runways_into_tile(source.runways, header, tile, out)
+	if tile in source.roads { out.roads = roads_sorted(source.roads[tile][:]) }
 	// A runway on a pier.
 	sea := terrain.height_to_sample(header, 0)
 	for &s, i in out.shore { if out.heights[i] != sea { s = max(s, 0) } }
@@ -225,6 +229,7 @@ layers_compress :: proc(layers: ^Tile_Layers) -> (compressed: [terrain.Layer][]u
 	compressed[.Heights] = terrain.heights_compress(&layers.heights, context.temp_allocator) or_return
 	if layers.has_cover { compressed[.Cover] = terrain.cover_compress(&layers.cover, context.temp_allocator) or_return }
 	if layers.has_shore { compressed[.Shore] = terrain.shore_compress(&layers.shore, context.temp_allocator) or_return }
+	if len(layers.roads) > 0 { compressed[.Roads] = terrain.roads_compress(layers.roads, context.temp_allocator) or_return }
 	if layers.has_colors { compressed[.Colors] = terrain.tile_colors_compress(&layers.colors, context.temp_allocator) or_return }
 	return
 }
@@ -399,8 +404,8 @@ info :: proc(path: string, place: []string) -> (ok: bool) {
 					for part, layer in parts { size[layer] += int(part.size) }
 				}
 			}
-			fmt.printfln("Level %2d: a height every %6.0f m, %5d tiles, %6.1f MB, ground cover %6.1f MB, shore %5.1f MB, colors %6.1f MB", level,
-				terrain.level_spacing(u8(level)), count, f64(size[.Heights]) / 1e6, f64(size[.Cover]) / 1e6, f64(size[.Shore]) / 1e6, f64(size[.Colors]) / 1e6)
+			fmt.printfln("Level %2d: a height every %6.0f m, %5d tiles, %6.1f MB, ground cover %6.1f MB, shore %5.1f MB, colors %6.1f MB, roads %5.1f MB", level,
+				terrain.level_spacing(u8(level)), count, f64(size[.Heights]) / 1e6, f64(size[.Cover]) / 1e6, f64(size[.Shore]) / 1e6, f64(size[.Colors]) / 1e6, f64(size[.Roads]) / 1e6)
 		}
 		for tile, parts in region.tiles {
 			if parts[.Airports].size == 0 { continue }

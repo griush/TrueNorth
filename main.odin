@@ -162,6 +162,8 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 	weather_view := new(Weather_View)
 	weather_view.spacing = 100
 	defer free(weather_view)
+	road_view: Road_View
+	defer road_view_destroy(&road_view)
 	clock := clock_create()
 	defer clock_destroy(&clock)
 
@@ -218,7 +220,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 
 		_ = debug_ui.begin(ui, window)
 		if .Flight      in panels { flight_panel(ui, &sim, &ground, &force_view) }
-		if .World       in panels { world_panel(ui, &sim, &ground, weather_view, &clock) }
+		if .World       in panels { world_panel(ui, &sim, &ground, weather_view, &road_view, &clock) }
 		if .Performance in panels { performance_panel(ui, performance) }
 		if .Controls    in panels { controls_panel(ui, controls) }
 		if .Graphics    in panels { graphics_panel(ui, &graphics) }
@@ -315,6 +317,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		gpu.cmd_time(frame.cmd, "Lines")
 		draw_forces(lines, force_view, &sim, &ground, plane)
 		draw_weather(lines, weather_view, &sim, &ground, plane)
+		draw_roads(lines, &road_view, &ground, camera.position)
 		draw_air(lines, force_view, &sim, &ground, wake, plane, dt)
 		debug_draw.draw(lines, frame, scene.screen_depth if scene.screen_depth != {} else scene.depth, camera_matrix(camera, aspect_ratio(frame.size)), camera.position)
 		gpu.cmd_time(frame.cmd, "UI")
