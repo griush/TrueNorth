@@ -267,6 +267,9 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		camera_stay_above(&camera, &ground, sea_state(sim.weather))
 		if !free_camera { camera_aim(&camera, plane) }
 
+		// With a joystick, the desktop thinks that nobody is there, and would lock. But when the plane stands still, that's fine.
+		platform.window_keep_screen_on(window, !sim.stopped && linalg.length(sim.current.velocity) > 1)
+
 		// Our only instruments, as there is no cockpit.
 		title_age += dt
 		if title_age > 0.1 {
