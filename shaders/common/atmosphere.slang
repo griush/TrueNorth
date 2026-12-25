@@ -414,6 +414,47 @@ public float4 surface_light(Frame_Constants *f, float3 color, float3 relative, f
 	return surface_light(f, color, relative, normal, 0);
 }
 
+// What a surface is like, before there is any light on it. This is where rain will make roads darker and as smooth as water.
+public struct Surface {
+	public float3 color;
+	public float3 normal;
+	public float  roughness; // from 0, a mirror, to 1
+	public float  shine;     // how much of it reflects like this at all, from 0 to 1
+};
+
+/*
+The same with a shine, like the one of asphalt towards a low Sun. Its stones are tiny mirrors that face all directions, but mostly up. How
+many of them reflect the Sun to us is the "GGX" curve, and how much light each reflects depends on the angle: at a shallow one nearly all.
+*/
+public float4 surface_light(Frame_Constants *f, Surface surface, float3 relative) {
+	Light  light = light_at(f, relative);
+	float3 up    = up_at(f, relative);
+	if (any(light.sun > 0) && dot(surface.normal, f->sun_direction) > 0) light.sun *= sun_visible(f, relative);
+	float4 result = surface_light(f, light, surface.color, up, surface.normal, 0);
+	if (surface.shine == 0) return result;
+
+	float3 to_us  = -normalize(relative);
+	float  view   = max(dot(surface.normal, to_us), 0.02);
+	float  a      = surface.roughness * surface.roughness;
+	float3 mirror = 0;
+	for (int i = 0; i < 2; i++) {
+		float3 from   = i == 0 ? f->sun_direction : f->moon_direction;
+		float3 bright = i == 0 ? light.sun : light.moon;
+		float  side   = dot(surface.normal, from);
+		if (side <= 0 || all(bright <= 0)) continue;
+		float3 middle = normalize(from + to_us);
+		float  up_    = saturate(dot(surface.normal, middle));
+		float  curve  = up_ * up_ * (a * a - 1) + 1;
+		float  facing = a * a / (PI * curve * curve);
+		float  hidden = 0.5 / max(side * sqrt(view * view * (1 - a * a) + a * a) + view * sqrt(side * side * (1 - a * a) + a * a), 1e-4); // by other stones
+		mirror += bright * side * facing * hidden * (0.04 + 0.96 * pow(1 - saturate(dot(from, middle)), 5));
+	}
+	// And the sky, which is all around.
+	float3 sky = light.sky / PI * (0.04 + max(1 - surface.roughness - 0.04, 0) * pow(1 - view, 5));
+	float3 all_ = result.rgb + (mirror + sky) * surface.shine;
+	return float4(all_, (result.a * dot(result.rgb, 1) + dot(sky, 1) * surface.shine) / max(dot(all_, 1), 1e-20));
+}
+
 // The light that gets to a place, before we know what is there.
 public struct Light {
 	public float3 sun, moon;      // on a surface that faces them, without shadows

@@ -133,6 +133,7 @@ Forest_Block :: struct {
 	drawn_scale: f32,
 	drawn:       gpu.Address,
 	drawn_corner: [2]i32,
+	roads:        gpu.Address,
 }
 
 Forest_Runway :: struct {
@@ -447,6 +448,7 @@ forests_update :: proc(
 				drawn        = tile_address(ground, draw.slot),
 				drawn_corner = {i32(drawn_corner.x), i32(drawn_corner.y)},
 				drawn_scale  = f32(size),
+				roads        = roads_address(ground, ground.loaded[tile]),
 			}
 			blocks += 1
 		}

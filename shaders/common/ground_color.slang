@@ -97,6 +97,7 @@ public struct Ground_Place {
 	public float3 axis_x, axis_y;     // where `at` goes, both level
 	public float3 up;
 	public float  slope;              // how steep it is, in radians. 0 is flat, 0.8 is about 45 degrees, and 1.57 a vertical wall.
+	public float  patches;            // ground_noise(1024)
 	public float  shade;              // from -1, facing the equator and the sun, to 1, facing the pole
 };
 
@@ -133,7 +134,7 @@ public float3 ground_color(
 	Frame_Constants *f, Ground_Place on, float3 satellite, float3 soft, float3 real, float line, Ground_Cover cover,
 	inout float3 normal, out float water
 ) {
-	float patches = ground_noise(f, on.relative, 1024);
+	float patches = on.patches;
 	float sin_latitude = on.up.z; /* 0 at the equator, 1 at the north pole, -1 at the south pole */
 	water = 0;
 

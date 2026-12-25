@@ -215,6 +215,7 @@ region_tile :: proc(source: ^Region_Source, header: terrain.Header, tile: terrai
 	out.has_cover  = tile_cover(source.cover, tile, &out.cover)
 	out.has_colors = tile_colors(source.satellite, source.cover, tile, &out.colors)
 	coast_into_tile(&source.coast, header, tile, out)
+	roads_into_ground(source, header, tile, out)
 	runways_into_tile(source.runways, header, tile, out)
 	if tile in source.roads { out.roads = roads_sorted(source.roads[tile][:]) }
 	// A runway on a pier.

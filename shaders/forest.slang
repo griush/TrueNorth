@@ -17,6 +17,7 @@ import atmosphere;
 import screen;
 import trees;
 import numbers;
+import road_surface;
 
 static const int BLOCK_QUADS = 32; // as in ground.odin
 static const int PER_QUAD    = 3;  // places for trees, both ways: one every 6.4 m
@@ -37,6 +38,7 @@ struct Forest_Block {
 	float         drawn_scale; // how many quads of `drawn` one of ours is
 	Terrain_Tile *drawn;       // what we see there: the same tile, or a part of it with more detail
 	int2          drawn_corner; // where that starts in ours, in its quads
+	Road_Tile    *roads;        // or null
 };
 
 struct Forest_Runway {
@@ -158,6 +160,7 @@ void place_main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
 	                              : ground_at.w + (1 - t.x) * (ground_at.z - ground_at.w) + (1 - t.y) * (ground_at.y - ground_at.w);
 	Tile_Place ground = tile_place(tile, at);
 	if (ground.detail < 0.5) return;
+	if (block->roads != nullptr && is_on_road(block->roads, at, 2.5)) return;
 
 	Tree tree;
 	tree.position = block->center + ground.position + ground.up * (height - 0.1 - steep * 0.3);

@@ -490,3 +490,107 @@ roads_sorted :: proc(list: []terrain.Road) -> []terrain.Road {
 	})
 	return list
 }
+
+/*
+Makes the ground along roads smooth. Satellites measured the top of buildings and trees too, so without this streets would go up and down.
+
+Bumps along a road that are shorter than 100 m or so are not real, as nobody builds roads like that. So each height becomes the lowest one around
+it, and then the highest one of those around it: that removes bumps, but leaves slopes as they are ("morphological opening").
+
+Neighbors must agree about their edge, so this also looks at all roads in the tiles around this one.
+*/
+roads_into_ground :: proc(source: ^Region_Source, header: terrain.Header, tile: terrain.Tile, out: ^Tile_Layers) {
+	if tile.level != terrain.ROADS_LEVEL { return }
+	STEP  :: 10.0 // m
+	BUMP  :: 5    // steps, to both sides
+	LEVEL :: 12.0 // m next to the road that are as high as it is. The closest heights that we store can be 14 m away.
+	FADE  :: 35.0 // m, from there to the ground as it was
+	spacing := terrain.level_spacing(tile.level)
+
+	Sum :: struct { heights, weights, most: f64 }
+	sums := make([]Sum, terrain.STRIDE * terrain.STRIDE, context.temp_allocator)
+	places, points: [dynamic][2]f64 // in samples of this tile, and in meters
+	heights, lowest: [dynamic]f64
+	places.allocator, points.allocator, heights.allocator, lowest.allocator = context.temp_allocator, context.temp_allocator, context.temp_allocator, context.temp_allocator
+
+	last := int(1) << tile.level - 1
+	for y in max(int(tile.y) - 1, 0)..=min(int(tile.y) + 1, last) {
+		for x in max(int(tile.x) - 1, 0)..=min(int(tile.x) + 1, last) {
+			other := terrain.Tile{tile.face, tile.level, u32(x), u32(y)}
+			shift := [2]f64{f64(x) - f64(tile.x), f64(y) - f64(tile.y)} * terrain.QUADS
+			axes  := terrain.road_axes(other) * (terrain.ROAD_STEPS / terrain.QUADS) // from samples to meters
+			back  := linalg.inverse(axes)
+			for road in source.roads[other] {
+				if .Bridge in road.flags || .Tunnel in road.flags { continue }
+				reach := (f64(road.width) / 8 + LEVEL + FADE) / spacing * 1.1
+				near  := false
+				for p in road.points {
+					at  := linalg.array_cast(p.at, f64) * (f64(terrain.QUADS) / terrain.ROAD_STEPS) + shift
+					near ||= at.x > -reach - 80 && at.y > -reach - 80 && at.x < terrain.QUADS + reach + 80 && at.y < terrain.QUADS + reach + 80
+				}
+				if !near { continue }
+
+				clear(&places); clear(&points); clear(&heights); clear(&lowest)
+				on_land := true
+				for p, i in road.points[:len(road.points) - 1] {
+					from := axes * (linalg.array_cast(p.at, f64) * (f64(terrain.QUADS) / terrain.ROAD_STEPS))
+					to   := axes * (linalg.array_cast(road.points[i + 1].at, f64) * (f64(terrain.QUADS) / terrain.ROAD_STEPS))
+					arc  := roads.Arc{from, to, f64(p.bend) / terrain.ROAD_BENDS}
+					steps := max(int(math.round(roads.arc_length(arc) / STEP)), 1)
+					for j in (0 if i == 0 else 1)..=steps {
+						at     := back * roads.arc_point(arc, f64(j) / f64(steps))
+						height := source_height(source.heights, terrain.tile_location(other, at), spacing)
+						on_land &&= !math.is_nan(height)
+						append(&places, at + shift)
+						append(&points, axes * (at + shift))
+						append(&heights, height)
+					}
+				}
+				if !on_land { continue }
+				resize(&lowest, len(heights))
+				around :: proc(list: []f64, i, steps: int) -> []f64 { return list[max(i - steps, 0):min(i + steps + 1, len(list))] }
+				for &h, i in lowest  { h = slice.min(around(heights[:], i, BUMP)) }
+				for &h, i in heights { h = slice.max(around(lowest[:], i, BUMP)) }
+				for _ in 0..<2 {
+					copy(lowest[:], heights[:])
+					for &h, i in heights {
+						// The same number to both sides, or the ends would move up or down.
+						steps := min(3, i, len(heights) - 1 - i)
+						some  := around(lowest[:], i, steps)
+						h = math.sum(some) / f64(len(some))
+					}
+				}
+
+				full := f64(road.width) / 8 + LEVEL
+				for i in 1..<len(places) {
+					low  := linalg.min(places[i - 1], places[i]) - reach
+					high := linalg.max(places[i - 1], places[i]) + reach
+					step := points[i] - points[i - 1]
+					for sy in max(int(math.ceil(low.y)), -terrain.BORDER)..=min(int(math.floor(high.y)), terrain.QUADS + terrain.BORDER) {
+						for sx in max(int(math.ceil(low.x)), -terrain.BORDER)..=min(int(math.floor(high.x)), terrain.QUADS + terrain.BORDER) {
+							from   := axes * [2]f64{f64(sx), f64(sy)} - points[i - 1]
+							along  := clamp(linalg.dot(from, step) / max(linalg.dot(step, step), 1e-6), 0, 1)
+							away   := linalg.length(from - step * along)
+							amount := 1 - math.smoothstep(full, full + FADE, away)
+							if amount <= 0 { continue }
+							sum    := &sums[terrain.sample_index(sx, sy)]
+							weight := amount / math.pow(away + 2, 3)
+							sum.heights += weight * math.lerp(heights[i - 1], heights[i], along)
+							sum.weights += weight
+							sum.most     = max(sum.most, amount)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	sea := terrain.height_to_sample(header, 0)
+	for sum, i in sums {
+		if sum.weights == 0 || out.heights[i] == terrain.NO_DATA || out.heights[i] == sea { continue }
+		before := terrain.sample_to_height(header, out.heights[i])
+		height := math.lerp(before, sum.heights / sum.weights, sum.most)
+		if before > 0 { height = max(height, 0.2) } // still land
+		out.heights[i] = terrain.height_to_sample(header, height)
+	}
+}

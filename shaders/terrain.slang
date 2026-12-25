@@ -11,6 +11,7 @@ import ground_material;
 import noise;
 import waves;
 import bindless;
+import road_surface;
 
 struct Terrain_Constants {
 	Frame_Constants *frame;
@@ -24,7 +25,9 @@ struct Terrain_Constants {
 	float            soft_scale;
 	float2           soft_colors; // where the soft colors of this tile start in `tile_colors`, as in Terrain_Tile
 	float2           real_colors; // and those with details
-	float            real_scale;
+	float            real_scale;  // also for the roads
+	float2           road_corner;
+	Road_Tile       *roads;       // null if there are none
 };
 [[vk::push_constant]] ConstantBuffer<Terrain_Constants> constants;
 
@@ -211,6 +214,33 @@ Ground_Cover cover_at(Frame_Constants *f, Varyings input, float2 dx, float2 dy) 
 	return cover;
 }
 
+// Puts the roads on top of the ground.
+void add_roads(Frame_Constants *f, Varyings input, Ground_Place on, inout Surface surface, inout float water, float town) {
+	float2    at   = constants.road_corner + input.at * constants.real_scale;
+	float     size = constants.real_scale / constants.quad; // `on` counts in quads of 19 m
+	Road_Here road = road_at(constants.roads, at, on.dx * size, on.dy * size, constants.real_scale == 1 ? input.change : 0);
+	if (road.cover == 0 && road.sides == 0) return;
+	Road_Look look = road_look(f, road, on.patches, input.relative);
+
+	// Next to it: a sidewalk in towns, and gravel elsewhere.
+	surface.color = lerp(surface.color, lerp(float3(0.13, 0.115, 0.085), float3(0.17, 0.165, 0.155), town), road.sides * 0.6);
+
+	// Its stones, if we are close enough to see them.
+	const uint MATERIALS[5] = { ASPHALTS, ASPHALTS, ASPHALTS, STONES, SOIL };
+	float3 color  = look.color, normal = normalize(input.normal);
+	float  close  = smoothstep(200, 100, length(input.relative));
+	if (close > 0) {
+		Ground_Sample s = sample_material(f, MATERIALS[look.surface], on.origin, on.at, on.dx, on.dy);
+		color *= lerp(1, s.color, close);
+		normal = normalize(normal - (on.axis_x * s.slope.x + on.axis_y * s.slope.y) * close * 0.7);
+	}
+	surface.color     = lerp(surface.color, color, road.cover);
+	surface.normal    = normalize(lerp(surface.normal, normal, road.cover));
+	surface.roughness = look.roughness;
+	surface.shine     = road.cover;
+	water *= 1 - road.cover;
+}
+
 float3 wet_rock() { return float3(0.06, 0.057, 0.05); }
 static const float WET = 0.45; // how much light wet sand reflects, compared to dry sand
 
@@ -253,6 +283,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 		on.up       = normalize(input.up);
 		on.slope    = slope;
 		on.shade    = shade_at(normal, input.up);
+		on.patches  = ground_noise(f, input.relative, 1024);
 		float3 color = ground_color(f, on, far, soft, real_color(f, input, soft), snow_line(f, point.map), cover, normal, water);
 
 		// Sand next to the sea, darker where waves make it wet. Not in harbors.
@@ -265,7 +296,10 @@ float4 fragment_main(Varyings input) : SV_Target {
 		}
 		// Waves keep the foot of a cliff wet.
 		color *= lerp(1, 0.5, smoothstep(1.6, 0.4, input.height) * smoothstep(12, 6, input.shore) * input.cliff);
-		light = surface_light(f, color, input.relative, normal);
+
+		Surface surface = { color, normal, 1, 0 };
+		if (constants.roads != nullptr) { add_roads(f, input, on, surface, water, dot(cover.amounts, float4(cover.types == TOWN))); }
+		light = surface_light(f, surface, input.relative);
 		if (water > 0) {
 			float3 below = light_below(f, input.relative, 20, 0, false, point);
 			light = lerp(light, float4(water_light(f, input.relative, below, place, place_x, place_y, 0.35, 0, pixel), 0), water);
