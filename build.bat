@@ -3,16 +3,23 @@ rem Like build.sh, for Windows. See there for what each option is for.
 rem Usage: build.bat [release] [run]
 rem        build.bat test
 rem        build.bat terrain            (the generator: build\terrain.exe)
+rem        build.bat packs              (makes the packs in assets\packs again, from assets\models)
 rem        build.bat bundle [--tools]   (build\fsim\: a folder that works anywhere, there is nothing to install)
 setlocal
 cd /d "%~dp0"
 if not exist build\shaders mkdir build\shaders
 
 if "%~1"=="test" (
-	for %%p in (flight earth astronomy terrain airports weather folders) do (
+	for %%p in (flight earth astronomy terrain airports weather vegetation folders pack) do (
 		odin test %%p -collection:forge=forge -out:build/%%~np_test.exe -vet -strict-style || exit /b 1
 	)
 	call forge\build.bat test
+	exit /b
+)
+
+if "%~1"=="packs" (
+	odin build tools/packs -out:build/packs.exe -vet -strict-style -o:speed || exit /b 1
+	build\packs.exe
 	exit /b
 )
 
@@ -70,17 +77,21 @@ exit /b 0
 
 rem What the game reads when it starts, in this folder. Terrain is generated, see the README.
 :make_data
+rem Without Git LFS, git leaves a small text instead of our large files.
+for %%f in (assets\packs\*.pack) do (
+	findstr /b /c:"version https://git-lfs" %%f >nul && (
+		echo %%f is not here yet. Install git-lfs, and then: git lfs install, git lfs pull
+		exit /b 1
+	)
+)
 if not exist %1\devices mkdir %1\devices
 copy /y assets\devices\*.ini %1\devices >nul || exit /b 1
+if not exist %1\packs mkdir %1\packs
+copy /y assets\packs\*.pack %1\packs >nul || exit /b 1
 exit /b 0
 
 rem Makes the file %1, with %flags%. Those are not an argument, because cmd would split -define:BUNDLE=true at the =.
 :build_game
-rem Without Git LFS, git leaves a small text there that says where the file is.
-findstr /b /c:"version https://git-lfs" assets\earth\materials.bin >nul && (
-	echo assets\earth\materials.bin is not here yet. Install git-lfs, and then: git lfs install, git lfs pull
-	exit /b 1
-)
 for %%s in (shaders\*.slang) do (
 	call :compile_shader %%s build\shaders\%%~ns.spv
 	if errorlevel 1 exit /b 1

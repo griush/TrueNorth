@@ -9,15 +9,16 @@ import bindless;
 // Linear colors: half as much light is 0.5, which looks quite bright.
 static const float3 ROCK = float3(0.2, 0.19, 0.17);
 static const float3 SNOW = float3(0.8, 0.8, 0.85);
+static const float3 FOREST_FLOOR = float3(0.05, 0.048, 0.024);
 
 // These multiply the color from the satellite: darker and greener, or brighter and more yellow.
 static const float3 FOREST = float3(0.55, 0.7, 0.6);
 static const float3 DRY    = float3(1.5, 1.35, 1.15);
 
-// The height above which there is snow, in meters. It comes from the weather of the last days, see weather/snow.odin.
-public float snow_line(Frame_Constants *f, Sea_Point point) {
+// The height above which there is snow, in meters. It comes from the weather of the last days, see weather/snow.odin. For `map`, see `map_offset`.
+public float snow_line(Frame_Constants *f, float2 map) {
 	const int2 SIZE = int2(256, 128); // as in snow.odin
-	float2 at   = float2((f->place.x + point.map.x + 180) / 360, (90 - f->place.y - point.map.y) / 180) * SIZE - 0.5;
+	float2 at   = float2((f->place.x + map.x + 180) / 360, (90 - f->place.y - map.y) / 180) * SIZE - 0.5;
 	int2   low  = int2(floor(at));
 	float2 part = at - low;
 	float  line = 0;
@@ -27,6 +28,20 @@ public float snow_line(Frame_Constants *f, Sea_Point point) {
 		line += f->snow[clamp(low.y + o.y, 0, SIZE.y - 1) * SIZE.x + ((low.x + o.x) & (SIZE.x - 1))] * w.x * w.y;
 	}
 	return line + f->snow_shift;
+}
+
+// How much the ground faces the nearest pole: 1 is a wall facing north, in the northern hemisphere.
+public float shade_at(float3 normal, float3 up) {
+	float3 pole = float3(0, 0, up.z > 0 ? 1 : -1);
+	return dot(normal, normalize(pole - up * dot(pole, up)));
+}
+
+/*
+How much snow there is, from 0 to 1. No snow line is perfectly level: it's lower in the shade, and a bit random. At the equator the Sun is
+overhead, so no side is in the shade. For `line` see `snow_line`, for `shade` see `shade_at`, and `patches` is ground_noise(1024).
+*/
+public float snow_amount_at(float line, float height, float shade, float sin_latitude, float patches) {
+	return smoothstep(line - 100, line + 100, height + shade * 350 * abs(sin_latitude) + patches * 120);
 }
 
 // What the land around here looks like from space, without snow. One pixel of it is about 7 km.
@@ -54,12 +69,12 @@ struct Look {
 	float  snow;  // how white it gets in winter
 };
 
-public static const uint TREES = 1, CROPS = 4, TOWN = 5, WATER = 8;
+public static const uint TREES = 1, CROPS = 4, TOWN = 5, WATER = 8, MANGROVES = 10;
 
 // In the order of Cover in terrain/cover.odin.
 static const Look LOOKS[12] = {
 	{ float3(0.09,  0.08,  0.04),  GRASSES,   1.0,  1.0  }, // unknown
-	{ float3(0.022, 0.036, 0.013), CANOPY,  0.35, 0.55 }, // trees
+	{ float3(0.022, 0.036, 0.013), SHRUBS,  0.35, 0.55 }, // trees
 	{ float3(0.065, 0.062, 0.027), SHRUBS,  0.6,  0.85 }, // shrubs
 	{ float3(0.075, 0.085, 0.034), GRASSES,   0.8,  1.0  }, // grass
 	{ float3(0.09,  0.08,  0.04),  GRASSES,   0.8,  1.0  }, // crops: see `field_color`
@@ -68,7 +83,7 @@ static const Look LOOKS[12] = {
 	{ SNOW,                        SNOWY,   0.8,  1.0  }, // snow
 	{ float3(0.03,  0.04,  0.03),  GRASSES,   0.3,  0.0  }, // water: see `water_light`
 	{ float3(0.05,  0.062, 0.026), GRASSES,   0.5,  1.0  }, // wetland
-	{ float3(0.02,  0.036, 0.016), CANOPY,  0.4,  1.0  }, // mangroves
+	{ float3(0.02,  0.036, 0.016), SHRUBS,  0.4,  1.0  }, // mangroves
 	{ float3(0.1,   0.095, 0.055), SHRUBS,  0.9,  1.0  }, // moss
 };
 
@@ -122,10 +137,7 @@ public float3 ground_color(
 	float sin_latitude = on.up.z; /* 0 at the equator, 1 at the north pole, -1 at the south pole */
 	water = 0;
 
-	/* no snow line is perfectly level: it's lower in the shade, and a bit random */
-	/* at the equator the sun is overhead, so no side is in the shade */
-	float snow_height = on.height + on.shade * 350 * abs(sin_latitude) + patches * 120;
-	float t_height = smoothstep(line - 100, line + 100, snow_height);
+	float t_height = snow_amount_at(line, on.height, on.shade, sin_latitude, patches);
 	float t_slope = smoothstep(0.4, 0.9, on.slope + patches * 0.06);
 
 	/* the satellite knows the real color, but not the details, so we make those up */
@@ -158,6 +170,14 @@ public float3 ground_color(
 			Look   look     = LOOKS[min(type, 11)];
 			uint   material = look.material;
 			float3 own      = look.color;
+			float  white    = look.snow;
+			if (type == TREES || type == MANGROVES) {
+				/* the floor below the trees. Further away there are fewer trees, so there it has their color. */
+				float away = f->forests->reach > 0 ? length(on.relative) / f->forests->reach : 1;
+				float far  = smoothstep(0.1, 0.45, away);
+				own   = lerp(FOREST_FLOOR, own, far);
+				white = lerp(0.9, white, far);
+			}
 			if (type == CROPS) { own = field_color(f, on, summer, material); }
 			own = type == TOWN ? lerp(own, real, 0.9) : lerp(own, soft, f->tint * (type == CROPS ? 0.6 : 1));
 
@@ -168,7 +188,7 @@ public float3 ground_color(
 			bumps += s.slope * w * (type == TOWN ? 0.3 : 1);
 			ground_height += s.height * w;
 			rock  += look.rock * w;
-			snow  += look.snow * w;
+			snow  += white * w;
 			total += w;
 		}
 		color /= total;

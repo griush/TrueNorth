@@ -55,7 +55,7 @@ Part_Group :: enum { Ground, Sky, Sea, Picture, Other }
 
 @(rodata)
 PART_GROUPS := [Part_Group][]string{
-	.Ground  = {"Terrain", "Runways", "Shadows"},
+	.Ground  = {"Terrain", "Runways", "Forests", "Models", "Shadows"},
 	.Sky     = {"Clouds", "Air", "Sky", "Stars"},
 	.Sea     = {"Waves", "Sea"},
 	.Picture = {"Edges", "Bloom", "Picture"},

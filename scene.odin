@@ -98,6 +98,7 @@ Frame_Constants :: struct {
 	noise:            u32,
 	tile_colors:      u32,
 	materials:        gpu.Address,
+	forests:          gpu.Address,
 	tint:             f32,
 }
 
@@ -138,6 +139,7 @@ Scene :: struct {
 	frame_constants:    [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
 	plane_vertices:     [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
 	shadows:            Shadow_Maps,
+	forests:            Forest_Renderer,
 	sea:                Sea_Renderer,
 	air:                Air_Renderer,
 	clouds:             Cloud_Renderer,
@@ -151,7 +153,7 @@ Scene :: struct {
 }
 
 // Nothing to clean up on errors: destroying the device takes care of it.
-scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format) -> (scene: Scene, err: gpu.Error) {
+scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format, models: ^Models) -> (scene: Scene, err: gpu.Error) {
 	scene.device = device
 
 	desc := gpu.Pipeline_Desc{
@@ -198,8 +200,9 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format) -> (scene: 
 	scene.moon = moon_create(device) or_return
 
 	scene.noise = noise_create(device) or_return
-	scene.materials = materials_create(device) or_return
+	scene.materials = materials_create(device, models) or_return
 	shadows_create(&scene.shadows, device) or_return
+	forests_create(&scene.forests, device, models) or_return
 	sea_create(&scene.sea, device) or_return
 	air_create(&scene.air, device) or_return
 	clouds_create(&scene.clouds, device) or_return
@@ -227,6 +230,8 @@ Scene_View :: struct {
 	jumped:            bool, // somewhere else, since the last frame
 	clouds:            Cloud_View,
 	sea:               Sea_State,
+	models:            ^Models,
+	model_version:     int, // see models_draw
 	snow:              ^weather.Snow,
 	snow_shift:        f64, // m, how much higher it starts than that says
 }
@@ -297,6 +302,9 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	sun := linalg.normalize(astronomy.sun_position(view.time) - camera.position)
 	constants.shadows = shadows_draw(&scene.shadows, ground, frame, camera, sun, plane_constants, plane, view.graphics)
 
+	gpu.cmd_time(cmd, "Forests")
+	constants.forests = forests_update(&scene.forests, view.models, ground, frame, frame_address, camera, sun, view.graphics, view.jumped)
+
 	gpu.cmd_time(cmd, "Waves")
 	constants.sea = sea_update(&scene.sea, frame, constants, camera, view.time, view.sea, view.dt)
 
@@ -313,6 +321,12 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	gpu.cmd_set_pipeline(cmd, scene.plane_pipeline)
 	gpu.cmd_push_constants(cmd, &plane_constants)
 	gpu.cmd_draw(cmd, plane.solid)
+
+	gpu.cmd_time(cmd, "Models")
+	models_draw(view.models, cmd, frame_address, camera, view.model_version)
+
+	gpu.cmd_time(cmd, "Forests")
+	forests_draw(&scene.forests, view.models, cmd, frame_address, frame.index)
 
 	gpu.cmd_time(cmd, "Terrain")
 	ground_draw(ground, cmd, frame_address, camera, aspect_ratio(frame.size))

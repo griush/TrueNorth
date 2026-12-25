@@ -23,10 +23,12 @@ Quality :: struct {
 	terrain_detail:  f64, // how far away it still has small triangles: 1 is normal
 	terrain_shadows: bool,
 	plane_shadows:   bool,
+	forests:         f64, // how far away there are trees: 1 is normal, and 0 is none
+	tree_shadows:    bool,
 	antialias:       bool,
 	show_bloom:      bool,
 }
-QUALITY_NORMAL :: Quality{terrain_detail = 1, terrain_shadows = true, plane_shadows = true, antialias = true, show_bloom = true}
+QUALITY_NORMAL :: Quality{terrain_detail = 1, terrain_shadows = true, plane_shadows = true, forests = 1, tree_shadows = true, antialias = true, show_bloom = true}
 
 // Of the world, compared to the window. Text and lines are always sharp.
 Resolution :: enum { Full, High, Medium, Low, Half }
@@ -84,9 +86,11 @@ graphics_panel :: proc(ui: ^debug_ui.State, g: ^Graphics) {
 		if .ACTIVE in mu.header(ctx, "Quality", {.EXPANDED}) {
 			debug_ui.dropdown(ui, "Resolution", &g.resolution, RESOLUTION_NAMES)
 			debug_ui.slider(ui, "Terrain detail", &g.terrain_detail, 0.5, 1.5, "%.2f x")
+			debug_ui.slider(ui, "Forests", &g.forests, 0, 2, "%.2f x")
 			mu.layout_row(ctx, {-1})
 			mu.checkbox(ctx, "Shadows of the terrain", &g.terrain_shadows)
 			mu.checkbox(ctx, "Shadow of the plane",    &g.plane_shadows)
+			mu.checkbox(ctx, "Shadows of trees",       &g.tree_shadows)
 			mu.checkbox(ctx, "Smooth edges (anti-aliasing)", &g.antialias)
 			mu.checkbox(ctx, "Glow around lights (bloom)",   &g.show_bloom)
 		}

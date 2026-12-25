@@ -12,7 +12,7 @@ static const float3 WATER = float3(0.012, 0.035, 0.06);
 static const float3 LAKE  = float3(0.014, 0.034, 0.036); // and rivers: a bit greener
 
 // Longitude and latitude of a point on the sea, in degrees relative to the camera.
-float2 map_offset(Frame_Constants *f, float3 relative) {
+public float2 map_offset(Frame_Constants *f, float3 relative) {
 	float3 p     = relative + f->local_up * f->height; // from the point at sea level below the camera
 	float  east  = dot(p, f->east);
 	float  away  = dot(p, f->from_axis);

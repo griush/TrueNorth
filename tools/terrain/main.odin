@@ -37,7 +37,7 @@ USAGE :: `Makes terrain for fsim from Copernicus heights, ESA WorldCover ground 
 		Makes assets/earth/airports.txt, the list of all airports that is built into the game. Only in the source code folder.
 
 	terrain materials
-		Makes assets/earth/materials.bin, what the ground looks like up close. Only in the source code folder.
+		Makes assets/packs/ground.pack, what the ground looks like up close. Only in the source code folder.
 
 	terrain info <file> [<latitude> <longitude>]
 		Shows what is in a region file, and the height and ground cover of a place.

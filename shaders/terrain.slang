@@ -5,41 +5,12 @@ import frame;
 import exposure;
 import atmosphere;
 import sea;
+import tile;
 import ground_color;
 import ground_material;
 import noise;
 import waves;
 import bindless;
-
-// As in terrain/tile.odin.
-static const int QUADS   = 256;
-static const int SAMPLES = QUADS + 1;
-static const int BORDER  = 1;
-static const int STRIDE  = SAMPLES + 2 * BORDER;
-static const uint NO_DATA = 0xFFFF;
-
-static const int POINTS         = 17; // per side of the grid of exact positions
-static const int COVER_BORDER   = 2; // as in terrain/cover.odin
-static const int COVER_STRIDE   = QUADS * 2 + 1 + 2 * COVER_BORDER;
-
-static const int QUADS_PER_CELL = QUADS / (POINTS - 1);
-
-// Must match Terrain_Tile in ground.odin.
-struct Terrain_Tile {
-	// Calculating where each vertex is needs f64, which is slow on a GPU. So the CPU does that for a few points
-	// at sea level, relative to the center of the tile, and we fill in the rest.
-	float3 positions[POINTS * POINTS];
-	float3 ups[POINTS * POINTS];
-	float  height_offset;
-	float  height_scale;
-	float  skirt;         // meters
-	float  spacing;       // meters between heights
-	float2 colors;        // the corner of its colors in the texture `tile_colors`, in pixels. Negative if it has none.
-	float  detail[POINTS * POINTS]; // from 0 at the edge of a region to 1 well inside it
-	uint   heights[(STRIDE * STRIDE + 1) / 2]; // two u16 in each
-	uint   cover[(COVER_STRIDE * COVER_STRIDE + 3) / 4]; // four u8 in each, see terrain/cover.odin
-	uint   shore[(STRIDE * STRIDE + 3) / 4];   // four i8 in each, see terrain/shore.odin
-};
 
 struct Terrain_Constants {
 	Frame_Constants *frame;
@@ -69,19 +40,6 @@ struct Varyings {
 	float  change   : CHANGE;   // from 0 to 1, how much it looks like the parent
 };
 
-uint sample(Terrain_Tile *tile, int2 at) {
-	uint i    = (at.y + BORDER) * STRIDE + at.x + BORDER;
-	uint pair = tile->heights[i / 2];
-	return (i & 1) != 0 ? pair >> 16 : pair & 0xFFFF;
-}
-
-// Meters to the coast.
-float shore_at(Terrain_Tile *tile, int2 at) {
-	uint i = (at.y + BORDER) * STRIDE + at.x + BORDER;
-	int  s = int(tile->shore[i / 4] << (24 - i % 4 * 8)) >> 24;
-	return (s + 0.5) * tile->spacing / 8;
-}
-
 /*
 Nobody measured the bottom of the sea for us, so it only depends on how far the coast is. Below 11 m you can't see it anyway.
 
@@ -102,11 +60,6 @@ float bottom_at(Terrain_Tile *tile, int2 at, float shore) {
 		if (count > 0) depth = -shore * slope / count;
 	}
 	return -min(depth, 13);
-}
-
-float height_or(Terrain_Tile *tile, int2 at, float otherwise) {
-	uint s = sample(tile, at);
-	return s == NO_DATA ? otherwise : tile->height_offset + tile->height_scale * s;
 }
 
 // The height of the parent at our place `at`. It has half of our points, so the others are in the middle of 2 or 4 of its.
@@ -133,24 +86,14 @@ Varyings terrain_vertex(uint index, bool below_water) {
 		return output;
 	}
 
-	int2   cell = min(at / QUADS_PER_CELL, POINTS - 2);
-	float2 t    = float2(at - cell * QUADS_PER_CELL) / QUADS_PER_CELL;
-	int    i    = cell.y * POINTS + cell.x;
-	float3 a = tile->positions[i],          b = tile->positions[i + 1];
-	float3 c = tile->positions[i + POINTS], d = tile->positions[i + POINTS + 1];
-	float3 up   = normalize(lerp(lerp(tile->ups[i], tile->ups[i + 1], t.x), lerp(tile->ups[i + POINTS], tile->ups[i + POINTS + 1], t.x), t.y));
-	float3 base = lerp(lerp(a, b, t.x), lerp(c, d, t.x), t.y);
-
-	// Between those points the Earth bulges above the straight line, by up to 8 km for the largest tiles.
-	float2 squared = float2(lerp(dot(b - a, b - a), dot(d - c, d - c), t.y), lerp(dot(c - a, c - a), dot(d - b, d - b), t.x));
-	float2 bulge   = t * (1 - t) * squared / (2 * EARTH_RADIUS);
+	Tile_Place place = tile_place(tile, at);
+	float3     up    = place.up;
 	float height = height_or(tile, at, 0);
 	float shore  = shore_at(tile, at);
 	float drop   = is_skirt ? tile->skirt : 0;
 
 	// How the surface moves for one step in x and y. The normal is at right angles to both.
-	float3 step_x = lerp(b - a, d - c, t.y) / QUADS_PER_CELL;
-	float3 step_y = lerp(c - a, d - b, t.x) / QUADS_PER_CELL;
+	float3 step_x = place.step_x, step_y = place.step_y;
 	// Those are straight lines between the points. Without this, light would show the cells on large, curved tiles.
 	step_x -= up * dot(step_x, up);
 	step_y -= up * dot(step_y, up);
@@ -161,7 +104,7 @@ Varyings terrain_vertex(uint index, bool below_water) {
 	slope.y = (height_or(tile, at + int2(0, 1), height) - height_or(tile, at - int2(0, 1), height)) / 2;
 
 	// Become like the parent before it takes our place, or mountains would jump.
-	float change = smoothstep(0.7, 1, length(constants.center + base) / constants.switch_distance);
+	float change = smoothstep(0.7, 1, length(constants.center + place.position) / constants.switch_distance);
 	if (change > 0) {
 		float  h = parent_height(at, height);
 		float2 s;
@@ -178,13 +121,13 @@ Varyings terrain_vertex(uint index, bool below_water) {
 	step_x += up * slope.x;
 	step_y += up * slope.y;
 
-	output.relative = constants.center + base + up * (bulge.x + bulge.y + height - drop);
+	output.relative = constants.center + place.position + up * (height - drop);
 	output.position = mul(constants.frame->camera, float4(output.relative, 1));
 	output.normal   = normalize(cross(step_x, step_y));
 	output.up       = up;
 	output.height   = height;
 	output.at       = at;
-	output.detail   = lerp(lerp(tile->detail[i], tile->detail[i + 1], t.x), lerp(tile->detail[i + POINTS], tile->detail[i + POINTS + 1], t.x), t.y);
+	output.detail   = place.detail;
 	output.shore    = shore;
 	output.change   = change;
 	return output;
@@ -193,11 +136,7 @@ Varyings terrain_vertex(uint index, bool below_water) {
 [shader("vertex")]
 Varyings vertex_main(uint index : SV_VulkanVertexID) { return terrain_vertex(index, true); }
 
-uint cover_type(int2 at) {
-	at = clamp(at + COVER_BORDER, 0, COVER_STRIDE - 1);
-	uint i = at.y * COVER_STRIDE + at.x;
-	return (constants.tile->cover[i / 4] >> (i % 4 * 8)) & 0xFF;
-}
+uint cover_type(int2 at) { return cover_type(constants.tile, at); }
 
 // The color that satellites see, at a place in the texture with those of all tiles. See Tile_Colors in terrain/colors.odin.
 float3 tile_color(Frame_Constants *f, float2 at) {
@@ -280,10 +219,6 @@ float4 fragment_main(Varyings input) : SV_Target {
 		float3 normal = normalize(input.normal);
 		float  slope  = acos(clamp(dot(normal, normalize(input.up)), -1, 1));
 
-		// How much it faces the nearest pole: 1 is a wall facing north, in the northern hemisphere.
-		float3 pole  = float3(0, 0, input.up.z > 0 ? 1 : -1);
-		float  shade = dot(normal, normalize(pole - input.up * dot(pole, input.up)));
-
 		Ground_Cover cover = cover_at(f, input, dx, dy);
 		float water  = 0;
 		float3 far   = satellite_color(f, point);
@@ -302,8 +237,8 @@ float4 fragment_main(Varyings input) : SV_Target {
 		on.axis_y   = normalize(input.axis_y);
 		on.up       = normalize(input.up);
 		on.slope    = slope;
-		on.shade    = shade;
-		float3 color = ground_color(f, on, far, soft, real_color(f, input, soft), snow_line(f, point), cover, normal, water);
+		on.shade    = shade_at(normal, input.up);
+		float3 color = ground_color(f, on, far, soft, real_color(f, input, soft), snow_line(f, point.map), cover, normal, water);
 
 		// Sand next to the sea, darker where waves make it wet. Not in harbors.
 		float town  = dot(cover.amounts, float4(cover.types == TOWN));

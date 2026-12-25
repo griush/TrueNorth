@@ -1,0 +1,230 @@
+package pack
+
+import "core:math"
+import "core:math/linalg"
+import "core:mem"
+import "core:os"
+import "core:strings"
+import "core:testing"
+
+@(private="file") PATH   :: #directory + "../assets/packs/trees.pack"
+@(private="file") GROUND :: #directory + "../assets/packs/ground.pack"
+
+// Everything in the pack of the game can be read, and refers to something that exists.
+@(test)
+test_trees :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	pack, err := open(PATH)
+	if !testing.expect_value(t, err, nil) { return }
+	defer close(&pack)
+
+	models := 0
+	for e in pack.entries {
+		testing.expect(t, len(text(pack, e.name)) > 0)
+		testing.expect(t, len(text(pack, e.notice)) > 0)
+		if e.kind != .Model { continue }
+		models += 1
+
+		model, model_err := read_model(pack, e.id)
+		if !testing.expect_value(t, model_err, nil) { continue }
+		defer delete(model.data)
+		testing.expect(t, abs(model.low.z) < 0.3)                    // stands on the ground
+		testing.expect(t, model.size.z > 13 && model.size.z < 22)
+		testing.expect_value(t, len(model.versions), 3)
+
+		last := max(u32)
+		for v in model.versions {
+			count: u32
+			for p in model.parts[v.first_part:][:v.part_count] {
+				count += p.index_count
+				material, material_err := read_material(pack, p.material)
+				testing.expect_value(t, material_err, nil)
+				testing.expect_value(t, pack.entries[pack.by_id[material.color]].kind,  Kind.Texture)
+				if material.cut == 0 { testing.expect_value(t, pack.entries[pack.by_id[material.normal]].kind, Kind.Texture) }
+			}
+			testing.expect(t, count < last && count > 0)
+			last = count
+		}
+		free_all(context.temp_allocator)
+	}
+	testing.expect_value(t, models, 7)
+}
+
+@(test)
+test_textures :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	for path in ([]string{PATH, GROUND}) {
+		pack, err := open(path)
+		if !testing.expect_value(t, err, nil) { return }
+		defer close(&pack)
+		for e in pack.entries {
+			if e.kind != .Texture { continue }
+			texture, texture_err := read_texture(pack, e.id)
+			testing.expect_value(t, texture_err, nil)
+			delete(texture.data)
+			free_all(context.temp_allocator)
+		}
+	}
+}
+
+@(private="file")
+temporary_path :: proc(t: ^testing.T, pattern: string) -> string {
+	file, err := os.create_temp_file("", pattern)
+	testing.expect_value(t, err, nil)
+	path := strings.clone(os.name(file), context.temp_allocator)
+	os.close(file)
+	return path
+}
+
+// What is in a pack stays exactly the same when it's written again, and more can be added.
+@(test)
+test_copy :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	old, err := open(GROUND)
+	if !testing.expect_value(t, err, nil) { return }
+	defer close(&old)
+
+	b := builder_create()
+	defer builder_destroy(&b)
+	testing.expect_value(t, builder_add_pack(&b, old), nil)
+	material := Material{average = {1, 2, 3}, repeats = 4}
+	added, add_err := builder_add(&b, .Material, "new", "nobody", mem.ptr_to_bytes(&material), 4)
+	testing.expect_value(t, add_err, nil)
+	testing.expect(t, added not_in old.by_id)
+
+	path := temporary_path(t, "fsim-*.pack")
+	defer os.remove(path)
+	testing.expect_value(t, builder_write(&b, path), nil)
+	copied, copy_err := open(path)
+	if !testing.expect_value(t, copy_err, nil) { return }
+	defer close(&copied)
+	testing.expect_value(t, len(copied.entries), len(old.entries) + 1)
+	for e in old.entries {
+		c := copied.entries[copied.by_id[e.id]]
+		testing.expect_value(t, text(copied, c.name), text(old, e.name))
+		testing.expect_value(t, text(copied, c.notice), text(old, e.notice))
+		testing.expect_value(t, text(copied, c.tags), text(old, e.tags))
+		before, before_err := _read(old, e, context.temp_allocator)
+		after, after_err   := _read(copied, c, context.temp_allocator)
+		testing.expect(t, before_err == nil && after_err == nil && string(before) == string(after))
+	}
+	id, found := find(copied, .Material, "new")
+	testing.expect(t, found && id == added)
+	read, read_err := read_material(copied, id)
+	testing.expect_value(t, read_err, nil)
+	testing.expect_value(t, read, material)
+}
+
+// Files that can't become a model say why, and never crash.
+@(test)
+test_broken_gltf :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	try :: proc(t: ^testing.T, content, expected: string, loc := #caller_location) {
+		path := temporary_path(t, "fsim-*.gltf")
+		defer os.remove(path)
+		_ = os.write_entire_file(path, content)
+		b := builder_create()
+		defer builder_destroy(&b)
+		problem, _ := add_gltf(&b, path).?
+		testing.expectf(t, strings.contains(problem, expected), "%q instead of %q", problem, expected, loc = loc)
+		testing.expect_value(t, len(b.entries), 0, loc)
+	}
+	START :: `{"asset": {"copyright": "me"}, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}], `
+	try(t, "", "not a glTF")
+	try(t, "hello", "not a glTF")
+	try(t, "glTF", "not a glTF")
+	try(t, "glTF\x02\x00\x00\x00\xff\xff\xff\xff\xff\xff\xff\xffJSON", "not complete")
+	try(t, "{}", "nothing in it")
+	try(t, `{"extensionsRequired": ["KHR_draco_mesh_compression"]}`, "KHR_draco_mesh_compression")
+	try(t, `{"buffers": [{"uri": "../secret", "byteLength": 1}]}`, "another folder")
+	try(t, `{"buffers": [{"uri": "%2e%2e/secret", "byteLength": 1}]}`, "another folder")
+	try(t, `{"buffers": [{"uri": "/etc/hostname", "byteLength": 1}]}`, "another folder")
+	try(t, `{"buffers": [{"uri": "data:;base64,AAAA", "byteLength": 4}]}`, "not complete")
+	try(t, `{"scenes": [{"nodes": [7]}]}`, "broken")
+	try(t, `{"scenes": [{"nodes": [0]}], "nodes": [{"children": [0]}]}`, "broken")
+	try(t, START + `"meshes": [{"primitives": [{"mode": 1}]}]}`, "only triangles")
+	try(t, START + `"meshes": [{"primitives": [{}]}]}`, "no material")
+	MATERIAL :: START + `"materials": [{"name": "m", "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}], "meshes": [{"primitives": [` +
+		`{"material": 0, "attributes": {"POSITION": 0, "TEXCOORD_0": 0}}]}], `
+	try(t, MATERIAL + `"accessors": []}`, "vertices are broken")
+	try(t, MATERIAL + `"buffers": [{"uri": "data:;base64,AAAA", "byteLength": 3}], "bufferViews": [{"buffer": 0, "byteLength": 3}],` +
+		`"accessors": [{"bufferView": 0, "componentType": 5126, "count": 1000, "type": "VEC3"}]}`, "vertices are broken")
+}
+
+// A wavy square: fewer triangles, but the same shape and outline.
+@(test)
+test_simplify :: proc(t: ^testing.T) {
+	N :: 40
+	points: [(N + 1) * (N + 1)][3]f32
+	for &p, i in points {
+		x, y := f32(i % (N + 1)) / N, f32(i / (N + 1)) / N
+		p = {x, y, 0.05 * math.sin(x * 6)}
+	}
+	corners := make([dynamic]Corner)
+	defer delete(corners)
+	for i in 0..<N * N {
+		a := u32(i / N * (N + 1) + i % N)
+		for point in ([]u32{a, a + 1, a + N + 2, a, a + N + 2, a + N + 1}) { append(&corners, Corner{point, {0, 0, 1}, points[point].xy}) }
+	}
+	simple := _simplify({0, points[:], corners[:]}, 200)
+	defer delete(simple.corners)
+	testing.expect(t, len(simple.corners) / 3 <= 200 && len(simple.corners) / 3 > 100)
+
+	area: f32
+	for c, i in simple.corners {
+		testing.expect(t, linalg.length(c.uv - points[c.point].xy) < 1e-6) // images stay where they were
+		if i % 3 == 0 {
+			a, b, d := points[c.point], points[simple.corners[i + 1].point], points[simple.corners[i + 2].point]
+			up := linalg.cross(b - a, d - a).z / 2
+			testing.expect(t, up > 0) // nothing turned over
+			area += up
+		}
+	}
+	testing.expectf(t, abs(area - 1) < 0.002, "seen from above, the area is %v", area)
+}
+
+// Files from other people can be broken in any way. That must be an error, and never a crash.
+@(test)
+test_broken :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	bytes, read_err := os.read_entire_file(PATH, context.allocator)
+	if !testing.expect_value(t, read_err, nil) { return }
+	defer delete(bytes)
+
+	try :: proc(t: ^testing.T, bytes: []u8, loc := #caller_location) -> Error {
+		path := temporary_path(t, "fsim-*.pack")
+		defer os.remove(path)
+		testing.expect_value(t, os.write_entire_file(path, bytes), nil, loc)
+		pack, err := open(path)
+		if err == nil { close(&pack) }
+		return err
+	}
+	testing.expect_value(t, try(t, bytes[:10]), Pack_Error.Not_A_Pack)
+	testing.expect_value(t, try(t, bytes[:len(bytes) - 100]), Pack_Error.Corrupt)
+
+	header := (^Header)(raw_data(bytes))
+	good   := header^
+	header.magic = "nope"
+	testing.expect_value(t, try(t, bytes), Pack_Error.Not_A_Pack)
+	header^ = good
+	header.version += 1
+	testing.expect_value(t, try(t, bytes), Pack_Error.Wrong_Version)
+	header^ = good
+	header.index_offset = max(u64)
+	testing.expect_value(t, try(t, bytes), Pack_Error.Corrupt)
+	header^ = good
+	header.entry_count = max(u32)
+	testing.expect_value(t, try(t, bytes), Pack_Error.Corrupt)
+	header^ = good
+
+	entries := mem.slice_data_cast([]Entry, bytes[header.index_offset:][:int(header.entry_count) * size_of(Entry)])
+	entry := entries[1]
+	entries[1].id = entries[0].id
+	testing.expect_value(t, try(t, bytes), Pack_Error.Corrupt)
+	entries[1] = entry
+	entries[1].name.size = max(u32)
+	testing.expect_value(t, try(t, bytes), Pack_Error.Corrupt)
+	entries[1] = entry
+	entries[1].offset = max(u64)
+	testing.expect_value(t, try(t, bytes), Pack_Error.Corrupt)
+}

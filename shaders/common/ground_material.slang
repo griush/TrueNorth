@@ -5,15 +5,15 @@ import bindless;
 import numbers;
 
 /*
-What the ground is made of, up close. See terrain/materials.odin.
+What the ground is made of, up close. See tools/terrain/materials.odin.
 
 A texture of 2 m that repeats looks like a floor of tiles from a plane, and further away it's only its average color. So we never look at it
 from far: when its pixels would get smaller than those of the screen, we use a version that is 4 times as large, and then 16 times...
 Stones become rocks, and there is always detail of the size that you can see. Most materials look alike at every scale, as nature does.
 */
 
-// As in terrain/materials.odin.
-public static const uint CANOPY = 0, GRASSES = 1, SHRUBS = 2, ROCKS = 3, SOIL = 4, STONES = 5, SAND = 6, SNOWY = 7, ASPHALTS = 8;
+// As in materials.odin.
+public static const uint GRASSES = 0, SHRUBS = 1, ROCKS = 2, SOIL = 3, STONES = 4, SAND = 5, SNOWY = 6, ASPHALTS = 7;
 
 public struct Ground_Sample {
 	public float3 color;  // compared to its average: 1 is the same

@@ -387,7 +387,6 @@ ground_normal :: proc(ground: ^Ground, position: [3]f64) -> [3]f64 {
 	return linalg.normalize(axes.up - axes.east * east / (2 * DISTANCE) - axes.north * north / (2 * DISTANCE))
 }
 
-@(private="file")
 tile_address :: proc(ground: ^Ground, slot: int) -> gpu.Address {
 	return gpu.buffer_address(ground.device, ground.buffer) + gpu.Address(slot * size_of(Terrain_Tile))
 }
@@ -419,18 +418,29 @@ terrain_constants :: proc(ground: ^Ground, frame: gpu.Address, slot: int, center
 	return constants
 }
 
-ground_draw :: proc(ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Address, camera: Camera, aspect: f64) {
-	gpu.cmd_set_pipeline(cmd, ground.pipeline)
-
-	// "Frustum culling": skip what is completely outside of what the camera sees.
+// The sides of what the camera sees, pointing outwards. For "frustum culling": skipping what is completely outside of them.
+view_planes :: proc(camera: Camera, aspect: f64) -> [4][3]f64 {
 	axes   := camera_axes(camera)
 	extent := camera_extent(camera, aspect)
-	planes := [4][3]f64{ // the sides of the view, pointing outwards
+	return {
 		linalg.normalize( axes.right - axes.forward * extent.x),
 		linalg.normalize(-axes.right - axes.forward * extent.x),
 		linalg.normalize( axes.up    - axes.forward * extent.y),
 		linalg.normalize(-axes.up    - axes.forward * extent.y),
 	}
+}
+
+visible :: proc(around: Sphere, camera: [3]f64, planes: [4][3]f64) -> bool {
+	for plane in planes {
+		if linalg.dot(around.center - camera, plane) > around.radius { return false }
+	}
+	return true
+}
+
+ground_draw :: proc(ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Address, camera: Camera, aspect: f64) {
+	gpu.cmd_set_pipeline(cmd, ground.pipeline)
+
+	planes := view_planes(camera, aspect)
 
 	// The Earth itself hides everything beyond the horizon. Measured in angles, as seen from its center.
 	camera_radius := linalg.length(camera.position)
@@ -438,12 +448,6 @@ ground_draw :: proc(ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Addres
 	HIGHEST       :: 9000 // m, Mount Everest
 	beyond := math.acos(min(earth.POLE_RADIUS / camera_radius, 1)) + math.acos(f64(earth.POLE_RADIUS) / (earth.EQUATOR_RADIUS + HIGHEST))
 
-	visible :: proc(around: Sphere, camera: [3]f64, planes: [4][3]f64) -> bool {
-		for plane in planes {
-			if linalg.dot(around.center - camera, plane) > around.radius { return false }
-		}
-		return true
-	}
 	for draw in ground.draws {
 		slot   := &ground.slots[draw.slot]
 		around := slot.quadrants[draw.quadrant]

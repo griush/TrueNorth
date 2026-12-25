@@ -18,7 +18,7 @@ import "forge:platform"
 
 FSIM_VERSION :: "0.1.0"
 
-Panel :: enum { Flight, World, Performance, Controls, Graphics, Airports }
+Panel :: enum { Flight, World, Performance, Controls, Graphics, Airports, Models }
 
 @(rodata)
 PANEL_KEYS := [Panel]platform.Key{
@@ -28,6 +28,7 @@ PANEL_KEYS := [Panel]platform.Key{
 	.Controls    = .F4,
 	.Graphics    = .F5,
 	.Airports    = .F6,
+	.Models      = .F7,
 }
 
 // For keyboards where some of those keys do something else.
@@ -39,6 +40,7 @@ PANEL_NUMBERS := [Panel]platform.Key{
 	.Controls    = .Num_4,
 	.Graphics    = .Num_5,
 	.Airports    = .Num_6,
+	.Models      = .Num_7,
 }
 
 // Set by the build when it makes a bundle, for players.
@@ -127,7 +129,13 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 	}) or_return
 	defer gpu.swapchain_destroy(swapchain)
 
-	scene := scene_create(device, swapchain.format) or_return
+	models: Models
+	defer models_destroy(&models)
+	models_create(&models, device) or_return
+	inspector: Inspector
+
+	scene := scene_create(device, swapchain.format, &models) or_return
+	defer forests_destroy(&scene.forests)
 
 	ground: Ground
 	defer {
@@ -207,6 +215,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		if .Controls    in panels { controls_panel(ui, controls) }
 		if .Graphics    in panels { graphics_panel(ui, &graphics) }
 		if .Airports    in panels { airports_panel(ui, &sim, &ground.airports) }
+		if .Models      in panels { models_panel(ui, &sim, &ground, &models, &inspector) }
 		debug_ui.end(ui)
 		camera.fov_y = math.to_radians(graphics.field_of_view)
 		typing := debug_ui.wants_keyboard(ui)
@@ -279,6 +288,8 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			plane_orientation = plane.orientation,
 			time              = sim.time,
 			graphics          = graphics,
+			models            = &models,
+			model_version     = int(inspector.version + 0.5),
 			dt                = dt,
 			jumped            = jumped,
 			sea               = sea_state(sim.weather),

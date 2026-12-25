@@ -362,19 +362,38 @@ Light from a solid surface, lit by the Sun and the sky. The air in front of it c
 `relative` is its position relative to the camera, and `normal` which way it faces.
 */
 public float3 surface_light(Frame_Constants *f, float3 color, float3 relative, float3 normal) {
+	return surface_light(f, color, relative, normal, 0);
+}
+
+// The light that gets to a place, before we know what is there.
+public struct Light {
+	public float3 sun, moon;      // on a surface that faces them, without shadows
+	public float3 sky, reflected; // from above, and from the ground
+};
+
+public Light light_at(Frame_Constants *f, float3 relative) {
 	float3 up     = up_at(f, relative);
 	float  height = f->stretched_height + dot(relative, f->stretched_up);
 	float  slope  = dot(up, f->sun_direction);
+	Light light;
+	light.sun       = sunlight_at(f, height, slope);
+	light.moon      = is_dark(slope) ? f->moon_light * sunlight_at(f, height, dot(up, f->moon_direction)) : 0;
+	light.sky       = skylight_at(f, height, up);
+	light.reflected = (light.sky + light.sun * max(slope, 0)) * GROUND_REFLECTS;
+	return light;
+}
 
-	float3 sunlight = sunlight_at(f, height, slope);
-	float  facing   = max(dot(normal, f->sun_direction), 0);
-	float3 direct   = any(sunlight > 0) && facing > 0 ? sunlight * facing * sun_visible(f, relative) : 0;
-	if (is_dark(slope)) {
-		direct += f->moon_light * sunlight_at(f, height, dot(up, f->moon_direction)) * max(dot(normal, f->moon_direction), 0);
-	}
+// `through` is the color of the light that gets through it, such as in leaves. Then a tree in front of the Sun glows a bit.
+public float3 surface_light(Frame_Constants *f, float3 color, float3 relative, float3 normal, float3 through) {
+	Light light = light_at(f, relative);
+	if (any(light.sun > 0) && (dot(normal, f->sun_direction) > 0 || any(through > 0))) light.sun *= sun_visible(f, relative);
+	return surface_light(f, light, color, up_at(f, relative), normal, through);
+}
 
+// The same if the light is known, with shadows.
+public float3 surface_light(Frame_Constants *f, Light light, float3 color, float3 up, float3 normal, float3 through) {
+	float  side   = dot(normal, f->sun_direction);
+	float3 direct = light.sun * (side > 0 ? color * side : through * -side) + light.moon * color * max(dot(normal, f->moon_direction), 0);
 	// Surfaces facing up get light from the whole sky, those facing down only what the ground reflects, and walls half of both.
-	float3 skylight  = skylight_at(f, height, up);
-	float3 reflected = (skylight + sunlight * max(slope, 0)) * GROUND_REFLECTS;
-	return color * (direct + lerp(reflected, skylight, 0.5 + 0.5 * dot(normal, up))) / PI;
+	return (direct + color * lerp(light.reflected, light.sky, 0.5 + 0.5 * dot(normal, up))) / PI;
 }
