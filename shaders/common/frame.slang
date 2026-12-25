@@ -160,6 +160,9 @@ public struct Frame_Constants {
 	public float3   moon_place;     // relative to the camera, in meters
 	public float    sun_size;       // radians, from the center to the edge
 	public uint     eclipse;        // 1 if the Moon hides the Sun somewhere on the Earth, see `sun_left` in atmosphere.slang
+	public float3   shadow_moon;     // in a lunar eclipse: from the middle of the Earth's shadow to the center of the Moon, in meters
+	public float    shadow_umbra;    // m, from the middle to the edge of the part where the Earth hides all of the Sun
+	public float    shadow_penumbra; // the same for where it hides a piece, or 0 without an eclipse
 
 	public float    season;         // 1 when the north has most snow (February), -1 when the south has (August)
 	public float3   noise_offset;   // the camera's position, within one period of noise.slang
@@ -169,6 +172,7 @@ public struct Frame_Constants {
 
 	public float3  *sunlight;       // table, see sunlight_at in atmosphere.slang
 	public float3  *skylight;       // the same, for sky_at
+	public float3  *shadow_light;   // table, see `earth_shadow` in sky.slang
 	public Shadows *shadows;        // see `sun_visible` in shadow.slang
 	public Sea     *sea;
 	public Clouds  *clouds;

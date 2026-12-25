@@ -220,6 +220,7 @@ sea_update :: proc(
 	low := camera
 	low.position += axes.up * (min(height, 5) - height)
 	data.mirror = frame_constants_make(low, now, frame.size)
+	data.mirror.moon_light = frame_constants.moon_light
 	data.mirror.sunlight = frame_constants.sunlight
 	data.mirror.skylight = frame_constants.skylight
 	data.mirror.shadows  = frame_constants.shadows

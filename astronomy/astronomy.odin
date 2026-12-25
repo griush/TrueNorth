@@ -380,6 +380,30 @@ eclipse_somewhere :: proc(time: Time) -> bool {
 	return linalg.dot(sun, moon) > 0 && linalg.length(linalg.cross(sun, moon)) < 0.027
 }
 
+/*
+The shadow of the Earth, where the Moon passes through it in a lunar eclipse. It has two parts: in the umbra the Earth hides all of the
+Sun, and in the penumbra around it only a piece.
+*/
+Earth_Shadow :: struct {
+	moon:     [3]f64, // m, from the middle of the shadow to the center of the Moon, in Earth-fixed axes
+	umbra:    f64,    // m, from the middle to its edge
+	penumbra: f64,
+}
+
+// `ok` is false if the shadow doesn't touch the Moon.
+earth_shadow :: proc(time: Time) -> (shadow: Earth_Shadow, ok: bool) {
+	EARTH_RADIUS :: 6_378_137.0
+	sun, moon    := sun_position(time), moon_position(time)
+	sun_distance := linalg.length(sun)
+	sun          /= sun_distance
+	behind       := -linalg.dot(moon, sun) // the Earth
+	if behind < 0 { return }
+	shadow.moon     = moon + sun * behind
+	shadow.umbra    = EARTH_RADIUS - behind * (SUN_RADIUS - EARTH_RADIUS) / sun_distance
+	shadow.penumbra = EARTH_RADIUS + behind * (SUN_RADIUS + EARTH_RADIUS) / sun_distance
+	return shadow, linalg.length(shadow.moon) < shadow.penumbra + MOON_RADIUS
+}
+
 // In meters from the center of the Earth, in Earth-fixed axes. The Moon is so close that it is in a
 // noticeably different direction for people on opposite sides of the Earth.
 moon_position :: proc(time: Time) -> [3]f64 {

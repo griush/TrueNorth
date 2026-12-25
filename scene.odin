@@ -73,6 +73,9 @@ Frame_Constants :: struct {
 	moon_place:       [3]f32,
 	sun_size:         f32,
 	eclipse:          b32,
+	shadow_moon:      [3]f32,
+	shadow_umbra:     f32,
+	shadow_penumbra:  f32,
 
 	season:           f32,
 	noise_offset:     [3]f32,
@@ -82,6 +85,7 @@ Frame_Constants :: struct {
 
 	sunlight:         gpu.Address,
 	skylight:         gpu.Address,
+	shadow_light:     gpu.Address,
 	shadows:          gpu.Address,
 	sea:              gpu.Address,
 	clouds:           gpu.Address,
@@ -110,8 +114,9 @@ Frame_Constants :: struct {
 MOONLIGHT :: 1.0 / 400_000
 
 Light_Tables :: struct {
-	sun: Sunlight_Table,
-	sky: Skylight_Table,
+	sun:    Sunlight_Table,
+	sky:    Skylight_Table,
+	shadow: Shadow_Table,
 }
 
 // See noise.slang.
@@ -127,6 +132,7 @@ Scene :: struct {
 	stars:              gpu.Buffer, // Star
 	star_count:         int,
 	sunlight:           gpu.Buffer, // Light_Tables
+	shadow_table:       Shadow_Table,
 	colors:             gpu.Texture, // the land from space, in a single image
 	moon:               gpu.Texture,
 	noise:              gpu.Texture, // random numbers
@@ -181,6 +187,8 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format, models: ^Mo
 	tables := make([]Light_Tables, 1, context.temp_allocator)
 	sunlight_table(&tables[0].sun)
 	skylight_table(&tables[0].sky, &tables[0].sun)
+	shadow_table(&tables[0].shadow)
+	scene.shadow_table = tables[0].shadow
 	scene.sunlight = gpu.buffer_create_from(device, tables) or_return
 
 	scene.colors = world_colors_create(device) or_return
@@ -248,11 +256,13 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	}
 
 	constants   := frame_constants_make(camera, view.time, frame.size)
+	lunar_eclipse(&constants, &scene.shadow_table, view.time)
 	real_camera := constants.camera
 	shift: [2]f32
 	if view.graphics.antialias { shift = antialias_shift(&scene.antialias, &constants) }
 	constants.sunlight = gpu.buffer_address(scene.device, scene.sunlight)
 	constants.skylight = constants.sunlight + gpu.Address(offset_of(Light_Tables, sky))
+	constants.shadow_light = constants.sunlight + gpu.Address(offset_of(Light_Tables, shadow))
 	constants.snow     = snow_update(&scene.snow, frame, view.snow)
 	constants.snow_shift = f32(view.snow_shift)
 	constants.adapted  = picture_begin(&scene.picture, frame.cmd)
@@ -377,6 +387,23 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 haze :: proc(visibility: f64) -> f64 {
 	CONTRAST :: 3.9 // -ln(0.02): when only 2% is left, we don't see it anymore
 	return max((CONTRAST / visibility - RAYLEIGH.g) / (MIE * 1.1), 1)
+}
+
+// The Moon in the shadow of the Earth, and how much of its light is missing here.
+lunar_eclipse :: proc(c: ^Frame_Constants, table: ^Shadow_Table, now: astronomy.Time) {
+	shadow, ok := astronomy.earth_shadow(now)
+	if !ok { return }
+	c.shadow_moon     = vec3_f32(shadow.moon)
+	c.shadow_umbra    = f32(shadow.umbra)
+	c.shadow_penumbra = f32(shadow.penumbra)
+	average, brightest := moon_in_shadow(table, shadow)
+	c.moon_light *= f32(average)
+
+	// As in `frame_constants_make`, the Moon must match what eyes are used to. When moonlight goes, they adapt to the dark, up to a limit.
+	// And once all of the Moon is in the shadow, they adapt to what is left of its light.
+	night := math.smoothstep(0.02, -0.22, f64(linalg.dot(c.sun_direction, c.local_up)))
+	stops := min(-math.log2(average), 5.5) + math.log2(brightest)
+	c.moon_brightness *= f32(math.pow(2, -stops * night))
 }
 
 // Everything that needs the precision of f64 is calculated here, so that shaders only get small numbers.

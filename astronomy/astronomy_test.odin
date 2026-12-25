@@ -75,6 +75,26 @@ eclipse_of_2026 :: proc(t: ^testing.T) {
 	}
 }
 
+// The total eclipse of 2026 March 3, with the times of its catalogs. They make the umbra about 1% larger than its geometry, because of the air.
+@(test)
+lunar_eclipse_of_2026 :: proc(t: ^testing.T) {
+	// How far the edge of the Moon is inside of the umbra: the last edge to go in, or the first one.
+	EXAMPLES := [?]struct{name: string, time: Time, side: f64}{
+		{"starts",       1772531400, -1}, // 9:50:00 UTC
+		{"total starts", 1772535866,  1}, // 11:04:26
+		{"total ends",   1772539365,  1}, // 12:02:45
+		{"ends",         1772543830, -1}, // 13:17:10
+	}
+	for example in EXAMPLES {
+		shadow, ok := earth_shadow(example.time)
+		testing.expect(t, ok, example.name)
+		near(t, linalg.length(shadow.moon) + example.side * MOON_RADIUS, shadow.umbra, 100_000, example.name)
+	}
+	_, march := earth_shadow(1772553600) // 16:00, after the penumbra too
+	_, june  := earth_shadow(1782208800) // half a Moon
+	testing.expect(t, !march && !june, "there's no eclipse then")
+}
+
 @(test)
 moon_shows_the_right_side :: proc(t: ^testing.T) {
 	// From JPL Horizons, at 0:00 UTC: above which longitude and latitude of the Moon the Earth and the Sun are.

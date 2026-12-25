@@ -34,6 +34,19 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	return output;
 }
 
+// A lunar eclipse: how much sunlight gets to this place on the Moon. See `shadow_table` in atmosphere.odin.
+float3 earth_shadow(Frame_Constants *f, float3 normal) {
+	if (f->shadow_penumbra == 0) return 1;
+	const int   PARTS = 64;
+	const float MOON_RADIUS = 1737400;
+	float3 place = f->shadow_moon + normal * MOON_RADIUS;
+	float  away  = length(place - f->sun_direction * dot(place, f->sun_direction));
+	float  part  = away < f->shadow_umbra ? away / f->shadow_umbra : 1 + (away - f->shadow_umbra) / (f->shadow_penumbra - f->shadow_umbra);
+	float  x     = max(part * PARTS / 2 - 0.5, 0); // values are for the middle of each part
+	if (x >= PARTS - 1) return 1;
+	return lerp(f->shadow_light[int(x)], f->shadow_light[int(x) + 1], frac(x));
+}
+
 // `pixel` is how large one is, in radians.
 float3 moon_light(Frame_Constants *f, float3 direction, float pixel) {
 	float3 moon     = f->moon_direction;
@@ -55,7 +68,7 @@ float3 moon_light(Frame_Constants *f, float3 direction, float pixel) {
 
 	// The dark part gets light from the Earth, which is full when the Moon is new.
 	light += 0.01 * (1 - cos(phase)) / 2;
-	return color * light * f->moon_brightness;
+	return color * light * earth_shadow(f, normal) * f->moon_brightness;
 }
 
 /*
