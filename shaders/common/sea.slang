@@ -115,12 +115,14 @@ float3 mirrored_sky(Frame_Constants *f, float3 direction, float3 up, float3 skyl
 
 /*
 Foam seen from above is a net: walls of tiny bubbles around holes with clear water. To draw one, every square of a grid gets a point
-at a random place. The walls are where the two closest points are equally far, and the holes are around the points.
+at a random place. The walls are where the two closest points are equally far, and the holes are around the points. After `count` squares it
+repeats.
 
 x is how thick the foam is, from 0 in a hole to 1 on a wall. yz is how fast that changes to the east and north, for the light on it.
 */
-float3 foam_net(float2 place, float size, float pixel) {
+float3 foam_net(float2 place, int count, float pixel) {
 	const float AVERAGE = 0.45;
+	float size    = float(FOAM_PERIOD) / count;
 	float visible = saturate(2 - 5 * pixel / size);
 	if (visible == 0) return float3(AVERAGE, 0, 0);
 	float2 p = place / size, cell = floor(p);
@@ -129,7 +131,8 @@ float3 foam_net(float2 place, float size, float pixel) {
 	for (int y = -1; y <= 1; y++) {
 		for (int x = -1; x <= 1; x++) {
 			int2   c    = int2(cell) + int2(x, y);
-			float2 from = p - float2(c) - float2(random(int3(c & 1023, 5)), random(int3(c & 1023, 9)));
+			int2   id   = (c % count + count) % count;
+			float2 from = p - float2(c) - float2(random(int3(id, 5)), random(int3(id, 9)));
 			float  d    = length(from);
 			if (d < first) { second = first; to_second = to_first; first = d; to_first = from / d; }
 			else if (d < second) { second = d; to_second = from / d; }
@@ -140,12 +143,21 @@ float3 foam_net(float2 place, float size, float pixel) {
 	return float3(lerp(AVERAGE, (1 - t) * (1 - t), visible), slope * visible);
 }
 
-// Three nets of different sizes, and the larger ones are bent, as real ones have no straight walls.
-float3 foam_nets(float2 place, float pixel) {
-	float2 bend = float2(sin(place.y * 1.9 + 1.3 * sin(place.x * 0.7)), sin(place.x * 2.3 + 1.7 * sin(place.y * 0.9)));
-	return foam_net(place + bend * 0.22, 2.9, pixel) * 0.45
-	     + foam_net(place + bend * 0.08 + 31, 0.95, pixel) * 0.35
-	     + foam_net(place + 77, 0.27, pixel) * float3(0.2, 0.06, 0.06); // too fine for much light and shadow
+/*
+Three nets of different sizes, and the larger ones are bent, as real ones have no straight walls.
+
+Foam floats, so the pattern must stay at its place on the water when the camera moves. `foam_start` says where we are, and starts over after
+FOAM_PERIOD meters, because f32 is not exact with large numbers. So everything here has to repeat after that distance.
+*/
+static const int FOAM_PERIOD = 1024; // m, as in sea.odin
+
+float3 foam_nets(Sea *sea, float2 place, float pixel) {
+	place += sea->foam_start;
+	float2 turns = place * (2 * PI / FOAM_PERIOD);
+	float2 bend  = float2(sin(turns.y * 310 + 1.3 * sin(turns.x * 114)), sin(turns.x * 375 + 1.7 * sin(turns.y * 147)));
+	return foam_net(place + bend * 0.22, 353, pixel) * 0.45
+	     + foam_net(place + bend * 0.08 + 31, 1078, pixel) * 0.35
+	     + foam_net(place + 77, 3793, pixel) * float3(0.2, 0.06, 0.06); // too fine for much light and shadow
 }
 
 /*
@@ -186,8 +198,11 @@ public float surf_height(Frame_Constants *f, float3 relative, float offshore) {
 	return shape * f->sea->wave_height * 0.55 * smoothstep(width * 2.2, width, offshore) * smoothstep(0, 10, offshore);
 }
 
-// How much foam there is, from 0 to 1. `pixel` is its size in meters.
-public float surf(Frame_Constants *f, float3 relative, float offshore, float exposed, float pixel) {
+/*
+How much foam there is, from 0 to 1. `pixel` is its size in meters. `cliff` is 1 where the coast is steep rock: there the water is too deep for
+waves to break before they arrive. Instead every wave hits the rock, and leaves white water at its foot.
+*/
+public float surf(Frame_Constants *f, float3 relative, float offshore, float exposed, float cliff, float pixel) {
 	Sea  *sea   = f->sea;
 	float width = surf_width(sea);
 	if (offshore > width * 1.4 || exposed <= 0) return 0;
@@ -206,6 +221,12 @@ public float surf(Frame_Constants *f, float3 relative, float offshore, float exp
 	if (offshore < 2) {
 		float edge = offshore + surf_reach(f, relative) * 0.75;
 		foam = max(foam * smoothstep(-8, 0, offshore), 0.75 * exp(-abs(edge) / 0.9) * min(1.5 / pixel, 1));
+	}
+	if (cliff > 0) {
+		float since = frac(sea->time / SURF_PERIOD + ground_waves(f, relative, 64) * 1.5);
+		float hit   = exp(-since * 2.5) * smoothstep(0, 0.08, since);
+		float reach = (2 + 4 * sea->wave_height) * lerp(0.55, 1, hit) * (0.9 + 0.7 * ground_waves(f, relative, 16) + 0.4 * ground_waves(f, relative, 4));
+		foam = lerp(foam, smoothstep(reach, reach * 0.1, max(offshore, 0)) * lerp(0.5, 0.95, hit), cliff);
 	}
 	return saturate(foam * smoothstep(0.3, 0.9, exposed) * min(sea->wave_height * 1.6, 1));
 }
@@ -267,11 +288,7 @@ public Water_Surface water_surface(Frame_Constants *f, float3 relative, float2 p
 	float3 white = 0;
 	float3 lit   = sunlight * max(slope, 0) + skylight;
 	if (amount > 0.05) { // less is not visible
-		// The wind pulls foam at sea into streaks.
-		float2 along = f->sea->wind;
-		float2 there = place + waves.slope;
-		there -= along * dot(there, along) * 0.55 * (1 - more_foam);
-		float3 net   = foam_nets(there, pixel);
+		float3 net   = foam_nets(f->sea, place, pixel);
 		float  thick = max(amount * 1.5 + net.x - 1, 0);
 		cover = lerp((1 - exp(-3.5 * thick)) * smoothstep(0.05, 0.4, amount), amount * amount * (3 - 2 * amount), saturate(pixel / 1.2 - 0.25)); // far away, the average
 

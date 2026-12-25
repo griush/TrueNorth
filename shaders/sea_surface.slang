@@ -24,17 +24,18 @@ struct Varyings {
 	float2 place    : PLACE;    // on the water, before it moved with the waves
 	float  coast    : COAST;    // meters, as in the shadow maps
 	float  exposed  : EXPOSED;  // from 0 in a harbor to 1 at an open coast
+	float  cliff    : CLIFF;    // from 0 near a beach to 1 near a coast of steep rock
 	float  crest    : CREST;    // height of the wave, compared to the others
 };
 
-// How far the coast is, in meters: negative at sea. From the images of the land from above, see shadows.odin.
-float coast_at(Frame_Constants *f, float3 relative, int first) {
+// How high the land is there above `relative`, and how far the coast is, in meters: negative at sea. From the images of the land from above, see shadows.odin.
+float2 land_at(Frame_Constants *f, float3 relative) {
 	Shadows *s = f->shadows;
-	for (int i = first; i < SHADOW_LEVELS; i++) {
+	for (int i = 0; i < SHADOW_LEVELS; i++) {
 		Level_Point point = level_point(s, s->levels[i], relative);
-		if (point.counts > 0) return sample_texture_mipmap(s->levels[i].heights, Sampler.Linear_Clamp, point.uv, 0).y;
+		if (point.counts > 0) return sample_texture_mipmap(s->levels[i].heights, Sampler.Linear_Clamp, point.uv, 0).xy - float2(point.height, 0);
 	}
-	return -1000;
+	return float2(0, -1000);
 }
 
 [shader("vertex")]
@@ -59,33 +60,36 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 
 	Varyings output;
 	output.place = place;
-	output.coast = coast_at(f, relative, 0);
+	output.coast = land_at(f, relative).y;
 
 	// In how many of 8 directions is there only water? In a harbor there are few, and then there is no space for waves. We know how far
 	// the closest coast is, so every step can be that long without missing even a narrow breakwater. This is "sphere tracing".
-	float open = 0;
+	float open = 0, cliff = 0;
 	for (int i = 0; i < 8; i++) {
 		float  turn = i * 2 * PI / 8 + 0.2;
 		float3 way  = f->east * sin(turn) + f->north * cos(turn);
 		float  free = 1, distance = 30 + max(output.coast, 0);
 		for (int j = 0; j < 10 && distance < 1600 && free > 0; j++) {
-			float water = max(-coast_at(f, relative + way * distance, 0), 0);
+			float water = max(-land_at(f, relative + way * distance).y, 0);
 			free = min(free, water * 6 / distance); // a coast that we only just miss also stops some of the waves
 			distance += max(water, 20);
 		}
 		open += free / 8;
+		// And what does the closest land look like, a bit further than its edge?
+		if (free == 0 && distance < 150) cliff = max(cliff, smoothstep(4, 14, land_at(f, relative + way * (distance + 15)).x) * smoothstep(150, 80, distance));
 	}
+	output.cliff   = cliff;
 	output.exposed = smoothstep(0.12, 0.4, open);
 
 	// Waves are lower in shallow water, and end at the beach. There the water only goes slowly up and down.
 	float offshore = max(-output.coast, 0);
-	float amount = saturate(offshore / (12 + 14 * sea->wave_height)) * lerp(0.2, 1, output.exposed);
+	float amount = saturate(offshore / ((12 + 14 * sea->wave_height) * (1 - 0.6 * cliff))) * lerp(0.2, 1, output.exposed);
 	amount *= smoothstep(1, 0.75, radius / sea->reach);
 	float3 offset = amount > 0 ? wave_offset(sea, place, spacing) * amount : 0;
 	offset.z += (1 - amount) * exp(-offshore / 40) * min(sea->wave_height, 1.5) * 0.22 * output.exposed
 	          * (0.6 + sin(sea->time * 0.9 + ground_waves(f, relative, 128) * 4));
 
-	offset.z += surf_height(f, relative, offshore) * output.exposed * saturate(2 - spacing / 2); // if there are enough points for it
+	offset.z += surf_height(f, relative, offshore) * output.exposed * (1 - cliff) * saturate(2 - spacing / 2); // if there are enough points for it
 
 	float3 up = up_at(f, relative);
 	output.relative = relative + f->east * offset.x + f->north * offset.y + up * offset.z;
@@ -111,7 +115,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 	// The wind doesn't blow evenly, which you can see on the water.
 	waves.roughness *= 1 + 0.35 * ground_waves(f, input.relative, 1024) + 0.25 * ground_waves(f, input.relative, 256);
 
-	Water_Surface surface = water_surface(f, input.relative, input.place, waves, surf(f, input.relative, -input.coast, input.exposed, pixel), pixel);
+	Water_Surface surface = water_surface(f, input.relative, input.place, waves, surf(f, input.relative, -input.coast, input.exposed, input.cliff, pixel), pixel);
 
 	// Light goes through the thin top of a wave, which makes it green.
 	float3 up = up_at(f, input.relative);

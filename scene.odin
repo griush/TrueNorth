@@ -569,14 +569,15 @@ draw_full_screen :: proc(cmd: ^gpu.Command_Buffer, pipeline: gpu.Pipeline, const
 The corners of the triangles that fill a grid from `low` to `high`, where each row of the grid has `stride` vertices. It goes
 in narrow strips, so that the GPU still remembers the vertices of the row before, and doesn't have to calculate them again.
 */
-append_grid :: proc(indices: ^[dynamic]u32, stride: int, low, high: [2]int) {
+append_grid :: proc(indices: ^[dynamic]u32, stride: int, low, high: [2]int, step := 1) {
 	STRIP :: 16
-	for left := low.x; left < high.x; left += STRIP {
-		for y in low.y..<high.y {
-			for x in left..<min(left + STRIP, high.x) {
+	right := u32(step)
+	for left := low.x; left < high.x; left += STRIP * step {
+		for y := low.y; y < high.y; y += step {
+			for x := left; x < min(left + STRIP * step, high.x); x += step {
 				a := u32(y * stride + x)
-				b := a + u32(stride)
-				append(indices, a, a + 1, b, b, a + 1, b + 1)
+				b := a + u32(stride * step)
+				append(indices, a, a + right, b, b, a + right, b + right)
 			}
 		}
 	}

@@ -3,7 +3,6 @@ package fsim
 import "core:log"
 import "core:math"
 import "core:math/linalg"
-import "core:mem"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -68,52 +67,51 @@ ground_load :: proc(owner: rawptr, index: int) {
 
 @(private="file")
 ground_read_tile :: proc(ground: ^Ground, slot: ^Slot, out: ^Terrain_Tile, colors: ^terrain.Tile_Colors, colors_corner: [2]int) -> terrain.Error {
-	// Large tiles can be in several regions, each with another part of them.
-	header: terrain.Header
-	parts := 0
-	mem.zero_item(&out.cover) // .Unknown
 	out.colors = -1
-	for region in ground.regions {
-		if slot.tile not_in region.tiles { continue }
-		if parts == 0 {
-			header = region.header
-			terrain.region_read_tile(region, slot.tile, &out.heights) or_return
-			ground_read_shore(region, slot.tile, &out.heights, &out.shore) or_return
-		} else {
-			other := new(terrain.Heights, context.temp_allocator)
-			terrain.region_read_tile(region, slot.tile, other) or_return
-			other_shore := new(terrain.Shore, context.temp_allocator)
-			ground_read_shore(region, slot.tile, other, other_shore) or_return
-			for &h, i in out.heights {
-				if h == terrain.NO_DATA {
-					out.shore[i] = other_shore[i]
-					h = terrain.height_to_sample(header, terrain.sample_to_height(region.header, other[i]))
-				}
-			}
-		}
-		parts += 1
+	// Not in any file? Then we make it out of the tile that it is a part of.
+	source := slot.tile
+	for !ground_has(ground, source) { source = terrain.tile_parent(source) }
+	layers := new(terrain.Layers, context.temp_allocator)
+	header := ground_read_layers(ground, source, layers, out, colors if source == slot.tile else nil, colors_corner) or_return
+	spacing := terrain.level_spacing(slot.tile.level)
 
-		if terrain.region_has(region, slot.tile, .Colors) {
-			other := new(terrain.Tile_Colors, context.temp_allocator)
-			terrain.region_read_colors(region, slot.tile, other) or_return
-			if out.colors.x < 0 {
-				colors^    = other^
-				out.colors = {f32(colors_corner.x), f32(colors_corner.y)}
-			} else {
-				// Fill in the blocks that the others know nothing about, which are all 0.
-				blocks := slice.reinterpret([]u64, colors[:])
-				for block, i in slice.reinterpret([]u64, other[:]) { if blocks[i] == 0 { blocks[i] = block } }
+	shore := new([terrain.STRIDE * terrain.STRIDE]f32, context.temp_allocator) // m
+	if source == slot.tile {
+		out.heights, out.cover = layers.heights, layers.cover
+		for s, i in layers.shore { shore[i] = f32(terrain.shore_to_meters(s, spacing)) }
+	} else {
+		header = terrain.refine(header, layers, source, slot.tile, &out.heights, shore, &out.cover)
+	}
+	out.shore_reach = f32(terrain.level_spacing(source.level) * SHORE_REACH)
+	for s, i in shore { out.shore[i] = shore_store(s, out.shore_reach) }
+	slot.coast = {}
+	if slot.tile.level >= REFINE_FROM && slot.tile.level < REFINE_TO {
+		for &coast, i in slot.coast {
+			corner := [2]int{i % 2, i / 2} * QUADRANT_QUADS
+			for y in corner.y..=corner.y + QUADRANT_QUADS {
+				for s in shore[terrain.sample_index(corner.x, y):][:QUADRANT_QUADS + 1] { coast ||= abs(s) < f32(spacing) }
 			}
-		}
-		if !terrain.region_has(region, slot.tile, .Cover) { continue }
-		cover := new(terrain.Cover_Map, context.temp_allocator)
-		terrain.region_read_cover(region, slot.tile, cover) or_return
-		for &type, i in out.cover {
-			if type == .Unknown { type = cover[i] }
 		}
 	}
-	if slot.tile.level > terrain.WORLD_MAX_LEVEL {
-		ground_blend_with_world(ground, header, slot.tile, &out.heights, &out.shore) or_return
+
+	out.cliffs = 0
+	near_coast := false
+	for s in shore { near_coast ||= abs(s) < CLIFFS_REACH }
+	if near_coast && slot.tile.level >= CLIFFS_LEVEL { ground_find_cliffs(ground, slot.tile, &out.cliffs) or_return }
+
+	out.fine_blocks = 0
+	for &detail, i in slot.details {
+		detail = .Whole_Quadrant
+		if source == slot.tile { continue }
+		detail = .Half if slot.tile.level - source.level == 1 else .Quarter
+		corner := block_corner(i)
+		for y in corner.y..=corner.y + BLOCK_QUADS {
+			for s in shore[terrain.sample_index(corner.x, y):][:BLOCK_QUADS + 1] { if abs(s) < COAST_DETAIL { detail = .Full } }
+		}
+		if detail == .Full {
+			bit := corner.y / BLOCK_QUADS * 2 * BLOCK_ROW + corner.x / BLOCK_QUADS
+			out.fine_blocks[bit / 32] |= 1 << uint(bit % 32)
+		}
 	}
 
 	low, high := ground_heights(header, &out.heights, 0, terrain.QUADS)
@@ -136,7 +134,6 @@ ground_read_tile :: proc(ground: ^Ground, slot: ^Slot, out: ^Terrain_Tile, color
 		}
 	}
 
-	spacing := terrain.level_spacing(slot.tile.level)
 	out.height_offset = header.height_offset
 	out.height_scale  = header.height_scale
 	out.spacing       = f32(spacing)
@@ -147,6 +144,104 @@ ground_read_tile :: proc(ground: ^Ground, slot: ^Slot, out: ^Terrain_Tile, color
 	}
 	for &block, i in slot.blocks { block = ground_sphere(header, slot.tile, &out.heights, block_corner(i), BLOCK_QUADS) }
 	return nil
+}
+
+/*
+Is the coast around here a beach or a cliff? That depends on how high the land is within some 150 m. We take that from a larger tile, with a
+height every 76 m, so that tiles next to each other agree. 0 is a beach and 1 is rock, with water that is deep at once.
+*/
+@(private="file") CLIFFS_LEVEL :: 9
+@(private="file") CLIFFS_REACH :: 200 // m
+
+@(private="file")
+ground_find_cliffs :: proc(ground: ^Ground, tile: terrain.Tile, cliffs: ^[TILE_POINTS * TILE_POINTS]f32) -> terrain.Error {
+	levels := tile.level - CLIFFS_LEVEL
+	large  := terrain.Tile{tile.face, CLIFFS_LEVEL, tile.x >> levels, tile.y >> levels}
+	if !ground_has(ground, large) { return nil }
+	layers := new(terrain.Layers, context.temp_allocator)
+	header := ground_read_layers(ground, large, layers, nil, nil, 0) or_return
+	corner := [2]f64{f64(tile.x - (large.x << levels)), f64(tile.y - (large.y << levels))} * terrain.QUADS
+	for &cliff, i in cliffs {
+		at   := (corner + [2]f64{f64(i % TILE_POINTS), f64(i / TILE_POINTS)} * QUADS_PER_CELL) / f64(u32(1) << levels)
+		cell := [2]int{min(int(at.x), terrain.QUADS - 1), min(int(at.y), terrain.QUADS - 1)}
+		sum, weights: f64
+		for y in cell.y - 1..=cell.y + 2 {
+			for x in cell.x - 1..=cell.x + 2 {
+				if x > terrain.QUADS + terrain.BORDER || y > terrain.QUADS + terrain.BORDER { continue }
+				n := terrain.sample_index(x, y)
+				if layers.shore[n] < 0 || layers.heights[n] == terrain.NO_DATA { continue }
+				away   := [2]f64{f64(x), f64(y)} - at
+				weight := math.pow(max(1 - linalg.dot(away, away) / 4, 0), 2)
+				sum     += terrain.sample_to_height(header, layers.heights[n]) * weight
+				weights += weight
+			}
+		}
+		if weights > 0 { cliff = f32(math.smoothstep(4.0, 22.0, sum / weights)) }
+	}
+	return nil
+}
+
+// What the files have for a tile. If `colors` is not nil, those go there and into `room`.
+@(private="file")
+ground_read_layers :: proc(
+	ground: ^Ground, tile: terrain.Tile, out: ^terrain.Layers, room: ^Terrain_Tile, colors: ^terrain.Tile_Colors, colors_corner: [2]int,
+) -> (header: terrain.Header, err: terrain.Error) {
+	// Large tiles can be in several regions, each with another part of them.
+	parts := 0
+	for region in ground.regions {
+		if tile not_in region.tiles { continue }
+		if parts == 0 {
+			header = region.header
+			terrain.region_read_tile(region, tile, &out.heights) or_return
+			ground_read_shore(region, tile, &out.heights, &out.shore) or_return
+		} else {
+			other := new(terrain.Heights, context.temp_allocator)
+			terrain.region_read_tile(region, tile, other) or_return
+			other_shore := new(terrain.Shore, context.temp_allocator)
+			ground_read_shore(region, tile, other, other_shore) or_return
+			for &h, i in out.heights {
+				if h == terrain.NO_DATA {
+					out.shore[i] = other_shore[i]
+					h = terrain.height_to_sample(header, terrain.sample_to_height(region.header, other[i]))
+				}
+			}
+		}
+		parts += 1
+
+		if colors != nil && terrain.region_has(region, tile, .Colors) {
+			other := new(terrain.Tile_Colors, context.temp_allocator)
+			terrain.region_read_colors(region, tile, other) or_return
+			if room.colors.x < 0 {
+				colors^    = other^
+				room.colors = {f32(colors_corner.x), f32(colors_corner.y)}
+			} else {
+				// Fill in the blocks that the others know nothing about, which are all 0.
+				blocks := slice.reinterpret([]u64, colors[:])
+				for block, i in slice.reinterpret([]u64, other[:]) { if blocks[i] == 0 { blocks[i] = block } }
+			}
+		}
+		if !terrain.region_has(region, tile, .Cover) { continue }
+		cover := new(terrain.Cover_Map, context.temp_allocator)
+		terrain.region_read_cover(region, tile, cover) or_return
+		for &type, i in out.cover {
+			if type == .Unknown { type = cover[i] }
+		}
+	}
+	if tile.level > terrain.WORLD_MAX_LEVEL {
+		ground_blend_with_world(ground, header, tile, &out.heights, &out.shore) or_return
+	}
+	return
+}
+
+SHORE_REACH :: 16 // in samples, see terrain/shore.odin
+
+/*
+How far the coast is, for the shaders. In a file all steps are equally large, but in tiles with more detail we need small ones at the coast, and
+still know the depth of the sea hundreds of meters further. So the steps grow with the distance: we store its square root. See tile.slang.
+*/
+@(private="file")
+shore_store :: proc(meters, reach: f32) -> i8 {
+	return i8(clamp(math.floor(math.sign(meters) * math.sqrt(abs(meters) / reach) * 128), -128, 127))
 }
 
 // The lowest and highest point of a part of a tile: `size` quads from `corner`.

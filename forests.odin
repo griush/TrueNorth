@@ -130,7 +130,9 @@ Forest_Block :: struct {
 	center: [3]f32,
 	corner: [2]i32,
 	origin: [2]i32,
-	_:      u32,
+	drawn_scale: f32,
+	drawn:       gpu.Address,
+	drawn_corner: [2]i32,
 }
 
 Forest_Runway :: struct {
@@ -411,9 +413,20 @@ forests_update :: proc(
 	blocks := 0
 	planes := view_planes(camera, aspect_ratio(frame.size))
 	draws: for draw in ground.draws {
-		slot := &ground.slots[draw.slot]
-		if slot.tile.level != UNIT_LEVEL || draw.distance - slot.quadrants[draw.quadrant].radius > max(reach, TREE_SHADOW_DEPTH * 1.5) { continue }
-		for i in draw.quadrant * QUADRANT_BLOCKS ..< (draw.quadrant + 1) * QUADRANT_BLOCKS {
+		// Tiles with more detail only say how high the ground is, and the larger tile that they are a part of where the trees are: then
+		// trees stay the same when we get closer.
+		drawn := ground.slots[draw.slot].tile
+		if drawn.level < UNIT_LEVEL || draw.distance - ground.slots[draw.slot].quadrants[draw.quadrant].radius > max(reach, TREE_SHADOW_DEPTH * 1.5) { continue }
+		levels := uint(drawn.level - UNIT_LEVEL)
+		size   := 1 << levels // of a quad of the larger one, in quads of `drawn`
+		tile   := terrain.Tile{drawn.face, UNIT_LEVEL, drawn.x >> levels, drawn.y >> levels}
+		slot   := &ground.slots[ground.loaded[tile] or_continue] // always there, as we came from it
+		drawn_corner := [2]int{int(drawn.x), int(drawn.y)} * terrain.QUADS - [2]int{int(tile.x), int(tile.y)} * terrain.QUADS * size
+		part         := drawn_corner + [2]int{draw.quadrant % 2, draw.quadrant / 2} * QUADRANT_QUADS
+		for i in 0..<4 * QUADRANT_BLOCKS {
+			corner := block_corner(i)
+			inside := corner * size - part
+			if inside.x < 0 || inside.y < 0 || inside.x >= QUADRANT_QUADS || inside.y >= QUADRANT_QUADS { continue }
 			TALLEST :: 25 // m, as these are only around the ground
 			around := slot.blocks[i]
 			around.radius += TALLEST
@@ -426,12 +439,14 @@ forests_update :: proc(
 			}
 			if !needed { continue }
 			if blocks == MAX_BLOCKS { break draws } // the closest ones come first
-			corner := block_corner(i)
 			memory.blocks[blocks] = {
-				tile   = tile_address(ground, draw.slot),
+				tile   = tile_address(ground, ground.loaded[tile]),
 				center = vec3_f32(slot.center - camera.position),
 				corner = {i32(corner.x), i32(corner.y)},
 				origin = {i32(int(slot.tile.x) * terrain.QUADS % UNIT_PERIOD), i32(int(slot.tile.y) * terrain.QUADS % UNIT_PERIOD)},
+				drawn        = tile_address(ground, draw.slot),
+				drawn_corner = {i32(drawn_corner.x), i32(drawn_corner.y)},
+				drawn_scale  = f32(size),
 			}
 			blocks += 1
 		}

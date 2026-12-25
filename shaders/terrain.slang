@@ -23,6 +23,8 @@ struct Terrain_Constants {
 	float            quad;   // how many of those each of our quads is
 	float            soft_scale;
 	float2           soft_colors; // where the soft colors of this tile start in `tile_colors`, as in Terrain_Tile
+	float2           real_colors; // and those with details
+	float            real_scale;
 };
 [[vk::push_constant]] ConstantBuffer<Terrain_Constants> constants;
 
@@ -38,15 +40,24 @@ struct Varyings {
 	float3 axis_x   : AXIS_X;   // where `at` goes, level with the ground
 	float3 axis_y   : AXIS_Y;
 	float  change   : CHANGE;   // from 0 to 1, how much it looks like the parent
+	float  cliff    : CLIFF;    // from 0 at a beach to 1 at a coast of rock
 };
 
 /*
-Nobody measured the bottom of the sea for us, so it only depends on how far the coast is. Below 11 m you can't see it anyway.
-
-Where the coast is steep, the bottom next to it must be too, or the terrain would come out of the water at the wrong place.
+Nobody measured the bottom of the sea for us, so it depends on how far the coast is, and on what that looks like: next to a beach the water
+slowly gets deeper, and next to a cliff it's a few meters deep at once. Below 11 m you can't see it anyway.
 */
-float bottom_at(Terrain_Tile *tile, int2 at, float shore) {
-	float depth = min(-shore * 0.06, 13);
+float depth_at(float shore, float cliff) {
+	float offshore = max(-shore, 0);
+	return min(offshore * 0.06 + cliff * 5 * (1 - exp(-offshore)) * exp(-offshore / 60), 13);
+}
+
+/*
+The shape of the bottom. Where the coast is steep, the bottom next to it must be too, or the terrain would come out of the water at the
+wrong place. That is only about triangles, so don't use this for the color of the water: it would show dark holes.
+*/
+float bottom_at(Terrain_Tile *tile, int2 at, float shore, float cliff) {
+	float depth = depth_at(shore, cliff);
 	if (shore > -1.5 * tile->spacing && all(at >= 0) && all(at <= QUADS)) {
 		float slope = 0, count = 0;
 		for (int i = 0; i < 4; i++) {
@@ -54,10 +65,10 @@ float bottom_at(Terrain_Tile *tile, int2 at, float shore) {
 			float land = shore_at(tile, n);
 			uint  s    = sample(tile, n);
 			if (land < 0 || s == NO_DATA) continue;
-			slope += clamp((tile->height_offset + tile->height_scale * s) / land, 0.01, 1);
+			slope += clamp((tile->height_offset + tile->height_scale * s) / land, 0.01, 4);
 			count += 1;
 		}
-		if (count > 0) depth = -shore * slope / count;
+		if (count > 0) depth = max(depth, -shore * slope / count);
 	}
 	return -min(depth, 13);
 }
@@ -90,6 +101,7 @@ Varyings terrain_vertex(uint index, bool below_water) {
 	float3     up    = place.up;
 	float height = height_or(tile, at, 0);
 	float shore  = shore_at(tile, at);
+	float cliff  = cliff_at(tile, at);
 	float drop   = is_skirt ? tile->skirt : 0;
 
 	// How the surface moves for one step in x and y. The normal is at right angles to both.
@@ -116,8 +128,9 @@ Varyings terrain_vertex(uint index, bool below_water) {
 		shore  = lerp(shore, s2, change);
 		height = lerp(height, h, change);
 		slope  = lerp(slope, s, change);
+		cliff  = lerp(cliff, cliff_at(constants.parent, p / 2.0), change);
 	}
-	if (below_water && shore < 0) height = min(bottom_at(tile, at, shore), 0);
+	if (below_water && shore < 0) height = min(bottom_at(tile, at, shore, cliff), 0);
 	step_x += up * slope.x;
 	step_y += up * slope.y;
 
@@ -130,6 +143,7 @@ Varyings terrain_vertex(uint index, bool below_water) {
 	output.detail   = place.detail;
 	output.shore    = shore;
 	output.change   = change;
+	output.cliff    = cliff;
 	return output;
 }
 
@@ -153,10 +167,10 @@ float3 soft_color(Frame_Constants *f, Varyings input, float3 far) {
 
 // With details, but only around towns. Elsewhere it's `soft`.
 float3 real_color(Frame_Constants *f, Varyings input, float3 soft) {
-	Terrain_Tile *tile = constants.tile, *parent = constants.parent;
-	if (tile->colors.x < 0) return soft;
-	float3 color = tile_color(f, tile->colors + input.at);
-	if (input.change > 0) {
+	Terrain_Tile *parent = constants.parent;
+	if (constants.real_colors.x < 0) return soft;
+	float3 color = tile_color(f, constants.real_colors + input.at * constants.real_scale);
+	if (input.change > 0 && constants.real_scale == 1) { // otherwise the parent has the same
 		color = lerp(color, parent->colors.x >= 0 ? tile_color(f, parent->colors + (input.at + constants.corner) / 2) : soft, input.change);
 	}
 	return lerp(soft, color, input.detail * saturate(dot(color, 1) * 200));
@@ -197,6 +211,7 @@ Ground_Cover cover_at(Frame_Constants *f, Varyings input, float2 dx, float2 dy) 
 	return cover;
 }
 
+float3 wet_rock() { return float3(0.06, 0.057, 0.05); }
 static const float WET = 0.45; // how much light wet sand reflects, compared to dry sand
 
 [shader("fragment")]
@@ -207,7 +222,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 	float2    dx = ddx(input.at) * 2, dy = ddy(input.at) * 2; // here, for the same reason as `sea_point`
 
 	// Where we look through the surface of the sea. We see its bottom further away.
-	bool   is_sea  = input.shore < 0;
+	bool   is_sea  = input.shore < 0 && input.height < 0.3; // the triangles of a cliff don't end exactly at the coast
 	float  through = is_sea ? hit_sea(f, input.relative) : -1;
 	float3 surface = input.relative * (through > 0 ? min(through, 1) : 1);
 	float2 place   = water_place(f, surface);
@@ -242,12 +257,14 @@ float4 fragment_main(Varyings input) : SV_Target {
 
 		// Sand next to the sea, darker where waves make it wet. Not in harbors.
 		float town  = dot(cover.amounts, float4(cover.types == TOWN));
-		float beach = smoothstep(16, 5, input.shore) * smoothstep(4, 1.5, input.height) * (1 - smoothstep(0.15, 0.35, slope)) * input.detail * (1 - town);
+		float beach = smoothstep(16, 5, input.shore) * smoothstep(4, 1.5, input.height) * (1 - smoothstep(0.15, 0.35, slope)) * input.detail * (1 - town) * (1 - input.cliff);
 		if (beach > 0) {
 			Ground_Sample s = sample_material(f, SAND, on.origin, on.at, on.dx, on.dy);
 			color = lerp(color, sand() * s.color * lerp(WET, 1, smoothstep(1, 6, input.shore)), beach);
 			water *= 1 - beach;
 		}
+		// Waves keep the foot of a cliff wet.
+		color *= lerp(1, 0.5, smoothstep(1.6, 0.4, input.height) * smoothstep(12, 6, input.shore) * input.cliff);
 		light = surface_light(f, color, input.relative, normal);
 		if (water > 0) {
 			float3 below = light_below(f, input.relative, 20, 0, false, point);
@@ -255,10 +272,11 @@ float4 fragment_main(Varyings input) : SV_Target {
 		}
 	} else {
 		float3 bottom = sand() * lerp(WET, 1, smoothstep(0, -15, input.shore)); // the same as on land, where waves slide back over it
-		light = light_below(f, surface, max(-input.height, 0), bottom, true, point);
+		bottom = lerp(bottom, wet_rock(), input.cliff);
+		light = light_below(f, surface, depth_at(input.shore, input.cliff), bottom, true, point);
 		// Further than the surface with real waves (sea_surface.slang), we draw everything here.
 		if (length(place) > f->sea->reach) {
-			float foam = surf(f, surface, -input.shore, 1, pixel);
+			float foam = surf(f, surface, -input.shore, 1, input.cliff, pixel);
 			light = water_light(f, surface, light, place, place_x, place_y, 1, foam, pixel);
 		}
 	}

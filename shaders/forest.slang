@@ -34,7 +34,9 @@ struct Forest_Block {
 	float3        center; // of the tile, relative to the camera
 	int2          corner; // of this block in it, in quads
 	int2          origin; // of the tile
-	uint          _;
+	float         drawn_scale; // how many quads of `drawn` one of ours is
+	Terrain_Tile *drawn;       // what we see there: the same tile, or a part of it with more detail
+	int2          drawn_corner; // where that starts in ours, in its quads
 };
 
 struct Forest_Runway {
@@ -145,9 +147,15 @@ void place_main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
 	if (steep > 0.75 + 0.3 * next(random)) return; // there is rock
 
 	// On the same two triangles as the ground, and a bit into it.
-	float2 t      = at - quad;
-	float  height = t.x + t.y < 1 ? heights.x + t.x * (heights.y - heights.x) + t.y * (heights.z - heights.x)
-	                              : heights.w + (1 - t.x) * (heights.z - heights.w) + (1 - t.y) * (heights.y - heights.w);
+	float2 on     = clamp(at * block->drawn_scale - block->drawn_corner, 0, QUADS - 0.001);
+	uint   bit    = uint(on.y) / BLOCK_QUADS * (QUADS / BLOCK_QUADS) + uint(on.x) / BLOCK_QUADS;
+	Terrain_Tile *drawn = block->drawn;
+	if ((drawn->fine_blocks[bit / 32] >> (bit % 32) & 1) == 0) { drawn = tile; on = at; } // that is what we see there
+	int2   low    = int2(on);
+	float2 t      = on - low;
+	float4 ground_at = float4(height_or(drawn, low, 0), height_or(drawn, low + int2(1, 0), 0), height_or(drawn, low + int2(0, 1), 0), height_or(drawn, low + 1, 0));
+	float  height = t.x + t.y < 1 ? ground_at.x + t.x * (ground_at.y - ground_at.x) + t.y * (ground_at.z - ground_at.x)
+	                              : ground_at.w + (1 - t.x) * (ground_at.z - ground_at.w) + (1 - t.y) * (ground_at.y - ground_at.w);
 	Tile_Place ground = tile_place(tile, at);
 	if (ground.detail < 0.5) return;
 

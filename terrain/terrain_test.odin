@@ -272,3 +272,68 @@ shore_of_old_files :: proc(t: ^testing.T) {
 	}
 	free_all(context.temp_allocator)
 }
+
+// A coast from south to north, with a cliff of 20 m on its right, and a flat hill on that further on.
+@(private="file")
+coast_example :: proc(x, y: int) -> (height, shore: f64) {
+	spacing := level_spacing(11)
+	shore = (f64(x) - 100.3 + 3 * math.sin(f64(y) / 9)) * spacing
+	height = 0 if shore < 0 else 20 + (30 * math.smoothstep(150.0, 200.0, f64(x)))
+	return
+}
+
+@(private="file")
+refine_example :: proc(tile: Tile, heights: ^Heights, shore: ^[STRIDE * STRIDE]f32) -> Header {
+	header := Header{height_offset = -1050, height_scale = 0.1875}
+	from   := new(Layers, context.temp_allocator)
+	for y in -BORDER..=QUADS + BORDER {
+		for x in -BORDER..=QUADS + BORDER {
+			i := sample_index(x, y)
+			height, meters := coast_example(x, y)
+			from.heights[i] = height_to_sample(header, height)
+			from.shore[i]   = shore_from_meters(meters, level_spacing(11))
+		}
+	}
+	from.cover = .Grass
+	cover := new(Cover_Map, context.temp_allocator)
+	fine := refine(header, from, {.Positive_X, 11, 0, 0}, tile, heights, shore, cover)
+	for type in cover { if type != .Grass { return {} } }
+	return fine
+}
+
+@(test)
+refined_coast :: proc(t: ^testing.T) {
+	heights := new(Heights, context.temp_allocator)
+	shore   := new([STRIDE * STRIDE]f32, context.temp_allocator)
+	for column in u32(0)..<4 {
+		header := refine_example({.Positive_X, 13, column, 1}, heights, shore)
+		testing.expect(t, header != {}, "grass should stay grass")
+		for y in 0..=QUADS {
+			for x in 0..=QUADS {
+				i      := sample_index(x, y)
+				height := sample_to_height(header, heights[i])
+				testing.expect(t, (height == 0) == (shore[i] <= 0), "only the sea is exactly at 0")
+				testing.expect(t, height >= 0 && height < 55, "a curve shouldn't go far beyond its points")
+				if x % 4 != 0 || y % 4 != 0 { continue }
+				// The points of the file are still there, except where the cliff rises.
+				before, meters := coast_example(int(column) * QUADS / 4 + x / 4, QUADS / 4 + y / 4)
+				testing.expect(t, abs(f64(shore[i]) - meters) < 2 || abs(meters) > 280)
+				if meters > 20 { testing.expectf(t, abs(height - before) < 0.2, "%v m instead of %v m", height, before) }
+			}
+		}
+	}
+}
+
+@(test)
+refined_neighbors_fit :: proc(t: ^testing.T) {
+	a, b     := new(Heights, context.temp_allocator), new(Heights, context.temp_allocator)
+	a_shore  := new([STRIDE * STRIDE]f32, context.temp_allocator)
+	b_shore  := new([STRIDE * STRIDE]f32, context.temp_allocator)
+	a_header := refine_example({.Positive_X, 13, 1, 1}, a, a_shore)
+	b_header := refine_example({.Positive_X, 13, 1, 2}, b, b_shore)
+	for x in 0..=QUADS {
+		i, j := sample_index(x, QUADS), sample_index(x, 0)
+		testing.expect(t, abs(sample_to_height(a_header, a[i]) - sample_to_height(b_header, b[j])) < 0.05)
+		testing.expect(t, abs(a_shore[i] - b_shore[j]) < 0.01)
+	}
+}

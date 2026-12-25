@@ -28,11 +28,14 @@ public struct Terrain_Tile {
 	public float  height_scale;
 	public float  skirt;         // meters
 	public float  spacing;       // meters between heights
+	public float  shore_reach;   // meters, see `shore_at`
 	public float2 colors;        // the corner of its colors in the texture `tile_colors`, in pixels. Negative if it has none.
 	public float  detail[POINTS * POINTS]; // from 0 at the edge of a region to 1 well inside it
+	public float  cliffs[POINTS * POINTS]; // from 0 at a beach to 1 where the coast is steep rock
+	public uint2  fine_blocks;             // a bit for each block of 32 quads, row by row: is there more detail than in the file?
 	public uint   heights[(STRIDE * STRIDE + 1) / 2]; // two u16 in each
 	public uint   cover[(COVER_STRIDE * COVER_STRIDE + 3) / 4]; // four u8 in each, see terrain/cover.odin
-	public uint   shore[(STRIDE * STRIDE + 3) / 4];   // four i8 in each, see terrain/shore.odin
+	public uint   shore[(STRIDE * STRIDE + 3) / 4];   // four i8 in each, see `shore_at`
 };
 
 public uint sample(Terrain_Tile *tile, int2 at) {
@@ -41,11 +44,12 @@ public uint sample(Terrain_Tile *tile, int2 at) {
 	return (i & 1) != 0 ? pair >> 16 : pair & 0xFFFF;
 }
 
-// Meters to the coast.
+// Meters to the coast, negative in the sea. The square root is stored, so close to the coast we know it best.
 public float shore_at(Terrain_Tile *tile, int2 at) {
 	uint i = (at.y + BORDER) * STRIDE + at.x + BORDER;
 	int  s = int(tile->shore[i / 4] << (24 - i % 4 * 8)) >> 24;
-	return (s + 0.5) * tile->spacing / 8;
+	float root = (s + 0.5) / 128;
+	return root * abs(root) * tile->shore_reach;
 }
 
 public float height_or(Terrain_Tile *tile, int2 at, float otherwise) {
@@ -79,6 +83,14 @@ public Tile_Place tile_place(Terrain_Tile *tile, float2 at) {
 	place.step_y   = lerp(c - a, d - b, t.x) / QUADS_PER_CELL;
 	place.detail   = lerp(lerp(tile->detail[i], tile->detail[i + 1], t.x), lerp(tile->detail[i + POINTS], tile->detail[i + POINTS + 1], t.x), t.y);
 	return place;
+}
+
+// Is the coast around here a beach, 0, or a cliff, 1?
+public float cliff_at(Terrain_Tile *tile, float2 at) {
+	int2   cell = min(int2(at) / QUADS_PER_CELL, POINTS - 2);
+	float2 t    = (at - cell * QUADS_PER_CELL) / QUADS_PER_CELL;
+	int    i    = cell.y * POINTS + cell.x;
+	return lerp(lerp(tile->cliffs[i], tile->cliffs[i + 1], t.x), lerp(tile->cliffs[i + POINTS], tile->cliffs[i + POINTS + 1], t.x), t.y);
 }
 
 // See terrain/cover.odin. `at` is in points of the cover, two for each quad.

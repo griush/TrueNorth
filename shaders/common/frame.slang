@@ -54,7 +54,7 @@ public struct Sea {
 	public float  reach;       // m. Until there, the water is a real surface with waves. Beyond, it's only a color on the terrain.
 	public uint   mirror;      // texture: the sky, see shaders/sky_mirror.slang
 	public float  use_mirror;  // 0 in space, where the sky above the water isn't what is above the camera
-	public float2 wind;        // direction where it blows to, east and north
+	public float2 foam_start;  // m, where the camera is in the pattern of the foam, see `foam_nets`
 };
 
 // The weather in one square of the map. Must match clouds.odin.

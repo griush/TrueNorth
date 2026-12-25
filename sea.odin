@@ -62,7 +62,7 @@ Sea :: struct {
 	reach:       f32,
 	mirror:      u32,
 	use_mirror:  f32,
-	wind:        [2]f32,
+	foam_start:  [2]f32,
 }
 
 @(private="file")
@@ -219,7 +219,8 @@ sea_update :: proc(
 	sea.roughness   = f32(0.0008 + 0.0006 * state.wind) // Cox and Munk measured 0.003 + 0.005 * wind for all waves together
 	sea.reach       = f32(s.reach)
 	sea.mirror      = gpu.texture_index(s.device, s.mirror)
-	sea.wind        = toward(state.wind_from, 1)
+	FOAM_PERIOD :: 1024 // m, as in shaders/common/sea.slang
+	sea.foam_start  = {f32(s.place.x - math.floor(s.place.x / FOAM_PERIOD) * FOAM_PERIOD), f32(s.place.y - math.floor(s.place.y / FOAM_PERIOD) * FOAM_PERIOD)}
 	sea.use_mirror  = f32(1 - math.smoothstep(15_000.0, 40_000.0, height))
 
 	// The sky as seen from the water.
