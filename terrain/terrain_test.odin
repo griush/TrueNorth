@@ -378,6 +378,43 @@ roads_stay_the_same :: proc(t: ^testing.T) {
 }
 
 @(test)
+buildings_in_files :: proc(t: ^testing.T) {
+	list := []Building{
+		{kind = {height = 123, use = .Apartments, known = .Floors, color = {90, 80, 70}}, corners = {{10, 20}, {500, 25}, {490, 700}, {-30, 690}}, ends = {4}},
+		// With a courtyard.
+		{kind = {height = 8300, use = .Office, known = .Mapped, color = {1, 2, 3}},
+		 corners = {{60000, 60000}, {66000, 60000}, {66000, 66000}, {60000, 66000}, {61000, 61000}, {61000, 62000}, {62000, 61000}}, ends = {4, 7}},
+		{kind = {height = 25, known = .Guess}, corners = {{0, 0}, {30, 0}, {0, 30}}, ends = {3}},
+	}
+	compressed, err := buildings_compress(list, context.temp_allocator)
+	testing.expect(t, err == nil)
+	read, read_err := buildings_decompress(compressed)
+	testing.expect(t, read_err == nil && len(read) == len(list))
+	for b, i in read {
+		testing.expect_value(t, b.kind, list[i].kind)
+		testing.expect(t, slice.equal(b.corners, list[i].corners) && slice.equal(b.ends, list[i].ends))
+	}
+	buildings_delete(read)
+
+	// Broken files must give an error or something harmless, never a crash.
+	bytes, _ := _decompress(compressed[4:], int((^u32le)(raw_data(compressed))^), context.temp_allocator)
+	for i in 0..<len(bytes) {
+		for value in ([]u8{0, 1, 127, 128, 255}) {
+			broken := slice.clone(bytes, context.temp_allocator)
+			broken[i] = value
+			packed, _ := _compress(broken, context.temp_allocator)
+			size: u32le = u32le(len(broken))
+			whole := slice.concatenate([][]u8{(cast([^]u8)&size)[:4], packed}, context.temp_allocator)
+			if r, e := buildings_decompress(whole); e == nil { buildings_delete(r) }
+		}
+	}
+	none, none_err := buildings_compress(nil, context.temp_allocator)
+	testing.expect(t, none_err == nil)
+	nothing, nothing_err := buildings_decompress(none)
+	testing.expect(t, nothing_err == nil && len(nothing) == 0)
+}
+
+@(test)
 places_outside_tiles :: proc(t: ^testing.T) {
 	place := earth.location_degrees(41.9, 2.76, 0)
 	tile, sample := tile_at(place, ROADS_LEVEL)

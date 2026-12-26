@@ -144,7 +144,6 @@ satellite_read :: proc(square: ^Satellite_Square, path: string) -> (ok: bool) {
 }
 
 // Mixes the 4 pixels around a place. Black if none of them has data.
-@(private="file")
 satellite_sample :: proc(source: Satellite_Source, mip: int, latitude, longitude: f64) -> [3]f32 {
 	size := SATELLITE_PIXELS >> uint(mip)
 	x, y := (longitude + 180) * f64(size) - 0.5, (90 - latitude) * f64(size) - 0.5
@@ -179,7 +178,6 @@ The game also has its own light and snow, but photos have some of those in them:
 - Where snow stays for more than half of the year, the middle value has some of it. Snow reflects more blue than green, and nearly
   nothing else does. So that tells how much snow there is in a pixel, and what is left without it. Black if that is nearly nothing.
 */
-@(private="file")
 clean_color :: proc(color: [3]f32, type: terrain.Cover) -> [3]f32 {
 	BLUEST :: 0.92 // most blue that ground has, compared to its green
 	SNOW   :: [3]f32{0.8, 0.83, 0.88}

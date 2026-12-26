@@ -1,5 +1,6 @@
 package terrain_tool
 
+import "../../buildings"
 import "../../earth"
 import "../../terrain"
 import "core:compress/deflate"
@@ -10,26 +11,35 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:sync"
+import "core:time"
 
 /*
 Files with everything that OpenStreetMap knows about a country or a part of it, by Geofabrik. Its servers for questions, as in airports_osm.odin,
-are too slow for all roads of a region.
+are too slow for all roads and buildings of a region.
 
 The format ("PBF") is a list of compressed blocks of about 8000 things each. Nodes are places, and ways are lists of nodes with tags, which are
-pairs of texts such as highway = primary. Inside, numbers are written as in Google's "protocol buffers".
+pairs of texts such as highway = primary. Relations are lists of ways, also with tags: buildings with a courtyard, for example. Inside, numbers
+are written as in Google's "protocol buffers".
 */
 GEOFABRIK_CACHE :: "geofabrik"
 GEOFABRIK_INDEX :: "https://download.geofabrik.de/index-v1.json"
 
 Osm_File :: struct {
+	path:   string,
 	data:   []u8,
 	blocks: []Osm_Block,
+
+	time:    u32,    // it has all changes that people made until then, in seconds since 1970
+	updates: string, // where the changes of every day since then are, see osm_changes.odin
+	number:  int,    // of the last day that it has
 }
 
 Osm_Block :: struct {
-	content:  []u8,
-	has_ways: bool, // known after `osm_ways`
-	has_nodes: bool,
+	content:       []u8,
+	has_nodes:     bool, // these are known after `osm_ways` or `osm_relations`
+	has_ways:      bool,
+	has_relations: bool,
+	known:         bool,
 }
 
 Osm_Tag :: struct { key, value: string }
@@ -38,12 +48,32 @@ Osm_Way :: struct($Info: typeid) {
 	id:    i64,
 	nodes: []i64,
 	info:  Info,
+	wanted: bool, // because of its tags
+}
+
+Osm_Relation :: struct($Info: typeid) {
+	id:      i64,
+	members: []Osm_Member, // only the ways
+	info:    Info,
+}
+
+Osm_Member :: struct {
+	way:   i64,
+	inner: bool, // the edge of a hole
 }
 
 // ---- which files
 
-// The smallest files that have all land of the area. This downloads them unless we have them already.
-osm_files_for :: proc(area: terrain.Area, heights: Source) -> (paths: []string, ok: bool) {
+OSM_PLACES :: 65 // in each direction
+
+// Where `osm_urls_for` looks: OSM_PLACES by OSM_PLACES places in the area, row by row.
+osm_place :: proc(area: terrain.Area, index: int) -> earth.Location {
+	column, row := f64(index % OSM_PLACES) / (OSM_PLACES - 1), f64(index / OSM_PLACES) / (OSM_PLACES - 1)
+	return earth.location_degrees(math.lerp(area.south, area.north, row), math.lerp(area.west, area.east, column), 0)
+}
+
+// The smallest files that have all land of the area. `is_land` says that for each `osm_place`.
+osm_urls_for :: proc(area: terrain.Area, is_land: []bool) -> (urls: []string, ok: bool) {
 	Feature :: struct {
 		properties: struct { id, parent: string, urls: struct { pbf: string } },
 		geometry:   struct { coordinates: [][][][2]f64 }, // polygons, of rings, of longitudes and latitudes
@@ -75,44 +105,53 @@ osm_files_for :: proc(area: terrain.Area, heights: Source) -> (paths: []string, 
 	}
 	slice.sort_by(extracts[:], proc(a, b: Extract) -> bool { return a.size < b.size })
 
-	// Which one has each of many places in the area.
-	PLACES :: 64
 	found: [dynamic]string
-	for row in 0..=PLACES {
-		next: for column in 0..=PLACES {
-			place := [2]f64{math.lerp(area.west, area.east, f64(column) / PLACES), math.lerp(area.south, area.north, f64(row) / PLACES)}
-			height := source_height(heights, earth.location_degrees(place.y, place.x, 0), 200)
-			if math.is_nan(height) || height == 0 { continue }
-			for e in extracts {
-				inside := false
-				for polygon in e.geometry.coordinates {
-					for ring in polygon {
-						for p, i in ring {
-							q := ring[(i + 1) % len(ring)]
-							if (p.y > place.y) != (q.y > place.y) && place.x < (q.x - p.x) * (place.y - p.y) / (q.y - p.y) + p.x { inside = !inside }
-						}
-					}
-				}
-				if !inside { continue }
-				if !slice.contains(found[:], e.properties.urls.pbf) { append(&found, e.properties.urls.pbf) }
-				continue next
+	next: for land, i in is_land {
+		if !land { continue }
+		here  := osm_place(area, i)
+		place := [2]f64{math.to_degrees(here.longitude), math.to_degrees(here.latitude)}
+		for e in extracts {
+			inside := false
+			for polygon in e.geometry.coordinates {
+				for ring in polygon { inside ~= buildings.inside(ring, place) }
 			}
+			if !inside { continue }
+			if !slice.contains(found[:], e.properties.urls.pbf) { append(&found, e.properties.urls.pbf) }
+			continue next
 		}
 	}
+	return found[:], true
+}
 
-	list: [dynamic]string
-	for url in found {
-		path := strings.clone(cached(fmt.tprintf(GEOFABRIK_CACHE + "/%s", url[strings.last_index_byte(url, '/') + 1:])))
+osm_file_path :: proc(url: string) -> string {
+	return strings.clone(cached(fmt.tprintf(GEOFABRIK_CACHE + "/%s", url[strings.last_index_byte(url, '/') + 1:])))
+}
+
+// Downloads the files for the area, unless we have them already, and opens them. They stay in memory until `osm_close`.
+osm_files_load :: proc(area: terrain.Area, heights: Source) -> (files: []Osm_File, ok: bool) {
+	is_land := make([]bool, OSM_PLACES * OSM_PLACES)
+	defer delete(is_land)
+	for &land, i in is_land {
+		height := source_height(heights, osm_place(area, i), 200)
+		land = !math.is_nan(height) && height != 0
+	}
+	urls := osm_urls_for(area, is_land) or_return
+	files = make([]Osm_File, len(urls))
+	for url, i in urls {
+		path := osm_file_path(url)
 		if osm_again || !os.exists(path) {
 			// Keep the old one until we have the new one.
 			fmt.printfln("Getting %s, which can be large...", url)
 			fresh := fmt.aprintf("%s.new", path)
 			download(url, fresh) or_return
+			// It has the date of the server, but `osm_file_changes` wants to know if it's newer than a region file.
+			_ = os.change_times(fresh, time.now(), time.now())
 			if os.rename(fresh, path) != nil { return }
 		}
-		append(&list, path)
+		files[i] = osm_open(path) or_return
+		if files[i].time > 0 { osm_oldest = min(osm_oldest, files[i].time) if osm_oldest > 0 else files[i].time }
 	}
-	return list[:], true
+	return files, true
 }
 
 // ---- the format
@@ -183,6 +222,7 @@ unpack :: proc(block: []u8) -> (content: []u8, ok: bool) {
 
 osm_open :: proc(path: string) -> (file: Osm_File, ok: bool) {
 	defer if !ok { print_broken(path) }
+	file.path = path
 	err: os.Error
 	file.data, err = os.read_entire_file(path, context.allocator)
 	if err != nil { return }
@@ -210,8 +250,12 @@ osm_open :: proc(path: string) -> (file: Osm_File, ok: bool) {
 			// It has all changes that people made until this time.
 			info := unpack(content) or_return
 			for len(info) > 0 {
-				field, value, _ := next_field(&info) or_return
-				if field == 32 { osm_oldest = min(osm_oldest, u32(value)) if osm_oldest > 0 else u32(value) }
+				field, value, text := next_field(&info) or_return
+				switch field {
+				case 32: file.time    = u32(value)
+				case 33: file.number  = int(value)
+				case 34: file.updates = strings.clone(string(text))
+				}
 			}
 		}
 	}
@@ -225,20 +269,22 @@ osm_close :: proc(file: ^Osm_File) {
 	file^ = {}
 }
 
-// All ways for which `parse` returns true. The tags only exist until it returns.
-osm_ways :: proc(file: ^Osm_File, $Info: typeid, parse: proc(tags: []Osm_Tag) -> (info: Info, wanted: bool)) -> (ways: []Osm_Way(Info), ok: bool) {
+// All ways for which `parse` returns true, and those with a number in `also`, which must be sorted. The tags only exist until `parse` returns.
+osm_ways :: proc(file: ^Osm_File, $Info: typeid, parse: proc(tags: []Osm_Tag) -> (info: Info, wanted: bool), also: []i64 = nil) -> (ways: []Osm_Way(Info), ok: bool) {
 	Job :: struct {
 		file:   ^Osm_File,
 		parse:  proc(tags: []Osm_Tag) -> (info: Info, wanted: bool),
+		also:   []i64,
 		ways:   [dynamic]Osm_Way(Info),
 		failed: bool,
 		mutex:  sync.Mutex,
 	}
-	job := Job{file = file, parse = parse}
+	job := Job{file = file, parse = parse, also = also}
 	parallel(len(file.blocks), os.get_processor_core_count(), &job, proc(job: ^Job, index: int) {
 		block := &job.file.blocks[index]
+		if block.known && !block.has_ways { return }
 		found := make([dynamic]Osm_Way(Info), context.temp_allocator)
-		good  := ways_in_block(block, Info, job.parse, &found)
+		good  := ways_in_block(block, Info, job.parse, job.also, &found)
 		sync.guard(&job.mutex)
 		if !good { job.failed = true }
 		append(&job.ways, ..found[:])
@@ -247,7 +293,7 @@ osm_ways :: proc(file: ^Osm_File, $Info: typeid, parse: proc(tags: []Osm_Tag) ->
 }
 
 @(private="file")
-ways_in_block :: proc(block: ^Osm_Block, $Info: typeid, parse: proc(tags: []Osm_Tag) -> (info: Info, wanted: bool), found: ^[dynamic]Osm_Way(Info)) -> (ok: bool) {
+ways_in_block :: proc(block: ^Osm_Block, $Info: typeid, parse: proc(tags: []Osm_Tag) -> (info: Info, wanted: bool), also: []i64, found: ^[dynamic]Osm_Way(Info)) -> (ok: bool) {
 	texts := make([dynamic]string, context.temp_allocator)
 	tags  := make([dynamic]Osm_Tag, context.temp_allocator)
 	all   := unpack(block.content) or_return
@@ -262,9 +308,10 @@ ways_in_block :: proc(block: ^Osm_Block, $Info: typeid, parse: proc(tags: []Osm_
 		if field != 2 { continue }
 		for len(group) > 0 {
 			kind, _, way := next_field(&group) or_return
-			if kind == 1 || kind == 2 { block.has_nodes = true }
+			block.has_nodes     ||= kind == 1 || kind == 2
+			block.has_ways      ||= kind == 3
+			block.has_relations ||= kind == 4
 			if kind != 3 { continue }
-			block.has_ways = true
 			id: i64
 			keys, values, nodes: []u8
 			for len(way) > 0 {
@@ -282,16 +329,98 @@ ways_in_block :: proc(block: ^Osm_Block, $Info: typeid, parse: proc(tags: []Osm_
 				if key >= u64(len(texts)) || value >= u64(len(texts)) { return }
 				append(&tags, Osm_Tag{texts[key], texts[value]})
 			}
-			info := parse(tags[:]) or_continue
+			info, wanted := parse(tags[:])
+			if !wanted {
+				if len(also) == 0 { continue }
+				if _, is_also := slice.binary_search(also, id); !is_also { continue }
+			}
 			list: [dynamic]i64
 			last: i64
 			for len(nodes) > 0 {
 				take_delta(&nodes, &last) or_return
 				append(&list, last)
 			}
-			if len(list) >= 2 { append(found, Osm_Way(Info){id, list[:], info}) } else { delete(list) }
+			if len(list) >= 2 { append(found, Osm_Way(Info){id, list[:], info, wanted}) } else { delete(list) }
 		}
 	}
+	block.known = true
+	return true
+}
+
+// All relations for which `parse` returns true. As `osm_ways`.
+osm_relations :: proc(file: ^Osm_File, $Info: typeid, parse: proc(tags: []Osm_Tag) -> (info: Info, wanted: bool)) -> (relations: []Osm_Relation(Info), ok: bool) {
+	Job :: struct {
+		file:      ^Osm_File,
+		parse:     proc(tags: []Osm_Tag) -> (info: Info, wanted: bool),
+		relations: [dynamic]Osm_Relation(Info),
+		failed:    bool,
+		mutex:     sync.Mutex,
+	}
+	job := Job{file = file, parse = parse}
+	parallel(len(file.blocks), os.get_processor_core_count(), &job, proc(job: ^Job, index: int) {
+		block := &job.file.blocks[index]
+		if block.known && !block.has_relations { return }
+		found := make([dynamic]Osm_Relation(Info), context.temp_allocator)
+		good  := relations_in_block(block, Info, job.parse, &found)
+		sync.guard(&job.mutex)
+		if !good { job.failed = true }
+		append(&job.relations, ..found[:])
+	})
+	return job.relations[:], !job.failed
+}
+
+@(private="file")
+relations_in_block :: proc(block: ^Osm_Block, $Info: typeid, parse: proc(tags: []Osm_Tag) -> (info: Info, wanted: bool), found: ^[dynamic]Osm_Relation(Info)) -> (ok: bool) {
+	texts := make([dynamic]string, context.temp_allocator)
+	tags  := make([dynamic]Osm_Tag, context.temp_allocator)
+	all   := unpack(block.content) or_return
+	for rest := all; len(rest) > 0; {
+		field, _, group := next_field(&rest) or_return
+		if field == 1 {
+			for len(group) > 0 {
+				_, _, text := next_field(&group) or_return
+				append(&texts, string(text))
+			}
+		}
+		if field != 2 { continue }
+		for len(group) > 0 {
+			kind, _, relation := next_field(&group) or_return
+			block.has_nodes     ||= kind == 1 || kind == 2
+			block.has_ways      ||= kind == 3
+			block.has_relations ||= kind == 4
+			if kind != 4 { continue }
+			id: i64
+			keys, values, roles, members, types: []u8
+			for len(relation) > 0 {
+				part, value, bytes := next_field(&relation) or_return
+				switch part {
+				case 1:  id      = i64(value)
+				case 2:  keys    = bytes
+				case 3:  values  = bytes
+				case 8:  roles   = bytes
+				case 9:  members = bytes
+				case 10: types   = bytes
+				}
+			}
+			clear(&tags)
+			for len(keys) > 0 {
+				key, value := take_varint(&keys) or_return, take_varint(&values) or_return
+				if key >= u64(len(texts)) || value >= u64(len(texts)) { return }
+				append(&tags, Osm_Tag{texts[key], texts[value]})
+			}
+			info := parse(tags[:]) or_continue
+			list: [dynamic]Osm_Member
+			last: i64
+			for len(members) > 0 {
+				take_delta(&members, &last) or_return
+				type, role := take_varint(&types) or_return, take_varint(&roles) or_return
+				if role >= u64(len(texts)) { return }
+				if type == 1 { append(&list, Osm_Member{last, texts[role] == "inner"}) }
+			}
+			append(found, Osm_Relation(Info){id, list[:], info})
+		}
+	}
+	block.known = true
 	return true
 }
 

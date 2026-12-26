@@ -141,20 +141,16 @@ Network :: struct {
 	length: [terrain.Road_Class]f64, // m
 }
 
-roads_load :: proc(area: terrain.Area, heights: Source, max_level: u8) -> (result: Roads, ok: bool) {
-	fmt.println("Getting roads...")
-	paths := osm_files_for(area, heights) or_return
+roads_load :: proc(area: terrain.Area, files: []Osm_File, max_level: u8) -> (result: Roads, ok: bool) {
+	fmt.println("Connecting roads...")
 	n := Network{area = area}
 	ways: [dynamic]Osm_Way(terrain.Road_Kind)
 	ids:  []i64
 	{
-		files := make([]Osm_File, len(paths))
-		defer { for &f in files { osm_close(&f) }; delete(files) }
-		for path, i in paths {
-			files[i] = osm_open(path) or_return
-			some, good := osm_ways(&files[i], terrain.Road_Kind, road_kind)
+		for &file in files {
+			some, good := osm_ways(&file, terrain.Road_Kind, road_kind)
 			if !good {
-				print_broken(path)
+				print_broken(file.path)
 				return
 			}
 			append(&ways, ..some)
@@ -169,9 +165,9 @@ roads_load :: proc(area: terrain.Area, heights: Source, max_level: u8) -> (resul
 		ids = slice.unique(all[:])
 		n.places = make([][2]f64, len(ids))
 		for &p in n.places { p = math.nan_f64() }
-		for path, i in paths {
-			if !osm_nodes(files[i], ids, n.places) {
-				print_broken(path)
+		for file in files {
+			if !osm_nodes(file, ids, n.places) {
+				print_broken(file.path)
 				return
 			}
 		}
@@ -211,18 +207,15 @@ touches_area :: proc(n: Network, nodes: []i64) -> bool {
 
 // Mercator: longitude and latitude to a flat map with the right angles, which is what curves need. The further from the equator, the larger
 // everything is.
-@(private="file")
 to_map :: proc(degrees: [2]f64) -> [2]f64 {
 	return {math.to_radians(degrees.x), math.atanh(math.sin(math.to_radians(degrees.y)))} * earth.EQUATOR_RADIUS
 }
 
-@(private="file")
 from_map :: proc(at: [2]f64) -> earth.Location {
 	return {longitude = at.x / earth.EQUATOR_RADIUS, latitude = math.asin(math.tanh(at.y / earth.EQUATOR_RADIUS))}
 }
 
 // How many units a meter is.
-@(private="file")
 map_scale :: proc(at: [2]f64) -> f64 { return math.cosh(at.y / earth.EQUATOR_RADIUS) }
 
 // Steps 1 and 2.

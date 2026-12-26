@@ -10,7 +10,7 @@ import "terrain"
 import mu "vendor:microui"
 
 // The time, the weather, and where on Earth we are. Drag a slider, or shift + click to type.
-world_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view: ^Weather_View, road_view: ^Road_View, clock: ^Clock) {
+world_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view: ^Weather_View, road_view: ^Road_View, building_view: ^Building_View, clock: ^Clock) {
 	ctx := &ui.ctx
 
 	// Where the sliders point to. It must survive until the next frame.
@@ -98,6 +98,8 @@ world_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view
 			debug_ui.value(ui, "Tiles", "%s", ground_status(ground))
 			mu.checkbox(ctx, "Road center lines", &road_view.lines)
 			mu.checkbox(ctx, "Road arcs and junctions", &road_view.points)
+			mu.checkbox(ctx, "Building outlines", &building_view.show)
+			if building_view.show { mu.text(ctx, "Height: green measured, blue from floors, red a guess") }
 			regions: for region, i in ground.regions {
 				for other in ground.regions[:i] { if other.notice == region.notice { continue regions } }
 				// The licence of the data requires showing this. Our font has no © or ö.

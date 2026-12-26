@@ -21,7 +21,7 @@ pieces together, and fills in what is missing.
 @(rodata)
 OVERPASS := [?]string{"https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter"} // by volunteers
 OSM_CACHE  :: "openstreetmap"
-OSM_NOTICE :: `Coastlines, airports and roads: © OpenStreetMap contributors, available under the Open Database License. See openstreetmap.org/copyright.`
+OSM_NOTICE :: `Coastlines, airports, roads and buildings: © OpenStreetMap contributors, available under the Open Database License. See openstreetmap.org/copyright.`
 
 SHORTEST_RUNWAY :: 250 // m. Shorter ones are for model planes.
 

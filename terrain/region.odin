@@ -24,9 +24,9 @@ The sea is exactly at height 0, and land never is, as some land is lower than th
 */
 
 MAGIC   :: [4]u8{'F', 'S', 'T', 'R'}
-VERSION :: 6 // increase with every change of the format
+VERSION :: 7 // increase with every change of the format
 
-// Version 1 only had heights, version 2 had no airports, version 3 no shore, version 4 no colors, and version 5 no roads. They are the same otherwise.
+// Version 1 only had heights, version 2 had no airports, version 3 no shore, version 4 no colors, version 5 no roads, and version 6 no buildings. They are the same otherwise.
 OLDEST_VERSION :: 1
 
 Header :: struct #packed {
@@ -65,6 +65,7 @@ Layer :: enum u8 {
 	Shore,    // see shore.odin
 	Colors,   // see Tile_Colors
 	Roads,    // see roads.odin
+	Buildings, // see buildings.odin
 }
 
 // Tiles of 78 km, or the most detailed ones if the region has none like that.
@@ -84,6 +85,8 @@ Index_Entry :: struct #packed {
 Heights :: [STRIDE * STRIDE]u16
 
 NO_DATA :: max(u16)
+
+@(private) MOST_LAYER_BYTES :: 32_000_000 // compressed. A larger number in a file must be wrong.
 
 // `x` and `y` are from -BORDER to QUADS + BORDER.
 sample_index :: proc(x, y: int) -> int {
@@ -160,7 +163,7 @@ region_only_sea :: proc(allocator := context.allocator) -> (region: Region, data
 	for face in Face {
 		for level in u8(0)..=WORLD_MAX_LEVEL {
 			for y in 0..<u32(1) << level {
-				for x in 0..<u32(1) << level { region.tiles[Tile{face, level, x, y}] = {.Heights = {0, u32(len(data))}, .Cover = {}, .Airports = {}, .Shore = {}, .Colors = {}, .Roads = {}} }
+				for x in 0..<u32(1) << level { region.tiles[Tile{face, level, x, y}] = {.Heights = {0, u32(len(data))}, .Cover = {}, .Airports = {}, .Shore = {}, .Colors = {}, .Roads = {}, .Buildings = {}} }
 			}
 		}
 	}
@@ -193,7 +196,7 @@ _region_read_index :: proc(region: ^Region, allocator: runtime.Allocator) -> Err
 	for entry in index {
 		if entry.layer > max(Layer) { continue } // from the future
 		if entry.face > max(Face) || entry.level > MAX_LEVEL || entry.x >> entry.level != 0 || entry.y >> entry.level != 0 ||
-		   entry.offset > file_size || u64(entry.size) > file_size - entry.offset || entry.size == 0 || entry.size > size_of(Cover_Map) * 2 {
+		   entry.offset > file_size || u64(entry.size) > file_size - entry.offset || entry.size == 0 || entry.size > MOST_LAYER_BYTES {
 			return .Corrupt
 		}
 		tile := Tile{entry.face, entry.level, entry.x, entry.y}
