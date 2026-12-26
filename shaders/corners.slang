@@ -67,6 +67,7 @@ float with_last(float missing, float2 uv, float2 own_uv, float distance) {
 	float2 before = own_uv + last.xy / last.w * float2(0.5, -0.5) + 0.5 - (uv - f->shift); // from there to here, without the shift of antialias.slang
 	if (constants.keep <= 0 || last.w <= 0 || any(before < 0) || any(before > 1)) return missing;
 	float2 old = sample_texture_mipmap(constants.last, Sampler.Linear_Clamp, before, 0).xy;
+	if (!all(isfinite(old))) return missing;
 	return lerp(missing, old.x, constants.keep * smoothstep(0.15, 0.05, abs(old.y - last.w) / last.w));
 }
 
@@ -80,6 +81,7 @@ float2 corners_fragment(Screen_Varyings input) : SV_Target {
 	if (distance <= 0 || distance > END) return float2(0, distance);
 
 	float  share    = sample_texture_mipmap(constants.image, Sampler.Nearest_Clamp, uv, 0).a;
+	if (!isfinite(share)) share = 0; // a single one of those would spread over the whole screen, as every frame uses the last one
 	if (share < 0) share += 2; // the plane, see atmosphere.slang
 	share *= smoothstep(END, FADE, distance) * constants.strength;
 	if (share < 0.02) return float2(0, distance);
@@ -124,6 +126,7 @@ float2 corners_fragment(Screen_Varyings input) : SV_Target {
 		float2 arc = cos(lean) + 2 * horizon * sin(lean) - cos(2 * horizon - lean);
 		seen += size * (arc.x + arc.y) / 4;
 	}
+	if (!isfinite(seen)) seen = SLICES; // where there is no normal
 	return float2(with_last((1 - saturate(seen / SLICES)) * share, uv, input.uv, distance), distance);
 }
 

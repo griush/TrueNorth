@@ -349,6 +349,8 @@ float4 fragment_main(Impostor_Varyings input) : SV_Target {
 	// Alpha is how much of the pixel is covered, so make it solid that often.
 	if (color.a <= max(noise, 0.02) || !fade_visible(tree.fade, frac(noise + 0.5))) discard;
 	float4 other  = sample_texture_mipmap(shape.normal, Sampler.Linear_Clamp, uv, mipmap) / color.a * 2 - 1;
+	// Leaves that face opposite ways can add up to exactly nothing, which has no direction. Those face up.
+	if (dot(other.xyz, other.xyz) < 1e-6) other.xyz = float3(0, 0, 1);
 	float3 normal = normalize(tree_to_world(f, tree, other.xyz));
 
 	// Where the leaf really is. In the plane of the image, half of the tree would be in its own shadow.
