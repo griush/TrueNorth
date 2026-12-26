@@ -14,6 +14,7 @@ import ground_color;
 import ground_material;
 import pavement;
 import arcs;
+import asphalt;
 import markings;
 import paint;
 
@@ -203,13 +204,12 @@ public struct Road_Look {
 
 // `cover` gets less where something grows on the road. There is never snow on it, as people clear that. `patches` is ground_noise(1024).
 public Road_Look road_look(Frame_Constants *f, inout Road_Here here, float patches, float3 relative) {
-	float old   = saturate(0.55 + 0.5 * patches);
+	float old   = asphalt_age(patches);
 	float spots = ground_noise(f, relative, 16);
 	Road_Look look;
 	look.surface = road_surface(here.kind);
 	switch (look.surface) {
-	// New asphalt is black. The Sun bleaches it, and its stones appear.
-	case ASPHALT:  look.color = lerp(float3(0.032, 0.032, 0.035), float3(0.088, 0.086, 0.081), old); look.roughness = 0.55; break;
+	case ASPHALT:  look.color = asphalt_color(old);                                                  look.roughness = 0.6;  break;
 	case CONCRETE: look.color = float3(0.2, 0.19, 0.175) * lerp(1.1, 0.85, old);                     look.roughness = 0.6;  break;
 	case PAVING:   look.color = float3(0.13, 0.118, 0.106);                                          look.roughness = 0.6;  break;
 	case GRAVEL:   look.color = float3(0.17, 0.152, 0.125);                                          look.roughness = 0.9;  break;
@@ -306,9 +306,18 @@ public void add_roads(Frame_Constants *f, Paved_Here here, float3 up, Ground_Pla
 
 		float3 color = look.color, normal = up;
 		if (close > 0) {
-			Ground_Sample s = sample_material(f, MATERIALS[look.surface], on.origin, on.at, on.dx, on.dy);
-			color *= lerp(1, s.color, close);
-			normal = normalize(normal - (on.axis_x * s.slope.x + on.axis_y * s.slope.y) * close * 0.7);
+			float2 slope;
+			if (look.surface == ASPHALT) {
+				Asphalt s = asphalt_at(f, asphalt_age(on.patches), on.origin, on.at, on.dx, on.dy);
+				color          *= lerp(1, s.color, close);
+				slope           = s.slope;
+				look.roughness += s.roughness - 0.6;
+			} else {
+				Ground_Sample s = sample_material(f, MATERIALS[look.surface], on.origin, on.at, on.dx, on.dy);
+				color *= lerp(1, s.color, close);
+				slope  = s.slope * 0.7;
+			}
+			normal = normalize(normal - (on.axis_x * slope.x + on.axis_y * slope.y) * close);
 		}
 		surface.color     = lerp(surface.color, color, road.cover);
 		surface.normal    = normalize(lerp(surface.normal, normal, road.cover));
@@ -319,19 +328,23 @@ public void add_roads(Frame_Constants *f, Paved_Here here, float3 up, Ground_Pla
 
 	float cover = apron.asphalt + apron.concrete;
 	if (cover > 0) {
-		float  old   = saturate(0.55 + 0.5 * on.patches), spots = ground_noise(f, on.relative, 16);
-		float3 color = lerp(float3(0.032, 0.032, 0.035), float3(0.088, 0.086, 0.081), old) * apron.asphalt;
+		float  old   = asphalt_age(on.patches), spots = ground_noise(f, on.relative, 16);
+		float3 color = asphalt_color(old) * apron.asphalt;
 		if (apron.concrete > 0) color += float3(0.2, 0.19, 0.175) * lerp(1.1, 0.85, old) * slabs(here.meters, apron.angle, apron.size) * apron.concrete;
 		color *= (1 + spots * 0.08) / cover;
 		float3 normal = up;
+		float  roughness = 0.6;
 		if (close > 0) {
-			Ground_Sample s = sample_material(f, ASPHALTS, on.origin, on.at, on.dx, on.dy);
-			color *= lerp(1, s.color, close);
-			normal = normalize(normal - (on.axis_x * s.slope.x + on.axis_y * s.slope.y) * close * 0.5);
+			// Concrete has the same stains and a similar grain, but is smoother.
+			Asphalt s     = asphalt_at(f, old, on.origin, on.at, on.dx, on.dy);
+			float2  slope = s.slope * lerp(1, 0.5, apron.concrete / cover);
+			color    *= lerp(1, s.color, close);
+			normal    = normalize(normal - (on.axis_x * slope.x + on.axis_y * slope.y) * close);
+			roughness = s.roughness;
 		}
 		surface.color     = lerp(surface.color, color, cover);
 		surface.normal    = normalize(lerp(surface.normal, normal, cover));
-		surface.roughness = lerp(surface.roughness, 0.6, cover);
+		surface.roughness = lerp(surface.roughness, roughness, cover);
 		surface.shine     = max(surface.shine, cover);
 		water *= 1 - cover;
 	}

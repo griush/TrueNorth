@@ -9,6 +9,8 @@ import exposure;
 import atmosphere;
 import shadow;
 import noise;
+import lamps;
+import numbers;
 
 // Must match windsocks.odin.
 struct Windsock_Constants {
@@ -19,6 +21,7 @@ struct Windsock_Constants {
 	float  lift;
 	float  phase;
 	uint   shadow;
+	uint   lit;    // has lamps, for the night
 };
 [[vk::push_constant]] ConstantBuffer<Windsock_Constants> constants;
 
@@ -190,6 +193,12 @@ float4 fragment_main(Varyings input) : SV_Target {
 	} else {
 		Surface surface = { color, normal, 0.35, input.kind == CONCRETE ? 0 : 0.6 };
 		light = surface_light(f, surface, input.relative);
+	}
+	if (constants.lit != 0) {
+		// Four small lamps around the ring shine on it, so the end gets less. As these are always the same, we add what the cloth reflects.
+		float lux = 30 * lamps_on(f, constants.up, 0.3);
+		if (input.kind == CLOTH)        light.rgb += color * lux / (1 + 6 * input.at.x) * CANDELA / PI;
+		else if (input.kind == PAINTED) light.rgb += color * lux * 0.3 * smoothstep(3, HEIGHT, input.at.x) * CANDELA / PI;
 	}
 	return stored(f, through_air(air_until(f, input.relative), light));
 }

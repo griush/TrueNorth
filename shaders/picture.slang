@@ -35,6 +35,7 @@ struct Picture_Constants {
 	float  local;      // how much each part of the image adapts by itself
 	float  night;      // how much color disappears in the dark
 	float  vignette;
+	float  limit;      // stops, the most it can adapt to the dark
 };
 [[vk::push_constant]] ConstantBuffer<Picture_Constants> constants;
 
@@ -212,9 +213,8 @@ float4 show_fragment(Screen_Varyings input) : SV_Target {
 	float exposure = constants.exposure;
 	if (constants.automatic != 0) {
 		float used = used_to();
-		// With a full Moon we get to about 13 stops. Without one there's a limit to what eyes can do, so the ground stays black.
-		const float LIMIT = 18.5;
-		exposure *= exp2(min((DAY - used) * constants.adaptation, LIMIT));
+		// With a full Moon an eye gets to about 13 stops.
+		exposure *= exp2(min((DAY - used) * constants.adaptation, constants.limit));
 
 		// Each part of an eye also adapts a bit by itself, so we can see what is in a shadow while the sky is bright. The
 		// regions are very blurry, or there would be a bright line around every mountain.

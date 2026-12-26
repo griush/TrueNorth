@@ -3,6 +3,7 @@ package terrain_tool
 import "../../pack"
 import "core:fmt"
 import "core:image/jpeg"
+import "core:math"
 import "core:math/linalg"
 import "core:mem"
 import "core:os"
@@ -26,18 +27,23 @@ Material :: struct {
 	contrast: f32,    // how much of those in brightness to keep
 	repeats:  f32,    // see pack.Material
 	largest:  f32,
+	bumps:    f32,    // how steep they are on average, or 0 for as they are in the photo
 }
 
 @(rodata)
 MATERIALS := []Material{
-	{"Grass",   "grass_ground",      0.3,  0.8,  8,   3}, // 2.4 m
-	{"Shrubs",  "forrest_ground_01", 0.4,  0.8,  8,   3},
-	{"Rock",    "aerial_rocks_02",   0.85, 0.9,  0.5, 2}, // 38 m
-	{"Soil",    "brown_mud_03",      0.6,  0.45, 8,   3},
-	{"Stones",  "rocks_ground_05",   0.5,  0.8,  8,   4},
-	{"Sand",    "coast_sand_01",     0.5,  0.8,  1,   2}, // 19 m
-	{"Snow",    "snow_02",           1,    1,    8,   4},
-	{"Asphalt", "aerial_asphalt_01", 0.8,  0.4,  1,   0},
+	{"Grass",   "grass_ground",      0.3,  0.8,  8,   3, 0}, // 2.4 m
+	{"Shrubs",  "forrest_ground_01", 0.4,  0.8,  8,   3, 0},
+	{"Rock",    "aerial_rocks_02",   0.85, 0.9,  0.5, 2, 0}, // 38 m
+	{"Soil",    "brown_mud_03",      0.6,  0.45, 8,   3, 0},
+	{"Stones",  "rocks_ground_05",   0.5,  0.8,  8,   4, 0},
+	{"Sand",    "coast_sand_01",     0.5,  0.8,  1,   2, 0}, // 19 m
+	{"Snow",    "snow_02",           1,    1,    8,   4, 0},
+	// The first one is for stains and cracks, and the others for the grain. Those have to look alike, so that nobody sees where one becomes the next.
+	{"Asphalt",      "aerial_asphalt_01", 1, 0.5,  1, 0, 0}, // 19 m
+	{"Asphalt new",  "asphalt_track",     1, 0.7,  8, 0, 0.2},
+	{"Asphalt worn", "asphalt_pit_lane",  1, 0.7,  8, 0, 0.2},
+	{"Asphalt old",  "asphalt_04",        1, 0.7,  4, 0, 0.2}, // 4.8 m
 }
 
 @(private="file") N :: 1024 // pixels, both ways
@@ -75,6 +81,7 @@ generate_materials :: proc() -> (ok: bool) {
 			ratio  = linalg.lerp([3]f32{1, 1, 1}, ratio, material.contrast)
 			c.rgb  = linalg.clamp(ratio * average, 0, 1)
 		}
+		if material.bumps > 0 { even_out_bumps(images.normal, material.bumps) }
 		e := &encoded[index]
 		e.average = average
 		// Where bumps differ, their average is shorter. The shader never sees that: it only makes them weaker.
@@ -159,30 +166,50 @@ load_material :: proc(name: string, images: ^Images) -> (ok: bool) {
 	return true
 }
 
-/*
-Makes large areas equally bright. Otherwise a darker corner becomes a grid from far away, as the image repeats. So divide by a very blurry version
-of itself: an average of a square around each pixel, twice, first along rows and then along columns.
-*/
+// Makes large areas equally bright. Otherwise a darker corner becomes a grid from far away, as the image repeats.
 @(private="file")
 even_out :: proc(colors: [][4]f32) {
-	RADIUS :: N / 10
-	blurry, line := make([][3]f32, N * N), make([][3]f32, N)
-	defer { delete(blurry); delete(line) }
-	for c, i in colors { blurry[i] = c.rgb }
+	blurry := blur(colors, N / 10)
+	defer delete(blurry)
 	middle: [3]f32
 	for c in colors { middle += c.rgb / (N * N) }
+	for &c, i in colors { c.rgb *= middle / linalg.max(blurry[i], [3]f32{0.001, 0.001, 0.001}) }
+}
+
+// The same for the grain of asphalt: slopes that are larger than its stones would be stripes towards a low Sun. Then makes all as steep as `bumps`.
+@(private="file")
+even_out_bumps :: proc(normals: [][4]f32, bumps: f32) {
+	for &n in normals { n.xyz /= max(n.z, 0.1) } // now x and y are slopes
+	blurry := blur(normals, N / 50)
+	defer delete(blurry)
+	sum: f64
+	for &n, i in normals {
+		n.xy -= blurry[i].xy
+		sum  += f64(linalg.dot(n.xy, n.xy)) / 2
+	}
+	stronger := bumps / f32(math.sqrt(sum / (N * N)))
+	for &n in normals { n.xyz = linalg.normalize([3]f32{n.x * stronger, n.y * stronger, 1}) }
+}
+
+// The average of a square around each pixel, twice, first along rows and then along columns.
+@(private="file")
+blur :: proc(image: [][4]f32, radius: int) -> (blurry: [][3]f32) {
+	blurry = make([][3]f32, N * N)
+	line  := make([][3]f32, N)
+	defer delete(line)
+	for c, i in image { blurry[i] = c.xyz }
 	for pass in 0..<4 {
 		step, next := 1, N
 		if pass % 2 == 1 { step, next = N, 1 }
 		for row in 0..<N {
 			for &c, i in line { c = blurry[row * next + i * step] }
 			sum: [3]f32
-			for i in -RADIUS..=RADIUS { sum += line[(i + N) % N] }
+			for i in -radius..=radius { sum += line[(i + N) % N] }
 			for i in 0..<N {
-				blurry[row * next + i * step] = sum / (2 * RADIUS + 1)
-				sum += line[(i + RADIUS + 1) % N] - line[(i - RADIUS + N) % N]
+				blurry[row * next + i * step] = sum / f32(2 * radius + 1)
+				sum += line[(i + radius + 1) % N] - line[(i - radius + N) % N]
 			}
 		}
 	}
-	for &c, i in colors { c.rgb *= middle / linalg.max(blurry[i], [3]f32{0.001, 0.001, 0.001}) }
+	return
 }

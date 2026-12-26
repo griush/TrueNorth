@@ -91,6 +91,7 @@ ground_read_buildings :: proc(ground: ^Ground, slot: ^Slot, room: ^Loading_Room,
 	}
 	header := terrain.Header{height_offset = room.tile.height_offset, height_scale = room.tile.height_scale}
 	lamps  := street_lamps(ground, slot.tile, roads, header, &room.tile.heights) or_return
+	lamps   = airport_lights_in_tile(ground.airports.pavements[:], slot.tile, header, &room.tile.heights, lamps)
 	room.buildings, slot.building_blocks = building_tile_make(slot.tile, all[:], header, &room.tile.heights, &slot.blocks, lamps, ground.airports.pavements[:])
 	return nil
 }

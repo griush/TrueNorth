@@ -13,6 +13,7 @@ import screen;
 import ground_material;
 import ground_color;
 import road_surface;
+import asphalt;
 import paint;
 
 // Must match runways.odin.
@@ -152,9 +153,11 @@ float4 fragment_main(Varyings input) : SV_Target {
 	float patches = ground_noise(f, input.relative, 256);
 	float spots   = ground_noise(f, input.relative, 16);
 
+	float age     = asphalt_age(ground_noise(f, input.relative, 1024));
+
 	float3 color;
 	switch (constants.surface) {
-	case ASPHALT:  color = float3(0.062, 0.062, 0.065); break;
+	case ASPHALT:  color = asphalt_color(age);          break;
 	case CONCRETE: color = float3(0.23, 0.22, 0.2);     break;
 	case GRASS:    color = float3(0.085, 0.12, 0.034);  break; // mowed, so brighter than what is around it
 	case GRAVEL:   color = float3(0.2, 0.18, 0.15);     break;
@@ -198,13 +201,21 @@ float4 fragment_main(Varyings input) : SV_Target {
 
 	const float QUAD = 19.09; // m, see ground_material.slang
 	const uint  MATERIALS[5] = { ASPHALTS, ASPHALTS, GRASSES, STONES, SOIL };
-	Ground_Sample s = sample_material(f, slope ? GRASSES : MATERIALS[min(constants.surface, 4)], 0, at / QUAD, ddx(at) / QUAD, ddy(at) / QUAD);
+	Ground_Sample s;
+	float roughness = 0.9;
+	if (paved && !slope) {
+		Asphalt a = asphalt_at(f, age, 0, at / QUAD, ddx(at) / QUAD, ddy(at) / QUAD);
+		s = { a.color, a.slope * (constants.surface == CONCRETE ? 0.5 : 1), 0.5 };
+		roughness = a.roughness;
+	} else {
+		s = sample_material(f, slope ? GRASSES : MATERIALS[min(constants.surface, 4)], 0, at / QUAD, ddx(at) / QUAD, ddy(at) / QUAD);
+	}
 	// From the middle of the slope on, the terrain is higher. There our grass ends, a bit more ragged than a straight line.
 	if (slope && outside > SLOPE_WIDTH / 2 * (0.55 + 0.45 * saturate(s.height + spots * 0.5))) discard;
 	float3 along  = cross(constants.up, constants.across);
 	float3 normal = normalize(constants.up - constants.across * s.slope.x - along * s.slope.y);
 
-	Surface surface = { color * s.color, normal, constants.surface <= CONCRETE ? 0.55 : 0.9, slope ? 0 : 1 };
+	Surface surface = { color * s.color, normal, roughness, slope ? 0 : 1 };
 	if (slope && constants.pavement != nullptr) {
 		const float QUADS = 256;
 		float size = long + 2 * (SLOPE_WIDTH + 2); // of its square map

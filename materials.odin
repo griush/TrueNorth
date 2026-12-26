@@ -5,7 +5,7 @@ import "forge:gpu"
 import "pack"
 
 // What the ground is made of, up close. In the order of ground_material.slang. They come from the packs, where they have these names.
-Ground_Kind :: enum { Grass, Shrubs, Rock, Soil, Stones, Sand, Snow, Asphalt }
+Ground_Kind :: enum { Grass, Shrubs, Rock, Soil, Stones, Sand, Snow, Asphalt, Asphalt_New, Asphalt_Worn, Asphalt_Old }
 
 Ground_Materials :: struct {
 	list:       [Ground_Kind]Maybe(Pack_Material), // nil if no pack has it
@@ -61,6 +61,7 @@ materials_find :: proc(m: ^Ground_Materials, models: ^Models) {
 material_find :: proc(models: ^Models, kind: Ground_Kind) -> (m: Pack_Material, err: pack.Error) {
 	names := [Ground_Kind]string{
 		.Grass = "Grass", .Shrubs = "Shrubs", .Rock = "Rock", .Soil = "Soil", .Stones = "Stones", .Sand = "Sand", .Snow = "Snow", .Asphalt = "Asphalt",
+		.Asphalt_New = "Asphalt new", .Asphalt_Worn = "Asphalt worn", .Asphalt_Old = "Asphalt old",
 	}
 	for p in models.packs {
 		id   := pack.find(p.pack, .Material, names[kind]) or_continue

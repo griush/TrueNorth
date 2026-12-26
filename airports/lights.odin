@@ -22,13 +22,15 @@ Light_Kind :: enum u8 {
 	Edge,  // on a small pole. Brightest from the front, but you also see them from the side.
 	Flush, // in the ground, so that wheels can roll over them. Only seen from the front.
 	Papi,  // shows if you come too high or too low
+	Approach, // before the runway, on poles. Only seen by who comes to land.
+	Flash, // the same, but these flash one after the other, towards the runway
 }
 
 Light_Color :: enum u8 { None, White, Yellow, Red, Green, Blue }
 
 MAX_LIGHTS_IN_ROW :: 1000
 
-@(private, rodata) LIGHT_KINDS  := [Light_Kind]string{.Edge = "edge", .Flush = "flush", .Papi = "papi"}
+@(private, rodata) LIGHT_KINDS  := [Light_Kind]string{.Edge = "edge", .Flush = "flush", .Papi = "papi", .Approach = "approach", .Flash = "flash"}
 @(private, rodata) LIGHT_COLORS := [Light_Color]u8{.None = '-', .White = 'W', .Yellow = 'Y', .Red = 'R', .Green = 'G', .Blue = 'B'}
 
 light_at :: proc(row: Light_Row, index: int) -> [2]f64 {
@@ -174,6 +176,62 @@ lights_touchdown :: proc(r: Runway, rows: ^[dynamic]Light_Row) {
 }
 
 /*
+The way to the runway, for who comes out of a cloud and has only seconds to find it. All of them have bars every 30 or 60 m on the line of the
+runway, and one much wider bar at 300 m, that also shows if the wings are level.
+
+Large American airports have the FAA's "ALSF-2", and smaller ones "MALSR", both with lights that flash. Others have those of the ICAO, which are 900 m
+long. Where planes land in fog, there are also red bars on both sides of the last 270 m.
+*/
+lights_approach :: proc(r: Runway, end: int, american: bool, rows: ^[dynamic]Light_Row) {
+	if !for_jets(r) { return }
+	bar :: proc(rows: ^[dynamic]Light_Row, r: Runway, end: int, kind: Light_Kind, color: Light_Color, before, from, to: f64, count: int, candela: f64) {
+		along := r.ends[end].displaced - before
+		kind  := kind
+		if along > -20 { // planes roll there
+			if kind == .Flash { return }
+			kind = .Flush
+		}
+		if end == 0 {
+			append(rows, Light_Row{kind, {color, .None}, {along, from}, {along, to}, count, candela, 0})
+		} else {
+			length := runway_length(r)
+			append(rows, Light_Row{kind, {.None, color}, {length - along, -from}, {length - along, -to}, count, candela, 0})
+		}
+	}
+	WHITE :: 700.0 // candela
+	RED   :: 350.0
+	FLASH :: 12000.0
+	fog     := for_large(r)
+	step    := 60.0 if american && !fog else 30.0 // m
+	length  := 900.0 if !american else 720.0 if fog else 420.0
+	for i in 1..=int(length / step) {
+		before := f64(i) * step
+		bar(rows, r, end, .Approach, .White, before, -2, 2, 5, WHITE)
+		if fog && before < 280 {
+			for side in ([2]f64{-1, 1}) { bar(rows, r, end, .Approach, .Red, before, side * 9, side * 12, 3, RED) }
+		}
+	}
+	for side in ([2]f64{-1, 1}) {
+		bar(rows, r, end, .Approach, .White, 300, side * 4.5, side * 15, 8, WHITE)
+		if fog { bar(rows, r, end, .Approach, .White, 150, side * 4.5, side * 7.5, 3, WHITE) }
+	}
+	if !american { return }
+	first, last := 300.0 if fog else 480.0, 720.0
+	for before := first; before <= last; before += step { bar(rows, r, end, .Flash, .White, before, 0, 0, 1, FLASH) }
+}
+
+// How many of these there are, one after the other, and which one this is: the furthest is the first.
+flash_order :: proc(rows: []Light_Row, row: Light_Row) -> (index, count: int) {
+	for other in rows {
+		if other.kind != .Flash || other.seen != row.seen { continue }
+		count += 1
+		further := other.from.x < row.from.x if row.seen[0] != .None else other.from.x > row.from.x
+		index += int(further)
+	}
+	return
+}
+
+/*
 Four lights next to the runway. The one closest to it is aimed the highest, so on the right path you see two white and two red.
 `middle` is the place of the whole row, along and across.
 */
@@ -196,14 +254,17 @@ papi_place :: proc(r: Runway, end: int) -> [2]f64 {
 	return {along, -across} if end == 0 else {runway_length(r) - along, across}
 }
 
-lights_standard :: proc(r: Runway, rows: ^[dynamic]Light_Row) {
+lights_standard :: proc(r: Runway, american: bool, rows: ^[dynamic]Light_Row) {
 	lights_edges(r, rows)
 	lights_ends(r, rows)
 	if for_large(r) {
 		lights_center(r, rows)
 		lights_touchdown(r, rows)
 	}
-	if is_paved(r) { for end in 0..<2 { lights_papi(end, papi_place(r, end), rows) } }
+	for end in 0..<2 {
+		lights_approach(r, end, american, rows)
+		if is_paved(r) { lights_papi(end, papi_place(r, end), rows) }
+	}
 }
 
 // Makes the last row longer if this continues it. `first` is where the rows start that it may belong to.

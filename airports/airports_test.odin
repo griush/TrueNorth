@@ -129,9 +129,14 @@ lights_are_at_the_right_place :: proc(t: ^testing.T) {
 	r := list[0].runways[0] // 24R starts 430 m further on
 	length := runway_length(r)
 	rows   := make([dynamic]Light_Row, context.temp_allocator)
-	lights_standard(r, &rows)
-	edges, papis, greens := 0, 0, [2]int{}
+	lights_standard(r, false, &rows)
+	edges, papis, greens, approach := 0, 0, [2]int{}, [2]int{}
 	for row in rows {
+		if row.kind == .Approach {
+			end := 0 if row.seen[0] != .None else 1
+			approach[end] += row.count
+			testing.expect(t, row.from.x < 0 if end == 0 else row.from.x > length, "on poles, so not on the runway")
+		}
 		for i in 0..<row.count {
 			at := light_at(row, i)
 			if row.kind == .Edge && row.candela > 0 && at.x > 0 && at.x < length {
@@ -154,6 +159,8 @@ lights_are_at_the_right_place :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, edges, 2 * (int(math.ceil(length / 60)) - 1))
 	testing.expect_value(t, papis, 8)
+	testing.expect_value(t, approach[1], 16 * 5) // from 450 to 900 m before the threshold. The others are in the runway.
+	testing.expect(t, approach[0] > 200)
 	testing.expect(t, greens[0] > 20 && greens[0] == greens[1])
 	testing.expect_value(t, edge_colors(r, 100), [2]Light_Color{.White, .Yellow})
 	testing.expect_value(t, edge_colors(r, length - 100), [2]Light_Color{.Yellow, .Red})

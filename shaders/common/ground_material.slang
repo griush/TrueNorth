@@ -14,6 +14,7 @@ Stones become rocks, and there is always detail of the size that you can see. Mo
 
 // As in materials.odin.
 public static const uint GRASSES = 0, SHRUBS = 1, ROCKS = 2, SOIL = 3, STONES = 4, SAND = 5, SNOWY = 6, ASPHALTS = 7;
+public static const uint ASPHALT_NEW = 8; // and then worn and old, see asphalt.slang
 
 public struct Ground_Sample {
 	public float3 color;  // compared to its average: 1 is the same

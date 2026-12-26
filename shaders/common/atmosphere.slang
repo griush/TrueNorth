@@ -451,6 +451,16 @@ public struct Surface {
 };
 
 /*
+Which part of the sky's light a surface reflects, seen from this angle (its sine). Water does so like a mirror at a shallow angle, but on a rough
+surface the stones hide each other there. The numbers are a fit by Brian Karis ("Physically Based Shading on Mobile") to the real integral.
+*/
+float sky_mirrored(float roughness, float view) {
+	float4 r = roughness * float4(-1, -0.0275, -0.572, 0.022) + float4(1, 0.0425, 1.04, -0.04);
+	float  a = min(r.x * r.x, exp2(-9.28 * view)) * r.x + r.y;
+	return 0.04 * (r.z - 1.04 * a) + 1.04 * a + r.w;
+}
+
+/*
 The same with a shine, like the one of asphalt towards a low Sun. Its stones are tiny mirrors that face all directions, but mostly up. How
 many of them reflect the Sun to us is the "GGX" curve, and how much light each reflects depends on the angle: at a shallow one nearly all.
 */
@@ -483,7 +493,7 @@ public float4 surface_light(Frame_Constants *f, Light light, Surface surface, fl
 		mirror += bright * side * facing * hidden * (0.04 + 0.96 * pow(1 - saturate(dot(from, middle)), 5));
 	}
 	// And the sky, which is all around.
-	float3 sky = light.sky / PI * (0.04 + max(1 - surface.roughness - 0.04, 0) * pow(1 - view, 5));
+	float3 sky = light.sky / PI * sky_mirrored(surface.roughness, view);
 	float3 all_ = result.rgb + (mirror + sky) * surface.shine;
 	return float4(all_, (result.a * dot(result.rgb, 1) + dot(sky, 1) * surface.shine) / max(dot(all_, 1), 1e-20));
 }

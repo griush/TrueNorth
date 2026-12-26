@@ -145,7 +145,7 @@ airports_create :: proc(a: ^Airports, ground: ^Ground) -> gpu.Error {
 				if airport.code != "" { by_code[airport.code] = len(list) }
 				append(&list, airport_entry(airport, true))
 				pavement := -1
-				if len(airport.taxiways) + len(airport.aprons) > 0 {
+				if len(airport.taxiways) + len(airport.aprons) > 0 || airport_is_lit(airport) {
 					pavement = len(a.pavements)
 					append(&a.pavements, pavement_make(airport))
 				}
@@ -199,8 +199,9 @@ airports_create :: proc(a: ^Airports, ground: ^Ground) -> gpu.Error {
 
 		r.first_light = len(lights)
 		for row in r.runway.lights {
+			if row.kind == .Approach || row.kind == .Flash { continue } // these need to know the ground below them, see airport_lights.odin
 			for i in 0..<row.count {
-				HEIGHTS :: [airports.Light_Kind]f64{.Edge = 0.35, .Flush = 0.05, .Papi = 0.6} // m
+				HEIGHTS :: [airports.Light_Kind]f64{.Edge = 0.35, .Flush = 0.05, .Papi = 0.6, .Approach = 0, .Flash = 0} // m
 				heights := HEIGHTS
 				at      := airports.light_at(row, i)
 				place   := airports.from_runway(s, at)

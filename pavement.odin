@@ -21,6 +21,7 @@ Pavement :: struct { // of one airport
 	taxiways: []airports.Taxiway, // in what `airports.parse` returned
 	aprons:   []Apron_Borders,
 	markings: []Marking,
+	lights:   []Airport_Light,
 }
 
 Apron_Borders :: struct {
@@ -147,6 +148,8 @@ pavement_make :: proc(airport: airports.Airport) -> (p: Pavement) {
 		to_place :: proc(p: Pavement, axes: earth.Axes, at: [2]f64) -> earth.Location { return earth.location(p.center + axes.east * at.x + axes.north * at.y) }
 		p.aprons[i] = {o.concrete, {to_place(p, axes, longest.from), to_place(p, axes, longest.to)}, pieces[:]}
 	}
+	p.lights = airport_lights_make(airport, p.aprons)
+	for l in p.lights { p.radius = max(p.radius, linalg.distance(p.center, earth.position(l.location))) }
 	return
 }
 
@@ -154,12 +157,12 @@ pavement_destroy :: proc(p: Pavement) {
 	for a in p.aprons { delete(a.borders) }
 	delete(p.aprons)
 	delete(p.markings)
+	delete(p.lights)
 }
 
 apron_has :: proc(apron: Apron_Outline, at: [2]f64) -> bool { return winding(apron.borders, at) > 0 }
 
 // How many times these borders go around a place, counted to the left.
-@(private="file")
 winding :: proc(borders: []Flat_Border, at: [2]f64) -> (count: int) {
 	for b in borders {
 		if (b.from.y > at.y) == (b.to.y > at.y) { continue }

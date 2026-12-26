@@ -74,7 +74,7 @@ airports_details :: proc(list: []airports.Airport, area: terrain.Area, files: []
 		}
 		airport.areas = own[:]
 		for &r in airport.runways {
-			count, from_map_ := runway_lights(&r, unique_points)
+			count, from_map_ := runway_lights(&r, unique_points, is_american(airport.code))
 			lights += count
 			mapped += from_map_
 		}
@@ -406,12 +406,18 @@ navigation_tags :: proc(tags: []Osm_Tag) -> (info: Navigation, wanted: bool) {
 	return info, true
 }
 
+// By the first letters of its code: the United States and Canada.
+@(private="file")
+is_american :: proc(code: string) -> bool {
+	return len(code) == 4 && (code[0] == 'K' || code[0] == 'C' || strings.has_prefix(code, "PA") || strings.has_prefix(code, "PH"))
+}
+
 /*
 Those on the map, if somebody drew nearly all of a kind, and the usual ones if we only know that a runway has lights. Then `lights` isn't
 empty yet, see `our_airports`. A PAPI can also be next to a runway without lights.
 */
 @(private="file")
-runway_lights :: proc(r: ^airports.Runway, points: []Osm_Point(Navigation)) -> (count, mapped: int) {
+runway_lights :: proc(r: ^airports.Runway, points: []Osm_Point(Navigation), american: bool) -> (count, mapped: int) {
 	has_lights := len(r.lights) > 0
 	shape  := airports.shape_make(r^)
 	middle := degrees_of(r.ends[0].location) / 2 + degrees_of(r.ends[1].location) / 2
@@ -437,6 +443,7 @@ runway_lights :: proc(r: ^airports.Runway, points: []Osm_Point(Navigation)) -> (
 	drawn    := len(edges) * 10 >= expected * 7
 	if has_lights || drawn {
 		airports.lights_ends(r^, &rows)
+		for end in 0..<2 { airports.lights_approach(r^, end, american, &rows) }
 		if drawn {
 			mapped += len(edges)
 			for at in edges { append(&rows, airports.Light_Row{.Edge, airports.edge_colors(r^, at.x), at, at, 1, airports.edge_candela(r^), 0}) }

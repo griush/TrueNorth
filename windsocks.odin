@@ -24,6 +24,7 @@ Windsock :: struct {
 	wind:     [3]f64, // m/s, as the cloth feels it: it needs a moment to follow a gust
 	phase:    f64,    // radians, of the waves in the cloth
 	known:    bool,   // has a wind
+	lit:      bool,   // at night
 }
 
 WINDSOCK_DISTANCE :: 4000.0 // m. There it is 1 pixel high.
@@ -38,6 +39,7 @@ Windsock_Constants :: struct {
 	lift:   f32,    // the speed of the wind compared to 15 knots
 	phase:  f32,
 	shadow: u32,
+	lit:    b32,
 }
 
 windsocks_create :: proc(w: ^Windsock_Renderer, device: ^gpu.Device, a: ^Airports) -> gpu.Error {
@@ -57,7 +59,7 @@ windsocks_create :: proc(w: ^Windsock_Renderer, device: ^gpu.Device, a: ^Airport
 	for airport in a.list {
 		for at in airport.windsocks {
 			position := earth.position(at)
-			append(&list, Windsock{position = position, up = earth.axes(position).up, phase = f64(len(list)) * 2.4})
+			append(&list, Windsock{position = position, up = earth.axes(position).up, phase = f64(len(list)) * 2.4, lit = airport_is_lit(airport)})
 		}
 	}
 	w.list = list[:]
@@ -103,6 +105,7 @@ windsock_constants :: proc(sock: Windsock, frame: gpu.Address, camera: Camera) -
 		along = vec3_f32(along),
 		lift  = f32(speed / FULL),
 		phase = f32(sock.phase),
+		lit   = b32(sock.lit),
 	}
 }
 

@@ -21,5 +21,18 @@ public Spot spot_at(Frame_Constants *f, float distance, float lamp) {
 	return spot;
 }
 
-// `corner` is from -1 to 1.
-public float spot_shape(float2 corner) { return exp(-4 * dot(corner, corner)); }
+// `corner` is from -1 to 1. At the end it goes to 0, or a very bright light would be a square.
+public float spot_shape(float2 corner) {
+	float square = dot(corner, corner);
+	return exp(-4 * square) * smoothstep(1, 0.6, square);
+}
+
+/*
+How much of a light is left for the eye when it's very close. The pupil gets smaller then, and the eye gets used to it. Ours only adapts to the
+whole image, so without this a small lamp next to a taxiway would blind us, while from further away it's right.
+*/
+public float close_light(float3 candela, float distance) {
+	const float MOST = 0.02; // lux, about 1/10 of what the full Moon gives
+	float lux = max(candela.r, max(candela.g, candela.b)) / (distance * distance);
+	return 1 / (1 + lux / MOST);
+}

@@ -50,9 +50,9 @@ Lamps :: struct {
 Light_Point :: struct {
 	at:     [2]f32, // in quads of the tile
 	height: f32,    // m above the sea
-	kind:   u32,    // Light_Kind: 6 bits, how many levels less detailed tiles still have it: 2, random: 8, and for lamps, how strong they are in steps of 100 candela: 14, orange: 1, high: 1
+	kind:   u32,    // Light_Kind: 6 bits, how many levels less detailed tiles still have it: 2, random: 8, and for lamps, how strong they are in steps of 100 candela: 14, orange: 1, high: 1. See airport_lights.odin for airports.
 }
-Light_Kind :: enum u32 { Tower, Lamp }
+Light_Kind :: enum u32 { Tower, Lamp, Taxi_Edge, Taxi_Center, Guard, Beacon, Flood, Approach, Approach_Red, Flash }
 
 // While we make a tile.
 Block_Light :: struct {

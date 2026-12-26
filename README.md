@@ -69,4 +69,4 @@ Trees stand where WorldCover says that there is forest. Which ones depends on th
 
 The map of the Moon is from [NASA's CGI Moon Kit](https://svs.gsfc.nasa.gov/4720), by NASA's Scientific Visualization Studio.
 
-The list of all airports comes from [OurAirports](https://ourairports.com/data/), and `build/terrain airports` makes it again. Runways are only visible where there is detailed terrain. There, the outlines of airports, taxiways, aprons, stands, holding positions, windsocks, hangars, radio beacons and many runway lights come from OpenStreetMap, and the other lights are where the FAA's rules (AC 150/5340-30) want them.
+The list of all airports comes from [OurAirports](https://ourairports.com/data/), and `build/terrain airports` makes it again. Runways are only visible where there is detailed terrain. There, the outlines of airports, taxiways, aprons, stands, holding positions, windsocks, hangars, radio beacons and many runway lights come from OpenStreetMap, and the other lights are where the rules of the FAA (AC 150/5340-30) and the ICAO want them.

@@ -46,6 +46,7 @@ View :: enum { Eye, Camera }
 Look :: struct {
 	curve:      Curve,
 	adaptation: f64, // 0 doesn't adapt, 1 makes everything equally bright
+	limit:      f64, // stops, how much more than by day it can get out of the light in the dark
 	brighter:   f64, // s, to get used to more light
 	darker:     f64, // s, to less
 	contrast:   f64,
@@ -69,9 +70,11 @@ CURVE_NAMES := [Curve]string{.AgX = "AgX", .ACES = "ACES", .Neutral = "PBR Neutr
 
 @(rodata)
 LOOKS := [View]Look{
+	// Without a Moon there is a limit to what eyes can do, so the ground stays black. Cameras that film can't take 30 s for a picture, as those for
+	// photos of the night do. This is f/1.8, 1/50 s and ISO 12800: a full Moon is enough for that, and without one there are only the lamps.
 	// A night still looks like a night. Real eyes need half an hour to adapt to it, but nobody wants to wait for that.
-	.Eye    = {adaptation = 0.75, brighter = 0.4, darker = 2.5, contrast = 1.08, saturation = 1.2, local = 0.3, night = 0.8, bloom = 0.065, blades = 7},
-	.Camera = {adaptation = 0.92, brighter = 0.8, darker = 0.8, contrast = 1.25, saturation = 1.2, vignette = 0.35, bloom = 0.05, blades = 7, roundness = 0.1},
+	.Eye    = {adaptation = 0.75, limit = 18.5, brighter = 0.4, darker = 2.5, contrast = 1.08, saturation = 1.2, local = 0.3, night = 0.8, bloom = 0.065, blades = 7},
+	.Camera = {adaptation = 0.92, limit = 14.5, brighter = 0.8, darker = 0.8, contrast = 1.25, saturation = 1.2, vignette = 0.35, bloom = 0.05, blades = 7, roundness = 0.1},
 }
 
 graphics_default :: proc() -> Graphics {
@@ -106,6 +109,7 @@ graphics_panel :: proc(ui: ^debug_ui.State, g: ^Graphics) {
 				mu.checkbox(ctx, "Auto exposure", &g.automatic)
 				if g.automatic {
 					debug_ui.slider(ui, "Strength",         &g.adaptation, 0,    1,  "%.2f")
+					debug_ui.slider(ui, "Maximum",          &g.limit,      0,    20, "%+.1f EV")
 					debug_ui.slider(ui, "Light adaptation", &g.brighter,   0.05, 5,  "%.1f s")
 					debug_ui.slider(ui, "Dark adaptation",  &g.darker,     0.05, 20, "%.1f s")
 					debug_ui.slider(ui, "Local exposure",   &g.local,      0,    1,  "%.2f")
@@ -181,6 +185,7 @@ Picture_Constants :: struct {
 	local:      f32,
 	night:      f32,
 	vignette:   f32,
+	limit:      f32,
 }
 
 picture_create :: proc(p: ^Picture, device: ^gpu.Device, screen_format: gpu.Format) -> gpu.Error {
@@ -261,6 +266,7 @@ picture_draw :: proc(p: ^Picture, frame: gpu.Frame, image: gpu.Texture, size: [2
 		local      = f32(g.local),
 		night      = f32(g.night),
 		vignette   = f32(g.vignette),
+		limit      = f32(g.limit),
 	}
 	if constants.strength > 0 {
 		gpu.cmd_time(cmd, "Bloom")

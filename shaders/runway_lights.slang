@@ -73,7 +73,8 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 
 	const float LAMP = 0.12; // m
 	Spot spot = spot_at(f, distance, LAMP);
-	output.color        = color * light.candela * CANDELA * shine * on / spot.area * air_until(f, relative).transmitted;
+	float3 candela      = color * light.candela * shine * on;
+	output.color        = candela * close_light(candela, distance) * CANDELA / spot.area * air_until(f, relative).transmitted;
 	// A bit closer to us, as far away the terrain isn't exact. This doesn't change where it is on the screen.
 	output.position     = mul(f->camera, float4(relative * 0.998, 1));
 	output.position.xy += output.corner * spot.size * 2 / f->screen_size * output.position.w;
