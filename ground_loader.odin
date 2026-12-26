@@ -60,26 +60,30 @@ ground_load :: proc(owner: rawptr, index: int) {
 	room   := &ground.rooms[slot.room]
 	err    := ground_read_tile(ground, slot, &room.tile, &room.colors, colors_corner(index))
 	if err != nil { log.errorf("Cannot load terrain tile %v: %v", slot.tile, err) }
-	if err == nil { room.roads, err = ground_read_roads(ground, slot.tile) }
-	if err == nil { err = ground_read_buildings(ground, slot, room) }
+	roads: []terrain.Road
+	if err == nil { roads, err = ground_read_roads(ground, slot.tile) }
+	if err == nil {
+		room.roads = road_tile_make(slot.tile, roads)
+		err        = ground_read_buildings(ground, slot, room, roads)
+	}
 	ground.heights[index] = room.tile.heights
 	slot.height_offset, slot.height_scale, slot.colors = room.tile.height_offset, room.tile.height_scale, room.tile.colors
 	load_done(&slot.state, err == nil)
 }
 
 @(private="file")
-ground_read_roads :: proc(ground: ^Ground, tile: terrain.Tile) -> (bytes: []u8, err: terrain.Error) {
+ground_read_roads :: proc(ground: ^Ground, tile: terrain.Tile) -> (roads: []terrain.Road, err: terrain.Error) {
 	if tile.level < terrain.ROADS_MIN_LEVEL { return }
 	all := make([dynamic]terrain.Road, context.temp_allocator)
 	for region in ground.regions {
 		if !terrain.region_has(region, tile, .Roads) { continue }
 		append(&all, ..(terrain.region_read_roads(region, tile, context.temp_allocator) or_return))
 	}
-	return road_tile_make(tile, all[:]), nil
+	return all[:], nil
 }
 
 @(private="file")
-ground_read_buildings :: proc(ground: ^Ground, slot: ^Slot, room: ^Loading_Room) -> terrain.Error {
+ground_read_buildings :: proc(ground: ^Ground, slot: ^Slot, room: ^Loading_Room, roads: []terrain.Road) -> terrain.Error {
 	if slot.tile.level < terrain.BUILDINGS_MIN_LEVEL { return nil }
 	all := make([dynamic]terrain.Building, context.temp_allocator)
 	for region in ground.regions {
@@ -87,7 +91,7 @@ ground_read_buildings :: proc(ground: ^Ground, slot: ^Slot, room: ^Loading_Room)
 		append(&all, ..(terrain.region_read_buildings(region, slot.tile, context.temp_allocator) or_return))
 	}
 	header := terrain.Header{height_offset = room.tile.height_offset, height_scale = room.tile.height_scale}
-	room.buildings, slot.building_blocks = building_tile_make(slot.tile, all[:], header, &room.tile.heights, &slot.blocks)
+	room.buildings, slot.building_blocks = building_tile_make(slot.tile, all[:], header, &room.tile.heights, &slot.blocks, street_lamps(slot.tile, roads, header, &room.tile))
 	return nil
 }
 

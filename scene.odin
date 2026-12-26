@@ -107,6 +107,7 @@ Frame_Constants :: struct {
 	tile_colors:      u32,
 	materials:        gpu.Address,
 	near_shadows:     gpu.Address,
+	lamps:            gpu.Address,
 	tree_reach:       f32,
 	homes_lit:        f32,
 	offices_lit:      f32,
@@ -327,6 +328,9 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	gpu.cmd_time(cmd, "Shadows")
 	buildings_update(&scene.buildings, ground, view.graphics.buildings)
 	constants.near_shadows = near_shadows_draw(&scene.near_shadows, &scene.forests, &scene.buildings, ground, frame, frame_address, camera)
+
+	gpu.cmd_time(cmd, "Lights")
+	constants.lamps = lights_draw_maps(&scene.lights, ground, frame, frame_address, camera, sun, view.jumped)
 
 	gpu.cmd_time(cmd, "Waves")
 	constants.sea = sea_update(&scene.sea, frame, constants, camera, view.time, view.sea, view.dt)

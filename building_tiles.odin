@@ -16,6 +16,7 @@ The tile is divided in the same blocks as the ground. In each, large buildings c
 */
 Building_Blocks :: struct {
 	covered, buildings, corners, indices, lights: int, // where they are in the bytes that go to the graphics card. `covered` is -1 if it has none.
+	count:  int, // of buildings. There can also be only lamps.
 	blocks: [4 * QUADRANT_BLOCKS]Building_Block,
 }
 
@@ -58,9 +59,9 @@ COVERED_FREE :: 2.5  // m, around buildings
 // `bytes` is nil if there are none.
 building_tile_make :: proc(
 	tile: terrain.Tile, all: []terrain.Building, header: terrain.Header, heights: ^terrain.Heights, around: ^[4 * QUADRANT_BLOCKS]Sphere,
-	allocator := context.allocator,
+	lamps: []Block_Light, allocator := context.allocator,
 ) -> (bytes: []u8, out: ^Building_Blocks) {
-	if len(all) == 0 { return }
+	if len(all) == 0 && len(lamps) == 0 { return }
 	context.allocator = context.temp_allocator
 	QUADS_PER_STEP :: f64(terrain.QUADS) / terrain.ROAD_STEPS
 	axes    := terrain.road_axes(tile) // from steps to meters
@@ -85,12 +86,14 @@ building_tile_make :: proc(
 	slice.sort_by(items[:], proc(a, b: Item) -> bool { return a.block < b.block if a.block != b.block else a.size > b.size if a.size != b.size else a.index < b.index })
 
 	out = new(Building_Blocks, allocator)
+	out.count = len(items)
 	data    := make([]Building_Data, len(items))
 	corners := make([dynamic]Building_Corner, 0, corner_count + 4 * len(items))
 	indices := make([dynamic]u32, 0, index_count)
-	lights  := make([dynamic]Light_Point)
+	lights  := make([dynamic]Block_Light)
+	append(&lights, ..lamps)
 	covered: []u8
-	if tile.level == UNIT_LEVEL { covered = make([]u8, COVERED * COVERED / 8) }
+	if tile.level == UNIT_LEVEL && len(all) > 0 { covered = make([]u8, COVERED * COVERED / 8) }
 
 	sizes: [BUILDING_SIZES]f64
 	for &s, i in sizes { s = building_size(i) }
@@ -98,7 +101,7 @@ building_tile_make :: proc(
 	for item, i in items {
 		for block < item.block {
 			block += 1
-			out.blocks[block] = {around = around[block], first = len(indices), ends = len(indices), first_light = len(lights)}
+			out.blocks[block] = {around = around[block], first = len(indices), ends = len(indices)}
 		}
 		b     := all[item.index]
 		here  := &out.blocks[block]
@@ -157,8 +160,7 @@ building_tile_make :: proc(
 			}
 			if highest {
 				ABOVE :: 7 // m, over the roof and what is on it
-				append(&lights, Light_Point{data[i].center, data[i].roof + ABOVE, u32(Light_Kind.Tower) | random >> 24 << 8})
-				here.light_count += 1
+				append(&lights, Block_Light{{data[i].center, data[i].roof + ABOVE, u32(Light_Kind.Tower) | random >> 24 << 8}, block})
 			}
 		}
 	}
@@ -167,19 +169,28 @@ building_tile_make :: proc(
 		out.blocks[block] = {around = around[block], first = len(indices), ends = len(indices)}
 	}
 
+	slice.stable_sort_by(lights[:], proc(a, b: Block_Light) -> bool { return a.block < b.block })
+	points := make([]Light_Point, len(lights))
+	for light, i in lights {
+		points[i] = light
+		b := &out.blocks[light.block]
+		if b.light_count == 0 { b.first_light = i }
+		b.light_count += 1
+	}
+
 	size := 0
 	add  :: proc(size: ^int, bytes: int) -> int { defer size^ += bytes; return size^ }
 	out.covered   = add(&size, len(covered)) if covered != nil else -1
 	out.buildings = add(&size, slice.size(data))
 	out.corners   = add(&size, slice.size(corners[:]))
 	out.indices   = add(&size, slice.size(indices[:]))
-	out.lights    = add(&size, slice.size(lights[:]))
+	out.lights    = add(&size, slice.size(points))
 	bytes = make([]u8, mem.align_forward_int(size, 8), allocator) // roads come after it in the same memory, and need that
 	copy(bytes, covered)
 	copy(bytes[out.buildings:], slice.to_bytes(data))
 	copy(bytes[out.corners:],   slice.to_bytes(corners[:]))
 	copy(bytes[out.indices:],   slice.to_bytes(indices[:]))
-	copy(bytes[out.lights:],    slice.to_bytes(lights[:]))
+	copy(bytes[out.lights:],    slice.to_bytes(points))
 	return
 }
 

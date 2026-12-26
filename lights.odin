@@ -1,23 +1,64 @@
 package fsim
 
 import "core:math"
+import "core:math/linalg"
+import "core:mem"
+import "earth"
 import "forge:gpu"
+import "roads"
+import "terrain"
 
 /*
 Lights at night. Windows are a part of the walls, see shaders/buildings.slang. Lamps are only points: from any distance, nearly all of them
 are smaller than a pixel. So each is a small spot, with as much light as really gets here. See shaders/lights.slang.
+
+They also light up what is around them. There are thousands, too many to look at for every pixel. So we draw how much light gets to the ground,
+as seen from above, in a few maps around the camera, each larger than the one before. Then every pixel only has to look at one place there.
 */
 Light_Renderer :: struct {
-	pipeline: gpu.Pipeline,
+	pipeline:     gpu.Pipeline,
+	map_pipeline: gpu.Pipeline,
+	maps:         [LAMP_MAPS]gpu.Texture,
+	places:       [LAMP_MAPS]Lamp_Map_Place, // when each was drawn
+	frame:        int,
+	buffers:      [gpu.FRAMES_IN_FLIGHT]gpu.Buffer, // Lamps
+}
+
+Lamp_Map_Place :: struct {
+	drawn:  bool,
+	center: [3]f64,
+	axes:   earth.Axes,
+}
+
+LAMP_MAPS       :: 3
+LAMP_MAP_PIXELS :: 1024
+LAMP_MAP_SIZES  :: [LAMP_MAPS]f64{500, 3500, 25_000} // m, half of a side
+
+// These must match shaders/common/lamps.slang and frame.slang.
+Lamp_Map :: struct {
+	center, east, north, up: [3]f32,
+	half_size: f32,
+	texture:   u32,
+}
+
+Lamps :: struct {
+	show: b32,
+	maps: [LAMP_MAPS]Lamp_Map,
 }
 
 // Must match shaders/lights.slang.
 Light_Point :: struct {
 	at:     [2]f32, // in quads of the tile
 	height: f32,    // m above the sea
-	kind:   u32,    // Light_Kind, and then 8 random bits
+	kind:   u32,    // Light_Kind: 8 bits, random: 8, and for lamps, how strong they are in steps of 100 candela: 14, orange: 1, high: 1
 }
-Light_Kind :: enum u32 { Tower }
+Light_Kind :: enum u32 { Tower, Lamp }
+
+// While we make a tile.
+Block_Light :: struct {
+	using point: Light_Point,
+	block: int,
+}
 
 // From here on, buildings have a red light on top, for planes.
 TOWER_HEIGHT :: 100.0 // m
@@ -27,7 +68,7 @@ Light_Constants :: struct {
 	tile:   gpu.Address,
 	points: gpu.Address,
 	center: [3]f32,
-	_:      u32,
+	map_:   u32,
 }
 
 // How many windows are lit when it's dark, for every hour that clocks say.
@@ -57,7 +98,88 @@ lights_create :: proc(l: ^Light_Renderer, device: ^gpu.Device) -> (err: gpu.Erro
 		depth_compare = .Greater,
 		blend         = .Add,
 	})
+	if err != nil { return }
+	l.map_pipeline = gpu.pipeline_create(device, {
+		shader         = #load("build/shaders/lights.spv", []u32),
+		vertex_entry   = "map_vertex",
+		fragment_entry = "map_fragment",
+		color_formats  = {.RGBA16_Float},
+		blend          = .Add,
+	}) or_return
+	for &m      in l.maps    { m = gpu.texture_create(device, {size = LAMP_MAP_PIXELS, format = .RGBA16_Float}) or_return }
+	for &buffer in l.buffers { buffer = gpu.buffer_create(device, size_of(Lamps)) or_return }
 	return
+}
+
+// Draws the maps again that need it, and returns where the shaders find `Lamps`.
+lights_draw_maps :: proc(l: ^Light_Renderer, ground: ^Ground, frame: gpu.Frame, frame_address: gpu.Address, camera: Camera, sun: [3]f64, jumped: bool) -> gpu.Address {
+	device := ground.device
+	axes   := earth.axes(camera.position)
+	above  := earth.height(camera.position) - ground_height(ground, camera.position)
+	lamps: Lamps
+	l.frame += 1
+	// From far above, only the lamps themselves are left.
+	lamps.show = linalg.dot(sun, axes.up) < 0.03 && above < 40_000
+	if !lamps.show { l.places = {} }
+	sizes := LAMP_MAP_SIZES
+	for &place, i in l.places {
+		if !lamps.show { break }
+		// Not in every frame, as lamps don't move. But they turn on, and new tiles arrive.
+		EVERY, TURN := [LAMP_MAPS]int{16, 32, 64}, [LAMP_MAPS]int{0, 4, 12}
+		under := camera.position - axes.up * above
+		if jumped || !place.drawn || l.frame % EVERY[i] == TURN[i] || linalg.distance(place.center, under) > sizes[i] / 8 {
+			if !place.drawn || jumped || linalg.distance(place.center, under) > sizes[i] / 8 { place = {true, under, axes} }
+			lamps_draw_map(l, ground, frame.cmd, frame_address, camera, i)
+		}
+		lamps.maps[i] = {
+			center    = vec3_f32(place.center - camera.position),
+			east      = vec3_f32(place.axes.east),
+			north     = vec3_f32(place.axes.north),
+			up        = vec3_f32(place.axes.up),
+			half_size = f32(sizes[i]),
+			texture   = gpu.texture_index(device, l.maps[i]),
+		}
+	}
+	bytes := gpu.buffer_bytes(device, l.buffers[frame.index])
+	copy(bytes, mem.ptr_to_bytes(&lamps))
+	return gpu.buffer_address(device, l.buffers[frame.index])
+}
+
+@(private="file")
+lamps_draw_map :: proc(l: ^Light_Renderer, ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Address, camera: Camera, index: int) {
+	place := l.places[index]
+	sizes := LAMP_MAP_SIZES
+	gpu.cmd_begin_rendering(cmd, LAMP_MAP_PIXELS, {{texture = l.maps[index], load_op = .Clear}})
+	gpu.cmd_set_pipeline(cmd, l.map_pipeline)
+	for draw in ground.draws {
+		slot, from, count := building_blocks(ground, draw)
+		if slot < 0 { continue }
+		constants := light_constants(ground, frame, slot, camera)
+		constants.map_ = u32(index)
+		first := constants.points
+		for i in 0..<count * count {
+			block := building_block(ground, slot, from, count, i)
+			if block.light_count == 0 { continue }
+			step  := block.around.center - place.center
+			reach := sizes[index] + block.around.radius
+			if abs(linalg.dot(step, place.axes.east)) > reach || abs(linalg.dot(step, place.axes.north)) > reach { continue }
+			constants.points = first + gpu.Address(block.first_light * size_of(Light_Point))
+			gpu.cmd_push_constants(cmd, &constants)
+			gpu.cmd_draw(cmd, block.light_count * 6)
+		}
+	}
+	gpu.cmd_end_rendering(cmd)
+}
+
+@(private="file")
+light_constants :: proc(ground: ^Ground, frame: gpu.Address, index: int, camera: Camera) -> Light_Constants {
+	slot := &ground.slots[index]
+	return {
+		frame  = frame,
+		tile   = tile_address(ground, index),
+		points = gpu.buffer_address(ground.device, ground.memory.buffer) + gpu.Address(slot.buildings.offset + slot.building_blocks.lights),
+		center = vec3_f32(slot.center - camera.position),
+	}
 }
 
 // After everything that isn't transparent.
@@ -68,13 +190,8 @@ lights_draw :: proc(l: ^Light_Renderer, ground: ^Ground, cmd: ^gpu.Command_Buffe
 		if !visible(ground.slots[draw.slot].quadrants[draw.quadrant], camera.position, planes, HIGHEST_LIGHT) { continue }
 		index, from, count := building_blocks(ground, draw)
 		if index < 0 { continue }
-		slot  := &ground.slots[index]
-		start := gpu.buffer_address(ground.device, ground.memory.buffer) + gpu.Address(slot.buildings.offset + slot.building_blocks.lights)
-		constants := Light_Constants{
-			frame  = frame,
-			tile   = tile_address(ground, index),
-			center = vec3_f32(slot.center - camera.position),
-		}
+		constants := light_constants(ground, frame, index, camera)
+		start     := constants.points
 		for i in 0..<count * count {
 			block := building_block(ground, index, from, count, i)
 			if block.light_count == 0 || !visible(block.around, camera.position, planes) { continue }
@@ -85,3 +202,90 @@ lights_draw :: proc(l: ^Light_Renderer, ground: ^Ground, cmd: ^gpu.Command_Buffe
 	}
 }
 @(private="file") HIGHEST_LIGHT :: 900.0 // m
+
+/*
+Where the lamps along the roads of a tile are, for the loader threads. The map says which roads are lit, but for most of them nobody wrote
+it down. Then we guess: motorways are, and streets, and other roads only in towns.
+
+Tiles that are further away don't have the small streets. So towns get lamps everywhere there. The further away, the fewer lamps, and each is
+as strong as all that it stands for.
+*/
+street_lamps :: proc(tile: terrain.Tile, all: []terrain.Road, header: terrain.Header, ground: ^Terrain_Tile) -> []Block_Light {
+	QUADS_PER_STEP :: f64(terrain.QUADS) / terrain.ROAD_STEPS
+	if tile.level < terrain.ROADS_MIN_LEVEL { return nil }
+	lights  := make([dynamic]Block_Light, context.temp_allocator)
+	axes    := terrain.road_axes(tile)
+	back    := linalg.inverse(axes)
+	fewer   := f64(int(1) << uint(terrain.ROADS_LEVEL - tile.level))
+	in_town :: proc(ground: ^Terrain_Tile, at: [2]f64) -> bool {
+		return ground.cover[terrain.cover_index(int(math.round(at.x * 2)), int(math.round(at.y * 2)))] == .Town
+	}
+	random  :: proc(a, b: u32) -> u32 { // the usual way to mix bits, from MurmurHash
+		h := a * 0x9E3779B1 ~ b * 0x85EBCA6B
+		h  = (h ~ h >> 16) * 0xC2B2AE35
+		return h ~ h >> 13
+	}
+	add     :: proc(lights: ^[dynamic]Block_Light, tile: terrain.Tile, header: terrain.Header, ground: ^Terrain_Tile, at: [2]f64, candela: f64, large: bool) {
+		height := terrain.height_in_tile(header, &ground.heights, at)
+		if math.is_nan(height) { return }
+		// A district gets the same kind of lamps. Orange ones are old, and there are more left on large roads.
+		CELL     :: 32 // quads, at the most detailed level
+		scale    := int(1) << uint(terrain.ROADS_LEVEL - tile.level)
+		x, y     := (int(tile.x) * terrain.QUADS + int(at.x)) * scale / CELL, (int(tile.y) * terrain.QUADS + int(at.y)) * scale / CELL
+		orange   := random(u32(x), u32(y)) % 100 < (45 if large else 25)
+		strength := u32(clamp(candela / 100, 1, 1 << 14 - 1))
+		append(lights, Block_Light{
+			{
+				at     = linalg.array_cast(at, f32),
+				height = f32(height),
+				kind   = u32(Light_Kind.Lamp) | random(u32(len(lights)), u32(tile.x ~ tile.y)) >> 24 << 8 | strength << 16 | u32(orange) << 30 | u32(large) << 31,
+			},
+			block_at(at),
+		})
+	}
+
+	for road in all {
+		if .Tunnel in road.flags || .Unlit in road.flags { continue }
+		if .Lit not_in road.flags && road.class > .Residential { continue }
+		always  := .Lit in road.flags || road.class == .Motorway || road.class == .Residential
+		width   := f64(road.width) / 4
+		large   := road.class <= .Secondary
+		both    := width > 11
+		candela := 9000.0 if large else 4000.0
+		spacing := (40.0 if large else 30.0) * fewer // m
+		along   := f64(road.start)
+		for p, i in road.points[:max(len(road.points) - 1, 0)] {
+			arc    := roads.Arc{axes * linalg.array_cast(p.at, f64), axes * linalg.array_cast(road.points[i + 1].at, f64), f64(p.bend) / terrain.ROAD_BENDS}
+			length := roads.arc_length(arc)
+			defer along += length
+			if length < 0.1 { continue }
+			for number := math.ceil(along / spacing - 0.5); (number + 0.5) * spacing < along + length; number += 1 {
+				t      := ((number + 0.5) * spacing - along) / length
+				middle := roads.arc_point(arc, t)
+				step   := roads.arc_point(arc, t + 0.01) - roads.arc_point(arc, t - 0.01)
+				side   := linalg.normalize0([2]f64{step.y, -step.x}) * (width / 2 + 0.7)
+				for s in ([2]f64{1, -1}) {
+					if !both && s != (1 if int(number) % 2 == 0 || width < 8 else -1) { continue }
+					at := back * (middle + side * s) * QUADS_PER_STEP
+					if at.x < 0 || at.y < 0 || at.x >= terrain.QUADS || at.y >= terrain.QUADS { continue }
+					if !always && !in_town(ground, at) { continue }
+					add(&lights, tile, header, ground, at, candela * fewer, large)
+				}
+			}
+		}
+	}
+
+	if tile.level < terrain.ROADS_LEVEL {
+		// About one lamp for each 45 x 45 m of a town, like in those that we do know.
+		CELL :: 2 // quads
+		meters := terrain.level_spacing(tile.level) * CELL
+		for y in 0..<terrain.QUADS / CELL {
+			for x in 0..<terrain.QUADS / CELL {
+				r  := random(u32(y * terrain.QUADS + x), u32(tile.x * 31 ~ tile.y))
+				at := ([2]f64{f64(x), f64(y)} + {f64(r & 0xFF), f64(r >> 8 & 0xFF)} / 256) * CELL
+				if in_town(ground, at) { add(&lights, tile, header, ground, at, 4000 * meters * meters / (45 * 45), false) }
+			}
+		}
+	}
+	return lights[:]
+}

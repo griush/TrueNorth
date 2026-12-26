@@ -81,7 +81,7 @@ road_kind :: proc(tags: []Osm_Tag) -> (kind: terrain.Road_Kind, ok: bool) {
 		case "tracktype": grade = value
 		case "layer":     kind.layer = i8(clamp(strconv.parse_int(value) or_else 0, -5, 5))
 		case "junction":  if value == "roundabout" || value == "circular" { kind.flags += {.Roundabout} }
-		case "lit":       if value != "no" { kind.flags += {.Lit} }
+		case "lit":       kind.flags += {.Unlit if value == "no" || value == "disused" else .Lit}
 		case "bridge":    if value != "no" { kind.flags += {.Bridge} }
 		case "tunnel":    if value != "no" { kind.flags += {.Tunnel} }
 		case "oneway":

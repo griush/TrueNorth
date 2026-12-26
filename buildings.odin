@@ -56,7 +56,7 @@ buildings_update :: proc(b: ^Building_Renderer, ground: ^Ground, distance: f64) 
 	if b.reach <= 0 { return }
 	for draw in ground.draws {
 		if draw.distance - ground.slots[draw.slot].quadrants[draw.quadrant].radius > 2 * NEAR_SHADOW_DEPTH { break } // sorted by distance
-		if slot, _, _ := building_blocks(ground, draw); slot >= 0 {
+		if slot, _, _ := building_blocks(ground, draw); slot >= 0 && ground.slots[slot].building_blocks.count > 0 {
 			b.near = true
 			return
 		}
@@ -104,7 +104,7 @@ buildings_draw_shadow :: proc(b: ^Building_Renderer, s: ^Near_Shadow_Maps, groun
 }
 
 /*
-Which blocks of which slot have the buildings of a part of the ground. `count` is how many blocks per side. `slot` is -1 if there are none.
+Which blocks of which slot have the buildings and lamps of a part of the ground. `count` is how many blocks per side. `slot` is -1 if there are none.
 
 Tiles that we made ourselves have no buildings, only the larger one from the file that they are a part of. The coarsest tiles have none either.
 */

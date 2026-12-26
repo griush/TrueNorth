@@ -26,6 +26,7 @@ Road_Flag :: enum u8 {
 	Lit,
 	Bridge,
 	Tunnel,
+	Unlit,      // we know that it has no lamps. With neither this nor Lit, nobody mapped it.
 }
 
 Road_Kind :: struct #packed {

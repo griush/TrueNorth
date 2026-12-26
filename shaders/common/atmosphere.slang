@@ -5,6 +5,7 @@ import bindless;
 import numbers;
 import shadow;
 import cloud_field;
+import lamps;
 
 /*
 Why the sky is blue: air scatters blue light more than red. We follow every line of sight, and add up the
@@ -464,6 +465,7 @@ public float4 surface_light(Frame_Constants *f, Light light, Surface surface, fl
 public struct Light {
 	public float3 sun, moon;      // on a surface that faces them, without shadows
 	public float3 sky, reflected; // from above, and from the ground
+	public Lamp_Light lamps;
 };
 
 public Light light_at(Frame_Constants *f, float3 relative) {
@@ -475,6 +477,7 @@ public Light light_at(Frame_Constants *f, float3 relative) {
 	light.moon      = is_dark(slope) ? f->moon_light * sunlight_at(f, height, dot(up, f->moon_direction)) : 0;
 	light.sky       = skylight_at(f, height, up);
 	light.reflected = (light.sky + light.sun * max(slope, 0)) * GROUND_REFLECTS;
+	light.lamps     = lamp_light(f, relative);
 	return light;
 }
 
@@ -490,7 +493,11 @@ public float4 surface_light(Frame_Constants *f, Light light, float3 color, float
 	float  side   = dot(normal, f->sun_direction);
 	float3 direct = light.sun * (side > 0 ? color * side : through * -side) + light.moon * color * max(dot(normal, f->moon_direction), 0);
 	// Surfaces facing up get light from the whole sky, those facing down only what the ground reflects, and walls half of both.
-	float3 around = color * lerp(light.reflected, light.sky, 0.5 + 0.5 * dot(normal, up));
+	float  facing = dot(normal, up);
+	float3 around = color * lerp(light.reflected, light.sky, 0.5 + 0.5 * facing);
+	// Lamps shine from the side on walls, from many directions.
+	direct += color * light.lamps.direct * saturate(0.4 + 0.6 * facing);
+	around += color * light.lamps.reflected * (0.5 - 0.5 * facing);
 	float3 all    = direct + around;
 	return float4(all / PI, dot(around, 1) / max(dot(all, 1), 1e-20));
 }

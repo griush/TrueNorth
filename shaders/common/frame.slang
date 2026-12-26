@@ -120,6 +120,22 @@ public struct Near_Shadows {
 	public Near_Shadow maps[3];
 };
 
+// How much light street lamps give to the ground, as seen from above. The first is around the camera, and each of the others is larger, with
+// less detail. See lights.odin.
+public struct Lamp_Map {
+	public float3 center; // relative to the camera
+	public float3 east, north, up; // of the map
+	public float  half_size; // m
+	public uint   texture;   // light of white lamps, of orange ones, and `LAMP_HEIGHTS` times the height of what they light up
+};
+public static const int   LAMP_MAPS       = 3;
+public static const float LAMP_MAP_PIXELS = 1024;
+
+public struct Lamps {
+	public uint     show;
+	public Lamp_Map maps[LAMP_MAPS];
+};
+
 // What all shaders need to know about this frame. Must match Frame_Constants in scene.odin.
 // All positions are relative to the camera, and all directions are in Earth-fixed axes.
 public struct Frame_Constants {
@@ -194,6 +210,7 @@ public struct Frame_Constants {
 	public uint     tile_colors;    // texture with the colors of all tiles, see `tile_color` in terrain.slang
 	public Material *materials;     // see ground_material.slang
 	public Near_Shadows *near_shadows;
+	public Lamps *lamps;            // see lamps.slang
 	public float    tree_reach;     // m. Further away there are no trees, only their color.
 	public float    homes_lit, offices_lit; // how many of their windows, from 0 to 1
 	public float    seconds;        // for what blinks. Starts again every hour.

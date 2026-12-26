@@ -106,7 +106,7 @@ float3 window_light(uint number, float2 at, int2 group, float share, bool office
 	int2   window = int2(floor(at / exp2(float2(group)))) + 4096;
 	uint   seed   = number * 64 + group.x * 8 + group.y;
 	float4 dice   = random4(uint3(seed, window));
-	float3 light  = lamp_color(office ? 0.25 + 0.6 * dice.z : 0.7 * dice.z * dice.z) * (office ? 110 : 55); // curtains hide some of it
+	float3 light  = lamp_color(office ? 0.25 + 0.6 * dice.z : 0.7 * dice.z * dice.z) * (office ? 55 : 26); // curtains hide some of it
 	if (all(group == 0)) {
 		// In offices, often a few next to each other are on.
 		if (office && dice.w < 0.7) dice.x = random4(uint3(seed, window.x / 5, window.y)).x;
@@ -149,7 +149,7 @@ float windows(Frame_Constants *f, Building building, uint number, float3 from, f
 	float3 a = window_light(number, at, whole, share, office);
 	float3 b = window_light(number, at, whole + int2(larger > 0), share, office);
 	light = lerp(a, b, max(frac(larger.x), frac(larger.y))) * covered * CANDELA;
-	light *= lerp(1, 3, smoothstep(-0.12, -0.02, sun)); // More than in reality: at dusk, our eyes notice them long before a screen shows it.
+	light *= lerp(1, 6, smoothstep(-0.12, -0.02, sun)); // More than in reality: at dusk, our eyes notice them long before a screen shows it.
 	return covered;
 }
 
