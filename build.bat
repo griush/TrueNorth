@@ -8,7 +8,7 @@ setlocal
 cd /d "%~dp0"
 if not exist build\shaders mkdir build\shaders
 rem From the submodule in assets\. The game works without them, but there isn't much to see then.
-set assets=earth\world.terrain earth\world_colors.bin earth\airports.txt earth\plants.txt earth\timezones.txt sky\stars.bin sky\moon.jpg packs\default.pack
+set assets=earth\world.terrain earth\world_colors.bin earth\world_lights.bin earth\airports.txt earth\plants.txt earth\timezones.txt sky\stars.bin sky\moon.jpg packs\default.pack
 
 if "%~1"=="test" (
 	for %%p in (flight earth astronomy terrain airports roads buildings weather vegetation folders source pack) do (
@@ -107,7 +107,7 @@ odin build . -collection:forge=forge -out:%1 -vet -strict-style %flags% || exit 
 exit /b 0
 
 :build_tools
-odin build tools/terrain -out:%1 -vet -strict-style -o:speed || exit /b 1
+odin build tools/terrain -out:%1 -vet -strict-style -o:speed -define:MAX_DIMENSIONS=100000000 || exit /b 1
 exit /b 0
 
 :compile_shader

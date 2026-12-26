@@ -1,6 +1,7 @@
 /*
 One tile of terrain. The game writes heights to a buffer, and the vertex shader makes the surface out of them.
 */
+import numbers;
 import frame;
 import exposure;
 import atmosphere;
@@ -12,6 +13,7 @@ import noise;
 import waves;
 import bindless;
 import road_surface;
+import lamps;
 
 struct Terrain_Constants {
 	Frame_Constants *frame;
@@ -241,6 +243,43 @@ void add_roads(Frame_Constants *f, Varyings input, Ground_Place on, inout Surfac
 	water *= 1 - road.cover;
 }
 
+// Lamps at random places, one in each square of this many quads, or less where a place isn't as `bright` as a city. That is also the average.
+float3 lamps_in_squares(float2 at, float size, uint seed, float bright) {
+	const float WIDTH = 0.065; // of the light around each, compared to the square
+	at /= size;
+	float2 square = floor(at);
+	uint3  v      = uint3(int3(int2(square), int(seed))) * 1664525u + 1013904223u; // PCG, as in air.slang
+	v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+	v ^= v >> 16;
+	v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+	float3 random = float3(v >> 8) / 16777216.0;
+	float2 from   = at - square - lerp(0.2, 0.8, random.xy);
+	float  strong = frac(random.z * 16), square_ = strong * strong;
+	float  part   = saturate(bright * 1.5);
+	if (frac(random.z * 256) >= part) return 0;
+	float  light  = bright / part * exp(-dot(from, from) / (2 * WIDTH * WIDTH)) / (2 * PI * WIDTH * WIDTH) * 5 * square_ * square_; // a few give most of the light
+	return light * lerp(CITY_COLOR, random.z < 0.3 ? ORANGE_LAMP : WHITE_LAMP, 0.8);
+}
+
+// Two of those that are turned, or you would see the squares.
+float3 lamps_of_size(float2 at, float size, float bright) {
+	const float2 TURN = float2(0.8, 0.6);
+	float2 turned = float2(dot(at, TURN), dot(at, float2(-TURN.y, TURN.x)));
+	return (lamps_in_squares(at, size, 1, bright) + lamps_in_squares(turned, size * 0.77, 2, bright)) / 2;
+}
+
+// From further away one lamp stands for 4, 16 and so on, so they never get smaller than a pixel and don't flicker. `pixel` is in m.
+float3 made_up_lamps(Ground_Place on, float pixel, float bright) {
+	if (bright < 0.01) return 0;
+	const float NEAREST = 3; // quads of 19 m
+	float larger = max(log2(pixel * 9 / (19 * NEAREST)), 0);
+	if (larger > 6) return CITY_COLOR * bright; // the satellite sees more than we could make up
+	float2 at    = float2(on.origin) + on.at;
+	float  size  = NEAREST * exp2(floor(larger));
+	float3 light = lerp(lamps_of_size(at, size, bright), lamps_of_size(at, size * 2, bright), frac(larger));
+	return lerp(light, CITY_COLOR * bright, smoothstep(3.5, 6, larger));
+}
+
 float3 wet_rock() { return float3(0.06, 0.057, 0.05); }
 static const float WET = 0.45; // how much light wet sand reflects, compared to dry sand
 
@@ -300,6 +339,15 @@ float4 fragment_main(Varyings input) : SV_Target {
 		Surface surface = { color, normal, 1, 0 };
 		if (constants.roads != nullptr) { add_roads(f, input, on, surface, water, dot(cover.amounts, float4(cover.types == TOWN))); }
 		light = surface_light(f, surface, input.relative);
+		// Where we have no streets, there are only the lights that a satellite saw. Up close those are too blurry, so we make up lamps.
+		float dark = lamps_on(f, on.up, 0.5);
+		dark *= lerp(1, lamps_end(f, length(input.relative)), input.detail); // in a region, only behind the last real lamps
+		dark *= smoothstep(0.2, 0.08, slope); // its pixels are 3 km wide, so the lights of a valley reach up the mountains around it
+		if (dark > 0) {
+			float3 cities = made_up_lamps(on, point.size, satellite_lights(f, point)) * (CITY_LIGHT / PI) * dark;
+			light.a   *= dot(light.rgb, 1) / max(dot(light.rgb + cities, 1), 1e-20);
+			light.rgb += cities;
+		}
 		if (water > 0) {
 			float3 below = light_below(f, input.relative, 20, 0, false, point);
 			light = lerp(light, float4(water_light(f, input.relative, below, place, place_x, place_y, 0.35, 0, pixel), 0), water);

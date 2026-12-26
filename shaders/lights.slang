@@ -50,7 +50,7 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	Frame_Constants *f = constants.frame;
 	Light_Point point  = constants.points[index / 6];
 	Tile_Place  place  = tile_place(constants.tile, point.at);
-	bool   street      = (point.kind & 0xFF) == 1;
+	bool   street      = (point.kind & 0x3F) == 1;
 	float3 relative    = constants.center + place.position + place.up * (point.height + (street ? lamp_height(point) : 0));
 	float  distance    = length(relative);
 	float  random      = (point.kind >> 8 & 0xFF) / 255.0;
@@ -60,6 +60,7 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	output.position = asfloat(0x7FC00000); // then the GPU skips it
 	output.color    = 0;
 	float on = lamps_on(f, place.up, random);
+	if (street) on *= lamp_part(f, distance, point.kind >> 6 & 3);
 	if (on == 0) return output;
 
 	// The spot is always a few pixels, so the further away, the less light in each of them.
@@ -107,7 +108,8 @@ Map_Varyings map_vertex(uint index : SV_VulkanVertexID) {
 	output.position = asfloat(0x7FC00000);
 	output.from = 0; output.color = 0; output.height = 0;
 	float on = lamps_on(f, place.up, (point.kind >> 8 & 0xFF) / 255.0);
-	if ((point.kind & 0xFF) != 1 || on == 0) return output;
+	on *= lamp_part(f, length(from + m.center), point.kind >> 6 & 3);
+	if ((point.kind & 0x3F) != 1 || on == 0) return output;
 
 	// Glass sends the light to the sides, as if the lamp was higher. In the large maps it's as wide as a pixel, with the same light in total.
 	output.height   = max(lamp_height(point) * 1.3, 1.4 * m.half_size / LAMP_MAP_PIXELS * 2);

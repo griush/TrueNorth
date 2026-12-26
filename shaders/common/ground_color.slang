@@ -54,6 +54,14 @@ public float3 satellite_color(Frame_Constants *f, Sea_Point point) {
 	return sample_texture_mipmap(f->colors, Sampler.Linear_Repeat, uv, log2(max(pixels, 1))).rgb;
 }
 
+// How bright cities are at night, from 0 to 1.
+public float satellite_lights(Frame_Constants *f, Sea_Point point) {
+	const float2 SIZE = float2(13500, 6750); // as in terrain/colors.odin
+	float2 place = f->place + point.map;
+	float2 uv    = float2((place.x + 180) / 360, clamp((90 - place.y) / 180, 0.5 / SIZE.y, 1 - 0.5 / SIZE.y));
+	return sample_texture_mipmap(f->city_lights, Sampler.Linear_Repeat, uv, log2(max(point.size / 2965, 1))).g;
+}
+
 // What is on the ground around a pixel. See terrain/cover.odin.
 public struct Ground_Cover {
 	public uint4  types;   // the 4 closest points

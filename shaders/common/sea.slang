@@ -1,5 +1,6 @@
 module sea;
 
+__exported import map;
 import frame;
 import atmosphere;
 import numbers;
@@ -10,21 +11,6 @@ import bindless;
 
 static const float3 WATER = float3(0.012, 0.035, 0.06);
 static const float3 LAKE  = float3(0.014, 0.034, 0.036); // and rivers: a bit greener
-
-// Longitude and latitude of a point on the sea, in degrees relative to the camera.
-public float2 map_offset(Frame_Constants *f, float3 relative) {
-	float3 p     = relative + f->local_up * f->height; // from the point at sea level below the camera
-	float  east  = dot(p, f->east);
-	float  away  = dot(p, f->from_axis);
-	float  start = f->axis_distance;
-
-	float  now   = sqrt((start + away) * (start + away) + east * east);
-	float  dx    = (2 * start * away + away * away + east * east) / (now + start); // now - start
-	float  dy    = p.z * 1.00673949674;                                            // 1 / (1 - eccentricity²)
-	return degrees(float2(
-		atan2(east, start + away),
-		atan2(f->cos_latitude * dy - f->sin_latitude * dx, f->normal_radius + f->cos_latitude * dx + f->sin_latitude * dy)));
-}
 
 /*
 Where a line from the camera hits the sea, as a multiple of `direction`, or -1.
@@ -56,7 +42,7 @@ public float hit_sea(Frame_Constants *f, float3 direction) {
 }
 
 public struct Sea_Point {
-	public float2 map;  // see `map_offset`
+	public float2 map;  // see `map_offset` in map.slang
 	public float  size; // of the pixel, in meters
 };
 

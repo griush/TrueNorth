@@ -108,6 +108,8 @@ world_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view
 			}
 			colors_notice, _ := strings.replace_all(terrain.WORLD_COLORS_NOTICE, "ö", "o", context.temp_allocator)
 			mu.text(ctx, colors_notice)
+			lights_notice, _ := strings.replace_all(terrain.WORLD_LIGHTS_NOTICE, "á", "a", context.temp_allocator)
+			mu.text(ctx, lights_notice)
 		}
 	}
 }

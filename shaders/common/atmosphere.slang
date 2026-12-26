@@ -6,6 +6,7 @@ import numbers;
 import shadow;
 import cloud_field;
 import lamps;
+import map;
 
 /*
 Why the sky is blue: air scatters blue light more than red. We follow every line of sight, and add up the
@@ -165,6 +166,25 @@ public float3 skylight_at(Frame_Constants *f, float height, float3 up) {
 	return light;
 }
 
+/*
+Light pollution. Cities send light up, from their streets and walls, and air and clouds scatter it back. This is how much light gets there from
+below, in all colors together (times CITY_COLOR), at a place `relative` to the camera and at this height. The Sun is at `slope` there.
+
+It comes from a photo of the whole Earth at night. The higher we are, the more of the surroundings we get light from, so the blurrier it is.
+*/
+public static const float CITY_LIGHT = 1.9 * CANDELA; // lux, straight above the middle of a large city
+
+public float city_light(Frame_Constants *f, float3 relative, float height, float slope) {
+	float on = smoothstep(0.02, -0.035, slope); // as `lamps_on`
+	if (on == 0) return 0;
+	float2 place = f->place + map_offset(f, relative);
+	float2 uv    = float2((place.x + 180) / 360, clamp((90 - place.y) / 180, 0.001, 0.999));
+	float  blur  = log2(1 + max(height, 0) / 1500);
+	float  near  = sample_texture_mipmap(f->city_lights, Sampler.Linear_Repeat, uv, 1 + blur).g;
+	float  far   = sample_texture_mipmap(f->city_lights, Sampler.Linear_Repeat, uv, 3.5 + blur).g;
+	return CITY_LIGHT * on * (near * 0.75 + far * 0.25);
+}
+
 public struct Air {
 	public float3 light;       // that it adds
 	public float3 transmitted; // part of what is behind it that still reaches us
@@ -178,6 +198,7 @@ public struct Line_Of_Sight {
 	float  sun_slope = 0, sun_angle = 0, moon_slope = 0, moon_angle = 0;
 	float  rayleigh_phase = 0, mie_phase = 0, beam_phase = 0;
 	bool   dark = false;
+	bool   cities = false;   // could there be light from them?
 	float2 above_shadow = 0; // where we are now
 	float3 air = 0;          // that is behind us
 
@@ -243,6 +264,11 @@ public struct Line_Of_Sight {
 			float3 moonlight = sunlight_at(frame, h, m) * (3 / (16 * PI) * (1 + moon_angle * moon_angle)) + sky_at(frame, h, m) / (2 * PI);
 			light += above * moonlight * frame->moon_light * (RAYLEIGH * here.x + MIE * here.y);
 		}
+		if (cities) {
+			// Straight up it's twice as much as on a surface, as it comes from all sides.
+			float city = city_light(frame, direction * ((start + t) / scale), h, s) * 2;
+			light += above * CITY_COLOR * city * (RAYLEIGH * here.x + MIE * here.y) / (4 * PI);
+		}
 		light += above * (around + NIGHT_SKY) * (RAYLEIGH * here.x + MIE * here.y) / (2 * PI);
 		air += here;
 	}
@@ -300,6 +326,7 @@ public Line_Of_Sight line_of_sight(Frame_Constants *frame, float3 direction, boo
 	// Beams only show when the Sun is low. Otherwise looking up shadows is a waste of time.
 	line.shadows = shadows && frame->shadows->show_terrain != 0 && line.sun_slope > -0.05 && line.sun_slope < 0.4;
 	line.dark    = is_dark(line.sun_slope);
+	line.cities  = line.sun_slope < 0.1 || line.height > 15000; // from high up, we see places where it's already night
 	if (line.shadows) line.above_shadow = shadow_edge(frame->shadows, 0);
 	return line;
 }
@@ -478,6 +505,8 @@ public Light light_at(Frame_Constants *f, float3 relative) {
 	light.sky       = skylight_at(f, height, up);
 	light.reflected = (light.sky + light.sun * max(slope, 0)) * GROUND_REFLECTS;
 	light.lamps     = lamp_light(f, relative);
+	// The sky above a city gives back a bit of its light, and clouds a lot more.
+	if (slope < 0.02) light.sky += CITY_COLOR * city_light(f, relative, 0, slope) * lerp(0.03, 0.25, saturate(f->clouds->cover)) * exp(-max(height, 0) / 3000);
 	return light;
 }
 

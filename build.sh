@@ -22,7 +22,7 @@ compile_shader() {
 }
 
 # From the submodule in assets/. The game works without them, but there isn't much to see then.
-ASSETS="earth/world.terrain earth/world_colors.bin earth/airports.txt earth/plants.txt earth/timezones.txt sky/stars.bin sky/moon.jpg packs/default.pack"
+ASSETS="earth/world.terrain earth/world_colors.bin earth/world_lights.bin earth/airports.txt earth/plants.txt earth/timezones.txt sky/stars.bin sky/moon.jpg packs/default.pack"
 
 # What the game reads when it starts, in this folder. Terrain is generated, see the README.
 make_data() {
@@ -57,7 +57,7 @@ build_game() {
 
 # build_tools FILE
 build_tools() {
-	odin build tools/terrain -out:"$1" -vet -strict-style -o:speed
+	odin build tools/terrain -out:"$1" -vet -strict-style -o:speed -define:MAX_DIMENSIONS=100000000 # the image of the Earth at night is large
 }
 
 read_tools_flag() {

@@ -3,6 +3,7 @@ import exposure;
 import atmosphere;
 import screen;
 import sea;
+import lamps;
 
 // Must match Star in scene.odin.
 struct Star {
@@ -26,6 +27,9 @@ struct Varyings {
 // Real stars are points, and ours are whole pixels. So this is not their real brightness, but what looks right in a dark night.
 static const float STARLIGHT = 1e-4;
 
+static const float NIGHT_REAL = 0.33; // our night sky is brighter than the real one, or a screen would show nothing
+static const float DAZZLED    = 2;    // magnitudes
+
 // A small square for every star.
 [shader("vertex")]
 Varyings vertex_main(uint index : SV_VulkanVertexID) {
@@ -42,7 +46,19 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	// day, but not in space.
 	float3 direction = rotate(f->stars_rotation, star.direction);
 	Air    air       = look_through(f, direction, 1e12, 12, false);
-	float3 visible   = air.transmitted * exp(-1e5 * max(dot(air.light, float3(0.2, 0.7, 0.1)), 0));
+	float3 visible   = air.transmitted;
+
+	/*
+	The faintest star that eyes still see in front of a sky with this much light, as a magnitude. By Bradley Schaefer, and astronomers use it to
+	tell how good a place is. In a city it's worse, as there are lamps everywhere, and eyes never get used to the dark.
+	*/
+	float3 eyes    = float3(0.2, 0.7, 0.1);
+	float  sky     = max(dot(air.light + air.transmitted * night_sky(f), eyes) / CANDELA * NIGHT_REAL, 1e-6); // candela per m²
+	float  darkness = 12.58 - 2.5 * log10(sky); // of a small piece of the sky, also as a magnitude
+	float  limit   = 7.93 - 5 * log10(pow(10, 4.316 - darkness / 5) + 1);
+	limit         -= DAZZLED * city_light(f, 0, 0, dot(f->local_up, f->sun_direction)) / CITY_LIGHT * exp(-max(f->height, 0) / 4000);
+	float  seen    = star.magnitude - 2.5 * log10(max(dot(air.transmitted, eyes), 1e-6));
+	visible       *= smoothstep(limit + 0.1, limit - 0.6, seen);
 
 	// The Moon hides stars, and so does the Earth, also where its terrain is not loaded yet.
 	float3 moon = f->moon_direction;

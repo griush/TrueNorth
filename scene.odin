@@ -82,6 +82,7 @@ Frame_Constants :: struct {
 
 	place:            [2]f32,
 	colors:           u32,
+	city_lights:      u32,
 
 	sunlight:         gpu.Address,
 	skylight:         gpu.Address,
@@ -108,6 +109,7 @@ Frame_Constants :: struct {
 	materials:        gpu.Address,
 	near_shadows:     gpu.Address,
 	lamps:            gpu.Address,
+	lamp_reach:       f32,
 	tree_reach:       f32,
 	homes_lit:        f32,
 	offices_lit:      f32,
@@ -139,6 +141,7 @@ Scene :: struct {
 	sunlight:           gpu.Buffer, // Light_Tables
 	shadow_table:       Shadow_Table,
 	colors:             gpu.Texture, // the land from space, in a single image
+	city_lights:        gpu.Texture, // the same at night
 	moon:               gpu.Texture,
 	noise:              gpu.Texture, // random numbers
 	materials:          Ground_Materials,
@@ -202,6 +205,7 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format, models: ^Mo
 	scene.sunlight = gpu.buffer_create_from(device, tables) or_return
 
 	scene.colors = world_colors_create(device) or_return
+	scene.city_lights = world_lights_create(device) or_return
 	scene.moon = moon_create(device) or_return
 
 	scene.noise = noise_create(device) or_return
@@ -285,6 +289,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	constants.moon_map = gpu.texture_index(scene.device, scene.moon)
 	constants.noise    = gpu.texture_index(scene.device, scene.noise)
 	constants.colors   = gpu.texture_index(scene.device, scene.colors)
+	constants.city_lights = gpu.texture_index(scene.device, scene.city_lights)
 	constants.tile_colors = gpu.texture_index(scene.device, ground.colors)
 	constants.tint        = f32(view.graphics.tint)
 	homes, offices := windows_lit(view.hour)
@@ -330,6 +335,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	constants.near_shadows = near_shadows_draw(&scene.near_shadows, &scene.forests, &scene.buildings, ground, frame, frame_address, camera)
 
 	gpu.cmd_time(cmd, "Lights")
+	constants.lamp_reach = f32(lamp_reach(ground))
 	constants.lamps = lights_draw_maps(&scene.lights, ground, frame, frame_address, camera, sun, view.jumped)
 
 	gpu.cmd_time(cmd, "Waves")
@@ -545,18 +551,24 @@ world_colors_create :: proc(device: ^gpu.Device) -> (gpu.Texture, gpu.Error) {
 	if ok {
 		blocks, err := terrain.world_colors_decompress(compressed)
 		defer delete(blocks)
-		if err == nil {
-			return gpu.texture_create(device, {
-				size    = terrain.WORLD_COLORS_SIZE,
-				format  = .BC1_Srgb,
-				pixels  = blocks,
-				mipmaps = terrain.WORLD_COLORS_MIPS,
-			})
-		}
+		if err == nil { return gpu.texture_create(device, {size = terrain.WORLD_COLORS_SIZE, format = .BC1_Srgb, pixels = blocks, mipmaps = terrain.WORLD_COLORS_MIPS}) }
 		log.errorf("data/earth/world_colors.bin is broken: %v", err)
 	}
 	green := [8]u8{0xA6, 0x4A, 0xA6, 0x4A, 0, 0, 0, 0} // 4 x 4 pixels
 	return gpu.texture_create(device, {size = 4, format = .BC1_Srgb, pixels = green[:]})
+}
+
+// Made by `build/terrain lights`.
+world_lights_create :: proc(device: ^gpu.Device) -> (gpu.Texture, gpu.Error) {
+	compressed, ok := asset_read("earth/world_lights.bin", "cities don't light up the sky", context.temp_allocator)
+	if ok {
+		blocks, err := terrain.world_lights_decompress(compressed)
+		defer delete(blocks)
+		if err == nil { return gpu.texture_create(device, {size = terrain.WORLD_LIGHTS_SIZE, format = .BC1_Srgb, pixels = blocks, mipmaps = terrain.WORLD_LIGHTS_MIPS}) }
+		log.errorf("data/earth/world_lights.bin is broken: %v", err)
+	}
+	black: [8]u8
+	return gpu.texture_create(device, {size = 4, format = .BC1_Srgb, pixels = black[:]})
 }
 
 // The colors of the Moon, from photos by the Lunar Reconnaissance Orbiter. By NASA's Scientific Visualization Studio.

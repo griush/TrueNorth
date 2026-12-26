@@ -50,7 +50,7 @@ Lamps :: struct {
 Light_Point :: struct {
 	at:     [2]f32, // in quads of the tile
 	height: f32,    // m above the sea
-	kind:   u32,    // Light_Kind: 8 bits, random: 8, and for lamps, how strong they are in steps of 100 candela: 14, orange: 1, high: 1
+	kind:   u32,    // Light_Kind: 6 bits, how many levels less detailed tiles still have it: 2, random: 8, and for lamps, how strong they are in steps of 100 candela: 14, orange: 1, high: 1
 }
 Light_Kind :: enum u32 { Tower, Lamp }
 
@@ -205,45 +205,72 @@ lights_draw :: proc(l: ^Light_Renderer, ground: ^Ground, cmd: ^gpu.Command_Buffe
 
 /*
 Where the lamps along the roads of a tile are, for the loader threads. The map says which roads are lit, but for most of them nobody wrote
-it down. Then we guess: motorways are, and streets, and other roads only in towns.
+it down. Then we guess: motorways are, and streets, and other roads only where there are streets around.
 
-Tiles that are further away don't have the small streets. So towns get lamps everywhere there. The further away, the fewer lamps, and each is
-as strong as all that it stands for.
+Far tiles would have too many. But if each tile had its own lamps, they would all jump when a tile is replaced by a more detailed one. So all
+come from the same roads, those of the most detailed level, and every lamp has a number from 0 to 3 that says until which level it's there.
+In lights.slang, those that the next level doesn't have fade out before that, while the others get stronger. See `lamp_part`.
 */
-street_lamps :: proc(tile: terrain.Tile, all: []terrain.Road, header: terrain.Header, ground: ^Terrain_Tile) -> []Block_Light {
-	QUADS_PER_STEP :: f64(terrain.QUADS) / terrain.ROAD_STEPS
-	if tile.level < terrain.ROADS_MIN_LEVEL { return nil }
-	lights  := make([dynamic]Block_Light, context.temp_allocator)
-	axes    := terrain.road_axes(tile)
-	back    := linalg.inverse(axes)
-	fewer   := f64(int(1) << uint(terrain.ROADS_LEVEL - tile.level))
-	in_town :: proc(ground: ^Terrain_Tile, at: [2]f64) -> bool {
-		return ground.cover[terrain.cover_index(int(math.round(at.x * 2)), int(math.round(at.y * 2)))] == .Town
+street_lamps :: proc(ground: ^Ground, tile: terrain.Tile, roads: []terrain.Road, header: terrain.Header, heights: ^terrain.Heights) -> (lights: []Block_Light, err: terrain.Error) {
+	if tile.level < terrain.ROADS_MIN_LEVEL || tile.level > terrain.ROADS_LEVEL { return }
+	list   := make([dynamic]Block_Light, context.temp_allocator)
+	levels := uint(terrain.ROADS_LEVEL - tile.level)
+	if levels == 0 {
+		street_lamps_add(&list, tile, roads, tile, header, heights)
+		return list[:], nil
 	}
-	random  :: proc(a, b: u32) -> u32 { // the usual way to mix bits, from MurmurHash
+	for y in 0..<u32(1) << levels {
+		for x in 0..<u32(1) << levels {
+			part := terrain.Tile{tile.face, terrain.ROADS_LEVEL, tile.x << levels + x, tile.y << levels + y}
+			all  := ground_read_roads(ground, part) or_return
+			street_lamps_add(&list, part, all, tile, header, heights)
+		}
+	}
+	return list[:], nil
+}
+
+// Those of `part`, one of the most detailed tiles, for the tile `whole` that it's in, with the heights of that.
+@(private="file")
+street_lamps_add :: proc(
+	lights: ^[dynamic]Block_Light, part: terrain.Tile, all: []terrain.Road,
+	whole: terrain.Tile, header: terrain.Header, heights: ^terrain.Heights,
+) {
+	if len(all) == 0 { return }
+	QUADS_PER_STEP :: f64(terrain.QUADS) / terrain.ROAD_STEPS
+	random :: proc(a, b: u32) -> u32 { // the usual way to mix bits, from MurmurHash
 		h := a * 0x9E3779B1 ~ b * 0x85EBCA6B
 		h  = (h ~ h >> 16) * 0xC2B2AE35
 		return h ~ h >> 13
 	}
-	add     :: proc(lights: ^[dynamic]Block_Light, tile: terrain.Tile, header: terrain.Header, ground: ^Terrain_Tile, at: [2]f64, candela: f64, large: bool) {
-		height := terrain.height_in_tile(header, &ground.heights, at)
-		if math.is_nan(height) { return }
-		// A district gets the same kind of lamps. Orange ones are old, and there are more left on large roads.
-		CELL     :: 32 // quads, at the most detailed level
-		scale    := int(1) << uint(terrain.ROADS_LEVEL - tile.level)
-		x, y     := (int(tile.x) * terrain.QUADS + int(at.x)) * scale / CELL, (int(tile.y) * terrain.QUADS + int(at.y)) * scale / CELL
-		orange   := random(u32(x), u32(y)) % 100 < (45 if large else 25)
-		strength := u32(clamp(candela / 100, 1, 1 << 14 - 1))
-		append(lights, Block_Light{
-			{
-				at     = linalg.array_cast(at, f32),
-				height = f32(height),
-				kind   = u32(Light_Kind.Lamp) | random(u32(len(lights)), u32(tile.x ~ tile.y)) >> 24 << 8 | strength << 16 | u32(orange) << 30 | u32(large) << 31,
-			},
-			block_at(at),
-		})
+	axes   := terrain.road_axes(part)
+	back   := linalg.inverse(axes)
+	levels := uint(terrain.ROADS_LEVEL - whole.level)
+	corner := [2]f64{f64(part.x - whole.x << levels), f64(part.y - whole.y << levels)} * terrain.QUADS // of the part in the whole one
+
+	// Squares of 150 m with streets in them.
+	SQUARES :: 32
+	streets: [SQUARES + 2][SQUARES + 2]bool // with a border, so that we can look at neighbors
+	for road in all {
+		if road.class != .Residential && !(.Lit in road.flags && road.class > .Tertiary) { continue }
+		for p, i in road.points[:max(len(road.points) - 1, 0)] {
+			next := linalg.array_cast(road.points[i + 1].at, f64)
+			from := linalg.array_cast(p.at, f64)
+			STEP  :: terrain.ROAD_STEPS / SQUARES
+			count := int(linalg.distance(from, next) / STEP) + 1
+			for j in 0..=count {
+				at := linalg.lerp(from, next, f64(j) / f64(count)) / STEP + 1
+				if at.x >= 0 && at.y >= 0 && at.x < SQUARES + 2 && at.y < SQUARES + 2 { streets[int(at.y)][int(at.x)] = true }
+			}
+		}
+	}
+	in_town :: proc(streets: ^[SQUARES + 2][SQUARES + 2]bool, at: [2]f64) -> bool { // `at` is in quads
+		x, y  := int(at.x) * SQUARES / terrain.QUADS + 1, int(at.y) * SQUARES / terrain.QUADS + 1
+		count := 0
+		for dy in -1..=1 { for dx in -1..=1 { if streets[y + dy][x + dx] { count += 1 } } }
+		return count >= 3
 	}
 
+	number := u32(0) // of the lamp, the same for every `whole`
 	for road in all {
 		if .Tunnel in road.flags || .Unlit in road.flags { continue }
 		if .Lit not_in road.flags && road.class > .Residential { continue }
@@ -252,40 +279,52 @@ street_lamps :: proc(tile: terrain.Tile, all: []terrain.Road, header: terrain.He
 		large   := road.class <= .Secondary
 		both    := width > 11
 		candela := 9000.0 if large else 4000.0
-		spacing := (40.0 if large else 30.0) * fewer // m
+		spacing := 40.0 if large else 30.0 // m
 		along   := f64(road.start)
 		for p, i in road.points[:max(len(road.points) - 1, 0)] {
 			arc    := roads.Arc{axes * linalg.array_cast(p.at, f64), axes * linalg.array_cast(road.points[i + 1].at, f64), f64(p.bend) / terrain.ROAD_BENDS}
 			length := roads.arc_length(arc)
 			defer along += length
 			if length < 0.1 { continue }
-			for number := math.ceil(along / spacing - 0.5); (number + 0.5) * spacing < along + length; number += 1 {
-				t      := ((number + 0.5) * spacing - along) / length
+			for n := math.ceil(along / spacing - 0.5); (n + 0.5) * spacing < along + length; n += 1 {
+				t      := ((n + 0.5) * spacing - along) / length
 				middle := roads.arc_point(arc, t)
 				step   := roads.arc_point(arc, t + 0.01) - roads.arc_point(arc, t - 0.01)
 				side   := linalg.normalize0([2]f64{step.y, -step.x}) * (width / 2 + 0.7)
 				for s in ([2]f64{1, -1}) {
-					if !both && s != (1 if int(number) % 2 == 0 || width < 8 else -1) { continue }
+					if !both && s != (1 if int(n) % 2 == 0 || width < 8 else -1) { continue }
 					at := back * (middle + side * s) * QUADS_PER_STEP
 					if at.x < 0 || at.y < 0 || at.x >= terrain.QUADS || at.y >= terrain.QUADS { continue }
-					if !always && !in_town(ground, at) { continue }
-					add(&lights, tile, header, ground, at, candela * fewer, large)
+					if !always && !in_town(&streets, at) { continue }
+					number += 1
+					dice := random(number, part.x * 7919 ~ part.y)
+
+					// Half of them are only in the most detailed level, a quarter until the next one, and an eighth each until the last two.
+					until := uint(dice & 7)
+					until  = 0 if until < 4 else 1 if until < 6 else until - 4
+					if until < levels { continue }
+					here   := (corner + at) / f64(int(1) << levels)
+					height := terrain.height_in_tile(header, heights, here)
+					if math.is_nan(height) { continue }
+
+					// A district gets the same kind of lamps. Orange ones are old, and there are more left on large roads.
+					CELL   :: 32 // quads
+					orange := random(part.x * terrain.QUADS / CELL + u32(at.x) / CELL, part.y * terrain.QUADS / CELL + u32(at.y) / CELL) % 100 < (45 if large else 25)
+					append(lights, Block_Light{
+						{
+							at     = linalg.array_cast(here, f32),
+							height = f32(height),
+							kind   = u32(Light_Kind.Lamp) | u32(until) << 6 | dice >> 24 << 8 | u32(candela / 100) << 16 | u32(orange) << 30 | u32(large) << 31,
+						},
+						block_at(here),
+					})
 				}
 			}
 		}
 	}
+}
 
-	if tile.level < terrain.ROADS_LEVEL {
-		// About one lamp for each 45 x 45 m of a town, like in those that we do know.
-		CELL :: 2 // quads
-		meters := terrain.level_spacing(tile.level) * CELL
-		for y in 0..<terrain.QUADS / CELL {
-			for x in 0..<terrain.QUADS / CELL {
-				r  := random(u32(y * terrain.QUADS + x), u32(tile.x * 31 ~ tile.y))
-				at := ([2]f64{f64(x), f64(y)} + {f64(r & 0xFF), f64(r >> 8 & 0xFF)} / 256) * CELL
-				if in_town(ground, at) { add(&lights, tile, header, ground, at, 4000 * meters * meters / (45 * 45), false) }
-			}
-		}
-	}
-	return lights[:]
+// Every level of tiles is there at least until this many m, times 2 for each one that is less detailed than those with all lamps.
+lamp_reach :: proc(ground: ^Ground) -> f64 {
+	return terrain.level_spacing(terrain.ROADS_LEVEL - 1) * terrain.QUADS * DETAIL_DISTANCE * ground.detail
 }

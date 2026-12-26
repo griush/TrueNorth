@@ -33,6 +33,9 @@ USAGE :: `Makes terrain for fsim from Copernicus heights, ESA WorldCover ground 
 	terrain world
 		Makes assets/earth/world.terrain and world_colors.bin, the coarse Earth that comes with the game. Only in the source code folder.
 
+	terrain lights
+		Makes assets/earth/world_lights.bin, the lights of all cities at night. Only in the source code folder.
+
 	terrain airports
 		Makes assets/earth/airports.txt, the list of all airports that comes with the game. Only in the source code folder.
 
@@ -74,6 +77,8 @@ run :: proc(args: []string) -> (ok, understood: bool) {
 		return check(strings.clone(args[1] if os.exists(args[1]) else region_path(args[1])), args[0] == "update"), true
 	case len(args) == 1 && args[0] == "world":
 		return generate_world(), true
+	case len(args) == 1 && args[0] == "lights":
+		return generate_world_lights(), true
 	case len(args) == 1 && args[0] == "materials":
 		return generate_materials(), true
 	case len(args) == 1 && args[0] == "airports":

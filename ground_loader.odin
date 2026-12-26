@@ -71,7 +71,6 @@ ground_load :: proc(owner: rawptr, index: int) {
 	load_done(&slot.state, err == nil)
 }
 
-@(private="file")
 ground_read_roads :: proc(ground: ^Ground, tile: terrain.Tile) -> (roads: []terrain.Road, err: terrain.Error) {
 	if tile.level < terrain.ROADS_MIN_LEVEL { return }
 	all := make([dynamic]terrain.Road, context.temp_allocator)
@@ -91,7 +90,8 @@ ground_read_buildings :: proc(ground: ^Ground, slot: ^Slot, room: ^Loading_Room,
 		append(&all, ..(terrain.region_read_buildings(region, slot.tile, context.temp_allocator) or_return))
 	}
 	header := terrain.Header{height_offset = room.tile.height_offset, height_scale = room.tile.height_scale}
-	room.buildings, slot.building_blocks = building_tile_make(slot.tile, all[:], header, &room.tile.heights, &slot.blocks, street_lamps(slot.tile, roads, header, &room.tile))
+	lamps  := street_lamps(ground, slot.tile, roads, header, &room.tile.heights) or_return
+	room.buildings, slot.building_blocks = building_tile_make(slot.tile, all[:], header, &room.tile.heights, &slot.blocks, lamps)
 	return nil
 }
 

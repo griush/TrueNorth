@@ -149,7 +149,6 @@ float windows(Frame_Constants *f, Building building, uint number, float3 from, f
 	float3 a = window_light(number, at, whole, share, office);
 	float3 b = window_light(number, at, whole + int2(larger > 0), share, office);
 	light = lerp(a, b, max(frac(larger.x), frac(larger.y))) * covered * CANDELA;
-	light *= lerp(1, 6, smoothstep(-0.12, -0.02, sun)); // More than in reality: at dusk, our eyes notice them long before a screen shows it.
 	return covered;
 }
 

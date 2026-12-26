@@ -155,7 +155,7 @@ public struct Frame_Constants {
 	public float    stretched_height;
 	public float    surface_term;
 
-	// Directions at the camera, and its place on the map. See `map_offset` in sea.slang.
+	// Directions at the camera, and its place on the map. See `map_offset` in map.slang.
 	public float3   east;
 	public float3   local_up;
 	public float3   north;
@@ -184,6 +184,7 @@ public struct Frame_Constants {
 
 	public float2   place;          // longitude and latitude of the camera, in degrees
 	public uint     colors;         // texture, see terrain/colors.odin
+	public uint     city_lights;    // the same for the night, see `city_light` in atmosphere.slang
 
 	public float3  *sunlight;       // table, see sunlight_at in atmosphere.slang
 	public float3  *skylight;       // the same, for sky_at
@@ -211,6 +212,7 @@ public struct Frame_Constants {
 	public Material *materials;     // see ground_material.slang
 	public Near_Shadows *near_shadows;
 	public Lamps *lamps;            // see lamps.slang
+	public float    lamp_reach;     // m, see `lamp_part`
 	public float    tree_reach;     // m. Further away there are no trees, only their color.
 	public float    homes_lit, offices_lit; // how many of their windows, from 0 to 1
 	public float    seconds;        // for what blinks. Starts again every hour.

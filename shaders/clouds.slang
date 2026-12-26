@@ -10,6 +10,7 @@ That is far too slow for every pixel. But clouds are blurry and slow, so we do t
 
 Steps make visible slices. So each pixel starts at a different random distance, which becomes noise, and 2 makes that smooth.
 */
+import lamps;
 import frame;
 import exposure;
 import bindless;
@@ -211,6 +212,7 @@ March march_fragment(Screen_Varyings input) {
 			skylight    = skylight_at(f, c->base + c->thickness, up) / (2 * PI);
 			below_light = (skylight_at(f, 0, up) + sunlight * max(sun_up, 0) * (1 - c->cover * 0.8)) * 0.25 / (2 * PI);
 		}
+		bool  dark   = sun_up < 0.1;
 		float bright = 0;
 		float thin   = c->thickness * 0.07 / max(abs(slope), 0.07); // a thin layer needs small steps
 		float t      = start;
@@ -237,6 +239,10 @@ March march_fragment(Screen_Varyings input) {
 				float powder = 1 - 0.45 * exp(-dims * 90) * saturate(0.6 - angle * 0.6);
 				float3 around = lerp(below_light, skylight, saturate(0.25 + part * 0.75)) * (1 - 0.55 * saturate(map.x * 1.3) * (1 - part));
 				float3 here   = (is_day ? sunlight : moonlight) * sun * powder + around;
+				if (dark) {
+					float city = city_light(f, relative, height, dot(up_at(f, relative), f->sun_direction));
+					here += CITY_COLOR * city * (1 - part * 0.8) / (2 * PI); // from below, so the bottom gets most
+				}
 				// Exact for a step in which nothing changes.
 				float passes = exp(-dims * size);
 				light     += left * (1 - passes) * here;
