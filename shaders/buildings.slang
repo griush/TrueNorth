@@ -18,9 +18,9 @@ struct Building {
 	float  floor, roof; // m above the sea
 	float  size;        // m
 	uint   color;
-	uint   use;         // Building_Use in terrain/buildings.odin
+	uint   use;         // Building_Use in terrain/buildings.odin, and for hangars, where their doors are
 };
-static const uint APARTMENTS = 2, OFFICE = 4, INDUSTRY = 5, CHURCH = 7, SHED = 8, ROOF = 9;
+static const uint APARTMENTS = 2, OFFICE = 4, INDUSTRY = 5, CHURCH = 7, SHED = 8, ROOF = 9, HANGAR = 10;
 
 struct Corner {
 	uint from_center; // two i16
@@ -44,6 +44,7 @@ struct Varyings {
 	float  height   : HEIGHT;   // m above the sea
 	float3 from     : FROM;     // the middle of the building, in m
 	nointerpolation uint building : BUILDING;
+	nointerpolation float3 doors  : DOORS;  // the direction out of the wall with those of a hangar
 };
 
 // Each corner has two vertices: at the floor, and at the roof.
@@ -63,6 +64,11 @@ Varyings place(uint index) {
 	output.from     = middle.step_x * from.x + middle.step_y * from.y;
 	output.relative = constants.center + middle.position + output.from + middle.up * output.height;
 	output.building = number;
+	output.doors    = 0;
+	if ((building.use & 0xFF) == HANGAR) {
+		float angle  = (building.use >> 8 & 0xFF) * (6.2831853 / 256);
+		output.doors = normalize(middle.step_x * cos(angle) + middle.step_y * sin(angle));
+	}
 	return output;
 }
 
@@ -152,6 +158,76 @@ float windows(Frame_Constants *f, Building building, uint number, float3 from, f
 	return covered;
 }
 
+// How much of a pixel is between two places, if it covers `size` around `x`.
+float inside_of(float x, float size, float low, float high) {
+	return saturate((min(x + size / 2, high) - max(x - size / 2, low)) / size);
+}
+
+/*
+Hangars are metal: thin sheets with waves, so that they don't bend. In front there are sliding doors, which are nearly as large as the wall.
+`up_close` changes `normal` for the waves. The color of a roof comes from space.
+*/
+float3 hangar_metal(Frame_Constants *f, Building building, Varyings input, float3 up, bool roof, float random, float3 from_space, inout float3 normal, out float shine) {
+	const float3 COLORS[6] = {
+		float3(0.5, 0.5, 0.49), float3(0.36, 0.37, 0.38), float3(0.42, 0.38, 0.3),   // white, gray, beige
+		float3(0.17, 0.24, 0.32), float3(0.17, 0.23, 0.18), float3(0.44, 0.45, 0.45), // blue, green, zinc
+	};
+	const float WAVE = 0.28; // m
+	float3 metal = COLORS[uint(random * 255) % 6];
+	float  spots = ground_noise(f, input.relative, 16), patches = ground_noise(f, input.relative, 256);
+	shine = 0.35;
+
+	// The sheets go up and down, so the waves are next to each other along the wall, or along the ridge of the roof.
+	float3 side  = cross(up, normal);
+	side = dot(side, side) > 1e-3 ? normalize(side) : input.doors;
+	float  along = dot(input.from, side), size = max(fwidth(along), 0.001);
+	float  close = saturate(1.6 - size / WAVE * 4);
+	float3 color = metal;
+	bool   front = !roof && (dot(normal, input.doors) > 0.8 || (building.use >> 16 & 1) != 0 && dot(normal, input.doors) < -0.8);
+	float  flat_ = 0; // how much of it has no waves
+
+	if (roof) {
+		if (any(from_space > 0)) color = lerp(metal, from_space, 0.5);
+		color *= 1 + 0.1 * spots + 0.12 * patches;
+		// Some sheets let light through.
+		if (random > 0.4) color = lerp(color, float3(0.5, 0.52, 0.5), 0.5 * stripes(along / 7, size / 7, 0.13));
+	} else {
+		float ground = building.floor + constants.tile->spacing * 0.15; // as in building_tiles.odin
+		float above  = input.height - ground, high = fwidth(input.height);
+		float eaves  = max(building.roof - ground, 2);
+		// Rain washes dirt down, and splashes it up again from the ground.
+		color *= 1 - 0.3 * smoothstep(1.2, 0, above + spots * 0.4) - 0.08 * saturate(spots);
+		if (front) {
+			float wide = (building.use >> 17 & 0x7FF) / 5.0;
+			bool  row  = (building.use >> 16 & 1) != 0;
+			float bays = row ? max(round(wide / 13), 1) : 1;
+			float bay  = wide / bays;
+			float x    = (frac(along / bay + frac(bays / 2)) - 0.5) * bay; // from the middle of the door
+			float half_door = bay * (row ? 0.44 : 0.42), top = eaves * 0.88 + (building.use >> 28) * 0.4;
+			float door  = inside_of(x, size, -half_door, half_door) * inside_of(above, high, -5, top);
+			float panel = 2 * half_door / max(round(2 * half_door / (row ? 3 : 4.5)), 2);
+			float at    = (x + half_door) / panel;
+			// Every other one is further out, so each side has a shadow.
+			float seams = inside_of(abs(frac(at) - 0.5) * panel, size, panel / 2 - 0.06, panel / 2 + 1);
+			float3 paint = lerp(COLORS[uint(random * 997) % 6], 0.42, 0.35) * (int(floor(at)) % 2 == 0 ? 1.06 : 0.92);
+			paint = lerp(paint, 0.02, seams * 0.8);
+			// Windows, a row at the height of eyes or close to the top.
+			float glass = row ? 0 : inside_of(abs(frac(at) - 0.5) * panel, size, -1, panel * 0.34) * inside_of(above, high, top * 0.74, top * 0.74 + 0.7);
+			paint = lerp(paint, float3(0.02, 0.028, 0.032), glass);
+			paint *= 1 - 0.25 * smoothstep(0.8, 0, above + spots * 0.3);
+			color = lerp(color, paint, door);
+			// The rail above it.
+			color = lerp(color, 0.05, inside_of(x, size, -half_door - 0.4, half_door + 0.4) * inside_of(above, high, top, top + 0.22));
+			flat_ = max(door * 0.7, glass * door);
+			shine = lerp(shine, 0.9, glass * door);
+		}
+	}
+	float wave = along / WAVE * 6.2831853;
+	normal = normalize(normal + side * sin(wave) * 0.45 * close * (1 - flat_));
+	color *= 1 - 0.12 * (0.5 - 0.5 * cos(wave)) * close * (1 - flat_); // less light gets into them
+	return color;
+}
+
 [shader("fragment")]
 float4 fragment_main(Varyings input) : SV_Target {
 	Frame_Constants *f = constants.frame;
@@ -168,7 +244,17 @@ float4 fragment_main(Varyings input) : SV_Target {
 	float3 color  = any(stored_color > 0) ? stored_color * stored_color : float3(0.17, 0.16, 0.15);
 	float  glass  = 0;
 	float3 inside = 0;
-	if (roof) {
+	float  shine = 0;
+	bool   hangar = (building.use & 0xFF) == HANGAR;
+	if (hangar) {
+		roof = dot(normal, up) > 0.3; // arches are steep at their sides
+		color = hangar_metal(f, building, input, up, roof, random, stored_color * stored_color, normal, shine);
+		if (roof) {
+			float snow = snow_amount_at(snow_line(f, map_offset(f, input.relative)), input.height, 0, up.z, ground_noise(f, input.relative, 1024));
+			color  = with_snow(color, snow, 1);
+			shine *= 1 - snow;
+		}
+	} else if (roof) {
 		color *= lerp(0.8, 1.25, random) * (1 + 0.12 * ground_noise(f, input.relative, 16));
 		float snow = snow_amount_at(snow_line(f, map_offset(f, input.relative)), input.height, 0, up.z, ground_noise(f, input.relative, 1024));
 		color = with_snow(color, snow, 1);
@@ -189,7 +275,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 		light.sun *= near_shadows(f, input.relative, normal);
 		if (any(light.sun > 0)) light.sun *= far_shadows(f, input.relative);
 	}
-	Surface surface = { color, normal, 0.25, glass };
+	Surface surface = { color, normal, hangar ? 0.4 : 0.25, hangar ? shine : glass };
 	float4  result  = surface_light(f, light, surface, input.relative);
 	// SSAO makes light from all around darker in corners, but not this. So it counts as light from the Sun.
 	result.a   *= dot(result.rgb, 1) / max(dot(result.rgb + inside, 1), 1e-20);

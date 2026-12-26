@@ -20,6 +20,7 @@ Pavement :: struct { // of one airport
 	radius:   f64,    // m, for all of it
 	taxiways: []airports.Taxiway, // in what `airports.parse` returned
 	aprons:   []Apron_Borders,
+	markings: []Marking,
 }
 
 Apron_Borders :: struct {
@@ -61,6 +62,7 @@ Gpu_Border :: struct {
 pavement_make :: proc(airport: airports.Airport) -> (p: Pavement) {
 	p.center   = earth.position(airport.location)
 	p.taxiways = airport.taxiways
+	p.markings = markings_make(airport)
 	for t in airport.taxiways { for point in t.points { p.radius = max(p.radius, linalg.distance(p.center, earth.position(point.location))) } }
 
 	// On a flat map around the airport.
@@ -151,7 +153,10 @@ pavement_make :: proc(airport: airports.Airport) -> (p: Pavement) {
 pavement_destroy :: proc(p: Pavement) {
 	for a in p.aprons { delete(a.borders) }
 	delete(p.aprons)
+	delete(p.markings)
 }
+
+apron_has :: proc(apron: Apron_Outline, at: [2]f64) -> bool { return winding(apron.borders, at) > 0 }
 
 // How many times these borders go around a place, counted to the left.
 @(private="file")
@@ -215,6 +220,13 @@ pavement_into_map :: proc(p: Pavement, m: ^Road_Map, low, high: [2]f64, data: ra
 		outline.angle = math.atan2(side.y, side.x)
 		append(&m.aprons, outline)
 	}
+	if !m.marked { return }
+	for mark in p.markings {
+		flat   := Flat_Marking{place(data, mark.from), place(data, mark.to), mark.bend, mark.kind, mark.text}
+		around := 3 + abs(mark.bend) * linalg.distance(flat.from, flat.to) / 2
+		a, b   := linalg.min(flat.from, flat.to) - around, linalg.max(flat.from, flat.to) + around
+		if a.x < high.x && b.x > low.x && a.y < high.y && b.y > low.y { append(&m.markings, flat) }
+	}
 }
 
 pavement_into_tile :: proc(pavements: []Pavement, tile: terrain.Tile, m: ^Road_Map) {
@@ -245,7 +257,8 @@ pavement_for_runway :: proc(p: Pavement, shape: airports.Shape) -> []u8 {
 	size := runway_map_size(shape)
 	data := Data{shape, runway_map_corner(shape)}
 	m    := Road_Map{to_meters = {size / terrain.QUADS, 0, 0, size / terrain.QUADS}}
-	m.lines.allocator, m.aprons.allocator = context.temp_allocator, context.temp_allocator
+	m.lines.allocator, m.aprons.allocator, m.markings.allocator = context.temp_allocator, context.temp_allocator, context.temp_allocator
+	m.marked = true
 	strip := shape.half_width + airports.SLOPE_WIDTH
 	pavement_into_map(p, &m, {-data.corner.x - strip, 0}, {-data.corner.x + strip, size}, &data, proc(data: rawptr, l: earth.Location) -> [2]f64 {
 		data := (^Data)(data)

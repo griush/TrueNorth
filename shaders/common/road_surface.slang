@@ -13,6 +13,9 @@ import atmosphere;
 import ground_color;
 import ground_material;
 import pavement;
+import arcs;
+import markings;
+import paint;
 
 // These must match road_tiles.odin.
 static const int   GRID  = 128;
@@ -35,6 +38,7 @@ public struct Road_Tile {
 	Road_Arc  *arcs;
 	uint      *lists; // 16 bits for each arc
 	Apron_Grid *aprons; // or null
+	Markings_Grid *markings; // the same
 	float4     to_meters;
 	uint       parent_until;
 	uint       starts[GRID * GRID + 1];
@@ -59,49 +63,11 @@ float road_there(Road_Tile *tile, uint kind, float change) {
 	return road_class(kind) >= tile->parent_until && (road_class(kind) != TAXIWAY || tile->parent_until == 0) ? 1 - change : 1;
 }
 
-// Where a place is compared to an arc.
-struct On_Road {
-	float  across;   // m from the center line, positive to the right
-	float2 outward;  // the direction in which that grows
-	float  junction; // m to the closest one, along the road
-	bool   beyond;   // after its end
-};
+On_Road on_road(float2 p, Road_Arc arc) { return on_arc(p, arc.ends, (int(arc.bend_road << 16) >> 16) / 32767.0); }
 
-/*
-With `bend` = 0 it's a straight line, and close to that a circle can have a radius of thousands of kilometers, which is
-too much for 32 bits. So everything here is multiplied by 4 * bend, and then nothing gets large.
-
-	x, y:    along the straight line from a to b, and to the left of it
-	circle:  bend * (x² - L * x + y²) * 4 - 2 * (1 - bend²) * L * y = 0
-*/
-On_Road on_arc(float2 p, Road_Arc arc) {
-	float2 chord = arc.ends.zw - arc.ends.xy;
-	float  size  = max(length(chord), 1e-3);
-	float2 along = chord / size, left = float2(-along.y, along.x);
-	float2 q     = float2(dot(p - arc.ends.xy, along), dot(p - arc.ends.xy, left));
-	float  bend  = (int(arc.bend_road << 16) >> 16) / 32767.0, square = bend * bend;
-	// The direction of the road at `a` is (c, -s), and at `b` it's (c, s).
-	float  c = (1 - square) / (1 + square), s = 2 * bend / (1 + square);
-	float  after = q.x * c - q.y * s, before = (size - q.x) * c - q.y * s;
-
-	On_Road on;
-	float2 out_;
-	on.beyond = after < 0 || before < 0;
-	if (on.beyond) {
-		// The ends are round.
-		out_      = after < 0 ? q : q - float2(size, 0);
-		on.across = max(length(out_), 1e-4);
-		out_     /= on.across;
-	} else {
-		out_ = float2(4 * bend * (q.x - size / 2), 4 * bend * q.y - (1 - square) * size);
-		float away = length(out_);
-		on.across  = (4 * bend * (dot(q, q) - size * q.x) - 2 * (1 - square) * size * q.y) / (away + (1 + square) * size);
-		out_      /= away;
-	}
-	on.outward  = along * out_.x + left * out_.y;
-	float t     = saturate(after / max(after + before, 1e-4));
-	on.junction = min((arc.junctions & 0xFFFF) / 10.0 + t * size, (arc.junctions >> 16) / 10.0 + (1 - t) * size);
-	return on;
+// m to the closest junction, along the road.
+float to_junction(On_Road on, Road_Arc arc) {
+	return min((arc.junctions & 0xFFFF) / 10.0 + on.part * on.chord, (arc.junctions >> 16) / 10.0 + (1 - on.part) * on.chord);
 }
 
 // The road that a pixel shows, and how much of the pixel it is.
@@ -158,7 +124,7 @@ public Road_Here road_at(Road_Tile *tile, float2 at, float2 dx, float2 dy, float
 		// Far away nobody sees corners, so any arc will do.
 		for (; i < end; i++) {
 			Road_Arc  a      = arc_in_list(tile, i);
-			On_Road   on     = on_arc(p, a);
+			On_Road   on     = on_road(p, a);
 			float     size   = abs(dot(on.outward, step_x)) + abs(dot(on.outward, step_y));
 			float     cover  = covered(on.across, size, road_width(a.kind) / 2 + shoulder(a.kind)) * road_there(tile, a.kind, change);
 			if (road_class(a.kind) == TAXIWAY) {
@@ -175,15 +141,15 @@ public Road_Here road_at(Road_Tile *tile, float2 at, float2 dx, float2 dy, float
 	while (i < end) {
 		// The closest arc of this road.
 		On_Road best;
-		float   away = 1e6;
+		float   away = 1e6, junction = 0;
 		uint    kind = 0, road = 0;
 		for (uint j = i; i < end; i++) {
 			Road_Arc arc = arc_in_list(tile, i);
 			if (i > j && arc.road != road) break;
 			road = arc.road;
 			kind = arc.kind;
-			On_Road on = on_arc(p, arc);
-			if (abs(on.across) < away) { best = on; away = abs(on.across); }
+			On_Road on = on_road(p, arc);
+			if (abs(on.across) < away) { best = on; away = abs(on.across); junction = to_junction(on, arc); }
 		}
 
 		bool  taxiway    = road_class(kind) == TAXIWAY;
@@ -210,18 +176,18 @@ public Road_Here road_at(Road_Tile *tile, float2 at, float2 dx, float2 dy, float
 		if (taxiway) {
 			// Every pair on its own, or the edges would have steps where three of them meet. One that ends here has no corner on the other side.
 			if (size < 2) {
-				Taxiway_Edge this_one = { edge, corner * smoothstep(0.3, 0.85, best.junction / half_width), best.outward };
+				Taxiway_Edge this_one = { edge, corner * smoothstep(0.3, 0.85, junction / half_width), best.outward };
 				both = min(both, min(round_corner(first_taxiway, this_one), round_corner(second_taxiway, this_one)));
 				if (edge < first_taxiway.edge) { second_taxiway = first_taxiway; first_taxiway = this_one; } else if (edge < second_taxiway.edge) { second_taxiway = this_one; }
 				here.cover = max(here.cover, saturate(0.5 - both / size) * there * saturate(2 - size));
 			}
 		} else if (nearest < sides && size < 2) {
 			float turn   = abs(outward.x * best.outward.y - outward.y * best.outward.x);
-			float radius = corner * turn * saturate(2 - max(best.junction, junction_there) / (2.4 * corner));
+			float radius = corner * turn * saturate(2 - max(junction, junction_there) / (2.4 * corner));
 			both = min(both, max(radius, both) - length(max(radius - float2(nearest, edge), 0)));
 			here.cover = max(here.cover, saturate(0.5 - both / size) * there * saturate(2 - size));
 		}
-		if (edge < nearest) { outward = best.outward; junction_there = best.junction; }
+		if (edge < nearest) { outward = best.outward; junction_there = junction; }
 		nearest    = both;
 		here.sides = max(here.sides, smoothstep(1.6, 0.3, edge) * there * saturate(2 - size / 2) * (road_class(kind) == TRACK ? 0.3 : 1));
 	}
@@ -257,6 +223,12 @@ public Road_Look road_look(Frame_Constants *f, inout Road_Here here, float patch
 		look.color *= 1 - 0.1 * exp(-here.across * here.across / 9) * close;
 		float side = shoulder(here.kind);
 		if (side > 0) look.color = lerp(look.color, look.color * float3(1.32, 1.27, 1.17), smoothstep(-0.15 - here.size, 0.15 + here.size, here.edge + side) * close);
+		// Two yellow lines where the part for wheels ends. Small airports don't have them.
+		if (side > 0 && here.size < 1) {
+			float from  = here.edge + side, size = max(here.size, 0.01);
+			float lines = between(from, size, -0.6, -0.45) + between(from, size, -0.3, -0.15);
+			look.color  = lerp(look.color, float3(0.62, 0.36, 0.025), saturate(lines) * saturate(2 - 2 * here.size));
+		}
 		return look;
 	}
 
@@ -287,6 +259,7 @@ public struct Paved_Here {
 	public Road_Here  road;
 	public Apron_Here apron;  // with what is between it and taxiways
 	public float2     meters; // where we are, on the map of the tile
+	public float2     paint;  // see markings_at
 };
 
 // As `road_at`, together with aprons.
@@ -307,6 +280,10 @@ public Paved_Here paved_at(Road_Tile *tile, float2 at, float2 dx, float2 dy, flo
 		here.apron.asphalt += filled * (1 - here.road.cover) * (1 - here.apron.asphalt - here.apron.concrete);
 	}
 	float there = tile->parent_until == 0 ? 1 - change : 1;
+	here.paint = 0;
+	if (tile->markings != nullptr && here.road.cover + here.apron.asphalt + here.apron.concrete > 0) {
+		here.paint = markings_at(tile->markings, at, here.meters, mul(axes, dx), mul(axes, dy)) * there;
+	}
 	here.apron.asphalt  *= there;
 	here.apron.concrete *= there;
 	return here;
@@ -341,22 +318,30 @@ public void add_roads(Frame_Constants *f, Paved_Here here, float3 up, Ground_Pla
 	}
 
 	float cover = apron.asphalt + apron.concrete;
-	if (cover == 0) return;
-	float  old   = saturate(0.55 + 0.5 * on.patches), spots = ground_noise(f, on.relative, 16);
-	float3 color = lerp(float3(0.032, 0.032, 0.035), float3(0.088, 0.086, 0.081), old) * apron.asphalt;
-	if (apron.concrete > 0) color += float3(0.2, 0.19, 0.175) * lerp(1.1, 0.85, old) * slabs(here.meters, apron.angle, apron.size) * apron.concrete;
-	color *= (1 + spots * 0.08) / cover;
-	float3 normal = up;
-	if (close > 0) {
-		Ground_Sample s = sample_material(f, ASPHALTS, on.origin, on.at, on.dx, on.dy);
-		color *= lerp(1, s.color, close);
-		normal = normalize(normal - (on.axis_x * s.slope.x + on.axis_y * s.slope.y) * close * 0.5);
+	if (cover > 0) {
+		float  old   = saturate(0.55 + 0.5 * on.patches), spots = ground_noise(f, on.relative, 16);
+		float3 color = lerp(float3(0.032, 0.032, 0.035), float3(0.088, 0.086, 0.081), old) * apron.asphalt;
+		if (apron.concrete > 0) color += float3(0.2, 0.19, 0.175) * lerp(1.1, 0.85, old) * slabs(here.meters, apron.angle, apron.size) * apron.concrete;
+		color *= (1 + spots * 0.08) / cover;
+		float3 normal = up;
+		if (close > 0) {
+			Ground_Sample s = sample_material(f, ASPHALTS, on.origin, on.at, on.dx, on.dy);
+			color *= lerp(1, s.color, close);
+			normal = normalize(normal - (on.axis_x * s.slope.x + on.axis_y * s.slope.y) * close * 0.5);
+		}
+		surface.color     = lerp(surface.color, color, cover);
+		surface.normal    = normalize(lerp(surface.normal, normal, cover));
+		surface.roughness = lerp(surface.roughness, 0.6, cover);
+		surface.shine     = max(surface.shine, cover);
+		water *= 1 - cover;
 	}
-	surface.color     = lerp(surface.color, color, cover);
-	surface.normal    = normalize(lerp(surface.normal, normal, cover));
-	surface.roughness = lerp(surface.roughness, 0.6, cover);
-	surface.shine     = max(surface.shine, cover);
-	water *= 1 - cover;
+
+	// Paint on top. Tires and rain take some of it away.
+	if (here.paint.y > 0) {
+		float worn = 0.88 + 0.12 * ground_noise(f, on.relative, 16);
+		surface.color = lerp(surface.color, 0.03, here.paint.y * apron.concrete * 0.8);
+		surface.color = lerp(surface.color, float3(0.62, 0.36, 0.025), here.paint.x * worn);
+	}
 }
 
 // Trees leave some space. `at` is in quads.
@@ -366,7 +351,7 @@ public bool is_on_road(Road_Tile *tile, float2 at, float space) {
 	float2 p    = mul(float2x2(tile->to_meters.xy, tile->to_meters.zw), at);
 	for (uint i = first; i < end; i++) {
 		Road_Arc arc = arc_in_list(tile, i);
-		if (abs(on_arc(p, arc).across) < road_width(arc.kind) / 2 + space) return true;
+		if (abs(on_road(p, arc).across) < road_width(arc.kind) / 2 + space) return true;
 	}
 	return false;
 }

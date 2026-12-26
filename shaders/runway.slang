@@ -13,6 +13,7 @@ import screen;
 import ground_material;
 import ground_color;
 import road_surface;
+import paint;
 
 // Must match runways.odin.
 struct Runway_Point {
@@ -68,69 +69,6 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	output.position.z *= 1.003;
 	output.at = float2(across, point.along);
 	return output;
-}
-
-// Which part of a pixel is between `low` and `high`, if it covers `size` around `x`.
-float between(float x, float size, float low, float high) {
-	return saturate((min(x + size / 2, high) - max(x - size / 2, low)) / size);
-}
-
-float box(float2 at, float2 size, float2 low, float2 high) {
-	return between(at.x, size.x, low.x, high.x) * between(at.y, size.y, low.y, high.y);
-}
-
-// The same for stripes of `width`, one every `period`, the first starting at 0.
-float stripes(float x, float size, float width, float period) {
-	float2 ends  = float2(x - size / 2, x + size / 2);
-	float2 whole = floor(ends / period);
-	float2 paint = whole * width + min(ends - whole * period, width); // how much paint there is from 0 to each end
-	return saturate((paint.y - paint.x) / size);
-}
-
-// Letters are lines from point to point, in a box of 3 by 9 m. -1 lifts the pen.
-static const float2 UP = float2(-1, -1);
-static const int    LETTER_POINTS = 12;
-static const float2 LETTERS[13][LETTER_POINTS] = {
-	{ {0.4,1.4}, {0.4,7.6}, {1.1,8.6}, {1.9,8.6}, {2.6,7.6}, {2.6,1.4}, {1.9,0.4}, {1.1,0.4}, {0.4,1.4}, UP, UP, UP }, // 0
-	{ {0.7,7.3}, {1.6,8.6}, {1.6,0.4}, UP, UP, UP, UP, UP, UP, UP, UP, UP },
-	{ {0.4,7.0}, {0.4,7.7}, {1.1,8.6}, {1.9,8.6}, {2.6,7.7}, {2.6,6.2}, {0.4,1.6}, {0.4,0.4}, {2.6,0.4}, UP, UP, UP },
-	{ {0.4,7.7}, {1.1,8.6}, {1.9,8.6}, {2.6,7.7}, {2.6,5.6}, {1.8,4.7}, {2.6,3.8}, {2.6,1.3}, {1.9,0.4}, {1.1,0.4}, {0.4,1.3}, UP },
-	{ {2.0,0.4}, {2.0,8.6}, {0.4,2.7}, {2.7,2.7}, UP, UP, UP, UP, UP, UP, UP, UP },
-	{ {2.5,8.6}, {0.5,8.6}, {0.5,4.9}, {1.1,5.5}, {1.9,5.5}, {2.6,4.6}, {2.6,1.3}, {1.9,0.4}, {1.1,0.4}, {0.4,1.3}, UP, UP },
-	{ {2.4,8.6}, {1.5,8.2}, {0.4,5.6}, {0.4,1.3}, {1.1,0.4}, {1.9,0.4}, {2.6,1.3}, {2.6,4.1}, {1.9,5.0}, {1.1,5.0}, {0.4,4.1}, UP },
-	{ {0.4,8.6}, {2.6,8.6}, {1.2,0.4}, UP, UP, UP, UP, UP, UP, UP, UP, UP },
-	{ {1.1,4.7}, {0.4,5.6}, {0.4,7.7}, {1.1,8.6}, {1.9,8.6}, {2.6,7.7}, {2.6,5.6}, {0.4,3.6}, {0.4,1.3}, {1.5,0.4}, {2.6,1.3}, {2.6,3.6} }, // 8, closed below
-	{ {0.6,0.4}, {1.5,0.8}, {2.6,3.4}, {2.6,7.7}, {1.9,8.6}, {1.1,8.6}, {0.4,7.7}, {0.4,4.9}, {1.1,4.0}, {1.9,4.0}, {2.6,4.9}, UP },
-	{ {0.4,8.6}, {0.4,0.4}, {2.6,0.4}, UP, UP, UP, UP, UP, UP, UP, UP, UP }, // L
-	{ {0.4,0.4}, {0.4,8.6}, {1.9,8.6}, {2.6,7.7}, {2.6,5.4}, {1.9,4.5}, {0.4,4.5}, UP, {1.4,4.5}, {2.6,0.4}, UP, UP }, // R
-	{ {2.6,6.9}, {2.6,7.7}, {1.9,8.6}, {1.1,8.6}, {0.4,7.7}, {0.4,1.3}, {1.1,0.4}, {1.9,0.4}, {2.6,1.3}, {2.6,2.1}, UP, UP }, // C
-};
-
-int letter_index(uint c) {
-	if (c >= '0' && c <= '9') { return int(c - '0'); }
-	return c == 'L' ? 10 : c == 'R' ? 11 : c == 'C' ? 12 : -1;
-}
-
-float line_distance(float2 at, float2 a, float2 b) {
-	float2 along = b - a;
-	return length(at - a - along * saturate(dot(at - a, along) / dot(along, along)));
-}
-
-// `at` is from the bottom left corner of the letter.
-float letter(float2 at, float2 size, int index) {
-	if (index < 0 || any(at < -size) || any(at > float2(3, 9) + size)) { return 0; }
-	const float THICK = 0.8;
-	float2 nearest = 100; // how far away, separately for x and y as a pixel is not square
-	float  distance = 100;
-	for (int i = 0; i + 1 < LETTER_POINTS; i++) {
-		float2 a = LETTERS[index][i], b = LETTERS[index][i + 1];
-		if (a.x < 0 || b.x < 0) { continue; }
-		distance = min(distance, line_distance(at, a, b));
-	}
-	if (index == 8) { distance = min(distance, line_distance(at, float2(2.6, 3.6), float2(0.4, 5.6))); }
-	// Smooth over about a pixel. Letters are mostly made of lines along the runway, so its width counts most.
-	float pixel = clamp(size.x * 0.8 + size.y * 0.2, 0.01, 3);
-	return saturate(0.5 + (THICK / 2 - distance) / pixel) * min(1, THICK / pixel * 1.2);
 }
 
 // The markings for whoever lands or starts at one end. `at.y` is from there, and `at.x` to the right.

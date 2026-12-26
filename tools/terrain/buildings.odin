@@ -44,11 +44,12 @@ building_tags :: proc(tags: []Osm_Tag) -> (info: Building_Tags, ok: bool) {
 		case "building":
 			if tag.value == "no" { continue }
 			is_building = true
-			if use := building_use(tag.value); use != .Unknown { info.use = use }
+			if use := building_use(tag.value); use != .Unknown && info.use != .Hangar { info.use = use }
 		case "building:part":
 			if tag.value == "no" { continue }
 			is_part = true
 			if use := building_use(tag.value); use != .Unknown && info.use == .Unknown { info.use = use }
+		case "aeroway":  if tag.value == "hangar" { is_building, info.use = true, .Hangar }
 		case "amenity":  if tag.value == "place_of_worship" { info.use = .Church }
 		case "location": if tag.value == "underground" { return }
 		case "height":
@@ -74,7 +75,8 @@ building_use :: proc(value: string) -> terrain.Building_Use {
 	case "apartments", "residential", "hotel", "dormitory":                                                                  return .Apartments
 	case "retail", "commercial", "supermarket", "kiosk", "shop":                                                             return .Shop
 	case "office":                                                                                                           return .Office
-	case "industrial", "warehouse", "hangar", "manufacture", "farm_auxiliary", "barn", "greenhouse", "storage_tank", "silo": return .Industry
+	case "industrial", "warehouse", "manufacture", "farm_auxiliary", "barn", "greenhouse", "storage_tank", "silo": return .Industry
+	case "hangar":                                                                                                           return .Hangar
 	case "school", "public", "hospital", "university", "civic", "government", "train_station", "sports_hall", "college", "transportation", "kindergarten", "stadium", "museum":
 		return .Public
 	case "church", "chapel", "cathedral", "mosque", "temple", "synagogue", "monastery", "religious":                         return .Church
@@ -382,7 +384,7 @@ find_heights :: proc(list: []Outline) {
 		switch {
 		case b.tags.height > 0:
 			b.height, b.known = f64(b.tags.height), .Mapped
-		case b.tags.floors > 0:
+		case b.tags.floors > 0 && b.tags.use != .Hangar: // theirs are as high as a plane
 			is_low := b.tags.use == .House || b.tags.use == .Shed
 			b.height, b.known = f64(b.tags.floors) * (2.8 if is_low else 3.1) + 1, .Floors
 		case:
@@ -408,6 +410,7 @@ find_heights :: proc(list: []Outline) {
 		case .Church:     b.height = 13
 		case .Shed:       b.height = 2.8
 		case .Roof:       b.height = 5
+		case .Hangar:     b.height = clamp(3.5 + math.sqrt(b.size) * 0.2, 5, 28)
 		case:             b.height = 2.8 if b.size < 30 else 4.5 if b.size < 60 else 6.5 if b.size < 300 else 8.5
 		}
 		if b.size >= 30 && (b.tags.use == .Unknown || b.tags.use == .House || b.tags.use == .Apartments) {

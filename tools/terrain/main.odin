@@ -162,13 +162,14 @@ generate :: proc(area: terrain.Area, path: string, level: u8) -> (ok: bool) {
 	taxiways: []Taxi_Line
 	source.roads, taxiways = roads_load(area, files, source.areas, level) or_return
 	airports_add_taxiways(list, source.areas, taxiways)
-	leads := leads_load(files) or_return
-	airports_connect_aprons(list, source.areas, leads)
+	marks := airport_marks_load(files) or_return
+	airports_connect_aprons(list, source.areas, marks.leads)
 	outlines := outlines_load(area, files) or_return
 	for &file in files { osm_close(&file) }
 	bare_ground(source.heights, outlines)
 	airports_smooth_ground(source.areas, source.heights)
 	airports_remove_buildings(source.areas, outlines) // only now, as they are in the heights
+	airports_add_marks(list, source.areas, marks, outlines)
 	source.runways   = runways_fit(source.heights, list)
 	source.buildings = buildings_load(outlines, source.satellite, level)
 

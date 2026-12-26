@@ -150,6 +150,7 @@ Scene :: struct {
 	plane_vertices:     [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
 	shadows:            Shadow_Maps,
 	near_shadows:       Near_Shadow_Maps,
+	windsocks:          Windsock_Renderer,
 	forests:            Forest_Renderer,
 	buildings:          Building_Renderer,
 	lights:             Light_Renderer,
@@ -332,7 +333,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 
 	gpu.cmd_time(cmd, "Shadows")
 	buildings_update(&scene.buildings, ground, view.graphics.buildings)
-	constants.near_shadows = near_shadows_draw(&scene.near_shadows, &scene.forests, &scene.buildings, ground, frame, frame_address, camera)
+	constants.near_shadows = near_shadows_draw(&scene.near_shadows, &scene.forests, &scene.buildings, &scene.windsocks, ground, frame, frame_address, camera)
 
 	gpu.cmd_time(cmd, "Lights")
 	constants.lamp_reach = f32(lamp_reach(ground))
@@ -363,6 +364,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 
 	gpu.cmd_time(cmd, "Buildings")
 	buildings_draw(&scene.buildings, ground, cmd, frame_address, camera, aspect_ratio(frame.size))
+	windsocks_draw(&scene.windsocks, cmd, frame_address, camera, aspect_ratio(frame.size))
 
 	gpu.cmd_time(cmd, "Terrain")
 	ground_draw(ground, cmd, frame_address, camera, aspect_ratio(frame.size))

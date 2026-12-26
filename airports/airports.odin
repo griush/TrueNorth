@@ -10,10 +10,14 @@ They are stored as lines of text, with a tab between values. An airport comes be
 	T  name  width  surface  way or lane  latitude  longitude  bend  junction  latitude  longitude  bend  junction  ...
 	P  surface  latitude  longitude  latitude  longitude  ...
 	H  latitude  longitude  latitude  longitude  ...
+	S  name  latitude  longitude  bend  latitude  longitude  bend  ...
+	Q  kind  latitude  longitude  heading  width
+	V  latitude  longitude
 	N  kind  code  name  frequency  latitude  longitude
 
 Places are in degrees, and everything else is in meters. Only detailed terrain has more than A and R, and heights of runways. For lights, see
-`Light_Row`. T are taxiways, P aprons, and H holes in the last apron. N are radio beacons, which belong to no airport.
+`Light_Row`. T are taxiways, P aprons, and H holes in the last apron. S are stands, where planes park, Q holding positions, and V windsocks. N are
+radio beacons, which belong to no airport.
 */
 package airports
 
@@ -34,6 +38,9 @@ Airport :: struct {
 	areas:    [][]earth.Location, // outlines of the ground that belongs to it. Can be empty.
 	taxiways: []Taxiway,
 	aprons:   []Apron,
+	stands:   []Stand,
+	holds:    []Hold,
+	windsocks: []earth.Location,
 }
 
 Runway :: struct {
@@ -65,26 +72,41 @@ MAX_HEIGHTS :: 1000
 // The strings point into `text`. Lines that make no sense are skipped, as other people make these files too.
 parse :: proc(text: string, allocator := context.allocator) -> []Airport {
 	airports := make([dynamic]Airport, allocator)
-	runways  := make([dynamic]Runway, context.temp_allocator) // of the last airport
-	areas    := make([dynamic][]earth.Location, context.temp_allocator)
-	lights   := make([dynamic]Light_Row, context.temp_allocator) // of the last runway
-	taxiways := make([dynamic]Taxiway, context.temp_allocator)
-	rings    := make([dynamic]Ring, context.temp_allocator) // of aprons
-	finish_runway :: proc(runways: [dynamic]Runway, lights: ^[dynamic]Light_Row, allocator := context.allocator) {
-		if len(runways) > 0 && len(lights) > 0 { runways[len(runways) - 1].lights = slice.clone(lights[:], allocator) }
-		clear(lights)
+	Parts :: struct { // of the last airport
+		runways:   [dynamic]Runway,
+		areas:     [dynamic][]earth.Location,
+		lights:    [dynamic]Light_Row, // of the last runway
+		taxiways:  [dynamic]Taxiway,
+		rings:     [dynamic]Ring, // of aprons
+		stands:    [dynamic]Stand,
+		holds:     [dynamic]Hold,
+		windsocks: [dynamic]earth.Location,
 	}
-	finish :: proc(
-		airports: [dynamic]Airport, runways: ^[dynamic]Runway, areas: ^[dynamic][]earth.Location, taxiways: ^[dynamic]Taxiway, rings: ^[dynamic]Ring,
-		allocator := context.allocator,
-	) {
+	parts: Parts
+	parts.runways.allocator   = context.temp_allocator
+	parts.areas.allocator     = context.temp_allocator
+	parts.lights.allocator    = context.temp_allocator
+	parts.taxiways.allocator  = context.temp_allocator
+	parts.rings.allocator     = context.temp_allocator
+	parts.stands.allocator    = context.temp_allocator
+	parts.holds.allocator     = context.temp_allocator
+	parts.windsocks.allocator = context.temp_allocator
+	finish_runway :: proc(p: ^Parts, allocator := context.allocator) {
+		if len(p.runways) > 0 && len(p.lights) > 0 { p.runways[len(p.runways) - 1].lights = slice.clone(p.lights[:], allocator) }
+		clear(&p.lights)
+	}
+	finish :: proc(airports: [dynamic]Airport, p: ^Parts, allocator := context.allocator) {
+		finish_runway(p, allocator)
 		if len(airports) == 0 { return }
 		a := &airports[len(airports) - 1]
-		a.runways  = clone_all(runways, allocator)
-		a.areas    = clone_all(areas, allocator)
-		a.taxiways = clone_all(taxiways, allocator)
-		a.aprons   = aprons_from_rings(rings[:], allocator)
-		clear(rings)
+		a.runways   = clone_all(&p.runways, allocator)
+		a.areas     = clone_all(&p.areas, allocator)
+		a.taxiways  = clone_all(&p.taxiways, allocator)
+		a.aprons    = aprons_from_rings(p.rings[:], allocator)
+		a.stands    = clone_all(&p.stands, allocator)
+		a.holds     = clone_all(&p.holds, allocator)
+		a.windsocks = clone_all(&p.windsocks, allocator)
+		clear(&p.rings)
 	}
 
 	text := text
@@ -94,41 +116,49 @@ parse :: proc(text: string, allocator := context.allocator) -> []Airport {
 		switch kind {
 		case "A":
 			airport := parse_airport(&rest) or_continue
-			finish_runway(runways, &lights, allocator)
-			finish(airports, &runways, &areas, &taxiways, &rings, allocator)
+			finish(airports, &parts, allocator)
 			append(&airports, airport)
 		case "B":
 			if len(airports) == 0 { continue }
 			area := parse_area(rest, allocator) or_continue
-			append(&areas, area)
+			append(&parts.areas, area)
 		case "R":
 			runway := parse_runway(&rest, allocator) or_continue
 			if len(airports) == 0 {
 				delete(runway.heights, allocator)
 				continue
 			}
-			finish_runway(runways, &lights, allocator)
-			append(&runways, runway)
+			finish_runway(&parts, allocator)
+			append(&parts.runways, runway)
 		case "L":
 			row := parse_lights(&rest) or_continue
-			if len(runways) > 0 { append(&lights, row) }
+			if len(parts.runways) > 0 { append(&parts.lights, row) }
 		case "T":
 			if len(airports) == 0 { continue }
 			taxiway := parse_taxiway(&rest, allocator) or_continue
-			append(&taxiways, taxiway)
+			append(&parts.taxiways, taxiway)
 		case "P":
 			if len(airports) == 0 { continue }
 			surface := parse_surface(&rest) or_continue
 			points  := parse_area(rest, allocator) or_continue
-			append(&rings, Ring{surface, false, points})
+			append(&parts.rings, Ring{surface, false, points})
 		case "H":
-			if len(rings) == 0 { continue }
+			if len(parts.rings) == 0 { continue }
 			points := parse_area(rest, allocator) or_continue
-			append(&rings, Ring{is_hole = true, points = points})
+			append(&parts.rings, Ring{is_hole = true, points = points})
+		case "S":
+			if len(airports) == 0 { continue }
+			stand := parse_stand(&rest, allocator) or_continue
+			append(&parts.stands, stand)
+		case "Q":
+			hold := parse_hold(&rest) or_continue
+			append(&parts.holds, hold)
+		case "V":
+			windsock := parse_location(&rest) or_continue
+			append(&parts.windsocks, windsock)
 		}
 	}
-	finish_runway(runways, &lights, allocator)
-	finish(airports, &runways, &areas, &taxiways, &rings, allocator)
+	finish(airports, &parts, allocator)
 	return airports[:]
 }
 
@@ -143,6 +173,10 @@ destroy :: proc(airports: []Airport, allocator := context.allocator) {
 		delete(a.runways, allocator)
 		delete(a.areas, allocator)
 		pavement_destroy(a, allocator)
+		for s in a.stands { delete(s.lead, allocator) }
+		delete(a.stands, allocator)
+		delete(a.holds, allocator)
+		delete(a.windsocks, allocator)
 	}
 	delete(airports, allocator)
 }
@@ -219,6 +253,12 @@ degrees :: proc(b: ^strings.Builder, l: earth.Location) {
 	fmt.sbprintf(b, "\t%.6f\t%.6f", math.to_degrees(l.latitude), math.to_degrees(l.longitude))
 }
 
+// 1 cm, or lines would have visible corners where two arcs meet.
+@(private)
+degrees_exact :: proc(b: ^strings.Builder, l: earth.Location) {
+	fmt.sbprintf(b, "\t%.7f\t%.7f", math.to_degrees(l.latitude), math.to_degrees(l.longitude))
+}
+
 write :: proc(b: ^strings.Builder, airport: Airport) {
 	fmt.sbprintf(b, "A\t%s\t%s", airport.code, airport.name)
 	degrees(b, airport.location)
@@ -238,6 +278,7 @@ write :: proc(b: ^strings.Builder, airport: Airport) {
 		for row in r.lights { write_lights(b, row) }
 	}
 	write_pavement(b, airport)
+	write_stands(b, airport)
 }
 
 // ---- Shape

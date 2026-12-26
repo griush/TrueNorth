@@ -2,7 +2,6 @@ package airports
 
 import "../earth"
 import "core:fmt"
-import "core:math"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
@@ -85,14 +84,10 @@ aprons_from_rings :: proc(rings: []Ring, allocator := context.allocator) -> []Ap
 
 @(private)
 write_pavement :: proc(b: ^strings.Builder, airport: Airport) {
-	// 1 cm, or lines would have visible corners where two arcs meet.
-	exact :: proc(b: ^strings.Builder, l: earth.Location) {
-		fmt.sbprintf(b, "\t%.7f\t%.7f", math.to_degrees(l.latitude), math.to_degrees(l.longitude))
-	}
 	for t in airport.taxiways {
 		fmt.sbprintf(b, "T\t%s\t%.2f\t%d\t%s", t.name, t.width, int(t.surface), "lane" if t.is_lane else "way")
 		for p in t.points {
-			exact(b, p.location)
+			degrees_exact(b, p.location)
 			if p.bend == 0 { strings.write_string(b, "\t0") } else { fmt.sbprintf(b, "\t%.5f", p.bend) }
 			strings.write_string(b, "\t1" if p.junction else "\t0")
 		}
@@ -101,7 +96,7 @@ write_pavement :: proc(b: ^strings.Builder, airport: Airport) {
 	for apron in airport.aprons {
 		for ring, i in apron.rings {
 			if i == 0 { fmt.sbprintf(b, "P\t%d", int(apron.surface)) } else { strings.write_byte(b, 'H') }
-			for corner in ring { exact(b, corner) }
+			for corner in ring { degrees_exact(b, corner) }
 			strings.write_byte(b, '\n')
 		}
 	}

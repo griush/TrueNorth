@@ -8,7 +8,7 @@ import "earth"
 import "forge:debug_ui"
 import mu "vendor:microui"
 
-// Search by code or name, choose an airport, and then the end of a runway to start from.
+// Search by code or name, choose an airport, and then the end of a runway or a stand to start from.
 airports_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, a: ^Airports) {
 	ctx := &ui.ctx
 	if mu.window(ctx, "Airports", {740, 20, 340, 380}, {.NO_CLOSE}) { airports_list(ctx, sim, a) }
@@ -60,6 +60,21 @@ airports_list :: proc(ctx: ^mu.Context, sim: ^Simulation, a: ^Airports) {
 		mu.label(ctx, fmt.tprintf("%.0f x %.0f m, %v%s", airports.runway_length(r), r.width, r.surface, ", lit" if is_lit(r) else ""))
 	}
 	mu.layout_row(ctx, {-1})
+	if len(airport.stands) > 0 {
+		mu.label(ctx, fmt.tprintf("Start on stand (%d)", len(airport.stands)))
+		COLUMNS :: 5
+		rows := (len(airport.stands) + COLUMNS - 1) / COLUMNS
+		mu.layout_row(ctx, {-1}, i32(min(rows * 26 + 10, 140)))
+		mu.begin_panel(ctx, "Stands")
+		mu.layout_row(ctx, {52, 52, 52, 52, 52})
+		for s, i in airport.stands {
+			mu.push_id(ctx, uintptr(0x1000 + i))
+			if .SUBMIT in mu.button(ctx, s.name if s.name != "" else "-") { simulation_teleport(sim, stand_start(airport, i)) }
+			mu.pop_id(ctx)
+		}
+		mu.end_panel(ctx)
+		mu.layout_row(ctx, {-1})
+	}
 	// For the radios that planes will get.
 	BEACON_DISTANCE :: 30_000 // m
 	names := airports.BEACON_NAMES

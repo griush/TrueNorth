@@ -138,6 +138,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 
 	scene := scene_create(device, swapchain.format, &models) or_return
 	defer forests_destroy(&scene.forests)
+	defer windsocks_destroy(&scene.windsocks)
 
 	ground: Ground
 	defer {
@@ -145,6 +146,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		ground_destroy(&ground)
 	}
 	ground_create(&ground, device, &loader) or_return
+	windsocks_create(&scene.windsocks, device, &ground.airports) or_return
 	loader_start(&loader)
 	defer loader_stop(&loader)
 
@@ -292,6 +294,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			continue
 		}
 		ground_update(&ground, camera, plane.position, graphics.terrain_detail)
+		windsocks_update(&scene.windsocks, &sim, &ground, camera, dt)
 
 		if !sim.stopped { propeller_angle = math.mod(propeller_angle + plane.propeller_speed * dt, math.TAU) }
 		wheels := flight.wheel_contacts(plane, &sim.model, plane.surfaces, environment_at(&sim, plane, &ground))

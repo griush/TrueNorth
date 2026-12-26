@@ -301,6 +301,22 @@ runway_place :: proc(airport: Airport_Entry, runway, end: int) -> Place {
 	}
 }
 
+// Parked, with the wheel at the nose where the line ends.
+stand_start :: proc(airport: Airport_Entry, stand: int) -> Place {
+	NOSE :: 1.6 // m from that wheel to the middle of the plane
+	at, heading := airports.stand_place(airport.stands[stand])
+	center  := earth.position(at)
+	axes    := earth.axes(center)
+	where_  := earth.location(center - (axes.east * math.sin(heading) + axes.north * math.cos(heading)) * NOSE)
+	return {
+		name      = airport.name,
+		latitude  = math.to_degrees(where_.latitude),
+		longitude = math.to_degrees(where_.longitude),
+		heading   = math.to_degrees(heading),
+		on_ground = true,
+	}
+}
+
 // Pilots take off against the wind: that is speed for free.
 @(private="file")
 runway_into_wind :: proc(airport: Airport_Entry, runway: int) -> Place {

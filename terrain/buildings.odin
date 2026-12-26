@@ -12,7 +12,7 @@ HIGHEST_BUILDING    :: 830.0 // m, the Burj Khalifa
 @(rodata)
 BUILDINGS_FROM := [BUILDINGS_LEVEL + 1]f64{8 = 80, 9 = 40, 10 = 20, 11 = 0}
 
-Building_Use :: enum u8 { Unknown, House, Apartments, Shop, Office, Industry, Public, Church, Shed, Roof }
+Building_Use :: enum u8 { Unknown, House, Apartments, Shop, Office, Industry, Public, Church, Shed, Roof, Hangar }
 
 // How we know how high it is, from the best to the worst.
 Building_Height :: enum u8 {

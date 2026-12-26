@@ -101,11 +101,11 @@ near_shadows_reach :: proc(s: ^Near_Shadow_Maps, index: int, around: Sphere, dep
 
 // After `forests_update`. Returns where the shaders find a `Near_Shadows`.
 near_shadows_draw :: proc(
-	s: ^Near_Shadow_Maps, forests: ^Forest_Renderer, buildings: ^Building_Renderer,
+	s: ^Near_Shadow_Maps, forests: ^Forest_Renderer, buildings: ^Building_Renderer, windsocks: ^Windsock_Renderer,
 	ground: ^Ground, frame: gpu.Frame, frame_address: gpu.Address, camera: Camera,
 ) -> gpu.Address {
 	cmd := frame.cmd
-	if !forests.drawn && !buildings.near {
+	if !forests.drawn && !buildings.near && len(windsocks.near) == 0 {
 		s.constants.show = false // it would only take time
 		s.places = {}            // they are old when we get to a forest
 	} else {
@@ -113,6 +113,7 @@ near_shadows_draw :: proc(
 			gpu.cmd_begin_rendering(cmd, NEAR_SHADOW_PIXELS, {}, gpu.Depth_Target{texture = s.maps[i], load_op = .Clear})
 			if i < TREE_SHADOWS { forests_draw_shadow(forests, cmd, frame.index, i) }
 			buildings_draw_shadow(buildings, s, ground, cmd, frame_address, camera, i)
+			if i == 0 { windsocks_draw_shadow(windsocks, s, cmd, frame_address, camera, i) } // the others have too large pixels
 			gpu.cmd_end_rendering(cmd)
 		}
 	}

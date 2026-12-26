@@ -5,6 +5,7 @@ import "core:math/linalg"
 import "core:mem"
 import "core:slice"
 import "buildings"
+import "roads"
 import "terrain"
 
 /*
@@ -41,7 +42,7 @@ Building_Data :: struct {
 	floor, roof: f32,    // m above the sea
 	size:        f32,    // m, the higher one of its height and the side of a square that is as large
 	color:       u32,    // as in terrain.Building, and then 8 random bits
-	use:         u32,    // terrain.Building_Use
+	use:         u32,    // terrain.Building_Use: 8 bits, and then for hangars what `hangar_doors` returns
 }
 
 Building_Corner :: struct {
@@ -59,7 +60,7 @@ COVERED_FREE :: 2.5  // m, around buildings
 // `bytes` is nil if there are none.
 building_tile_make :: proc(
 	tile: terrain.Tile, all: []terrain.Building, header: terrain.Header, heights: ^terrain.Heights, around: ^[4 * QUADRANT_BLOCKS]Sphere,
-	lamps: []Block_Light, allocator := context.allocator,
+	lamps: []Block_Light, pavements: []Pavement, allocator := context.allocator,
 ) -> (bytes: []u8, out: ^Building_Blocks) {
 	if len(all) == 0 && len(lamps) == 0 { return }
 	context.allocator = context.temp_allocator
@@ -94,6 +95,14 @@ building_tile_make :: proc(
 	append(&lights, ..lamps)
 	covered: []u8
 	if tile.level == UNIT_LEVEL && len(all) > 0 { covered = make([]u8, COVERED * COVERED / 8) }
+
+	paved: Road_Map // what is around hangars
+	for b in all {
+		if b.use != .Hangar { continue }
+		paved.to_meters = axes * (terrain.ROAD_STEPS / terrain.QUADS)
+		pavement_into_tile(pavements, tile, &paved)
+		break
+	}
 
 	sizes: [BUILDING_SIZES]f64
 	for &s, i in sizes { s = building_size(i) }
@@ -139,6 +148,16 @@ building_tile_make :: proc(
 			start = end
 		}
 		switch {
+		case b.use == .Hangar:
+			doors, wall := hangar_doors(b, axes, paved)
+			data[i].use |= doors
+			if wall >= 0 {
+				rise, higher := hangar_roof(&corners, &indices, first, axes, wall, f64(b.height) / 10, random, doors >> 16 & 1 != 0)
+				data[i].roof -= rise
+				data[i].use  |= u32(clamp(higher / 0.4, 0, 15)) << 28
+			} else {
+				for c in buildings.triangulate(b.corners, b.ends) { append(&indices, (first + c) * 2 + 1) }
+			}
 		case building_has_pitch(b, axes, random):
 			rise := building_pitch(&corners, &indices, first, axes)
 			data[i].roof -= rise // what is known is the height of its top
@@ -228,14 +247,130 @@ building_has_pitch :: proc(b: terrain.Building, axes: matrix[2, 2]f64, random: u
 	case .Unknown, .House, .Apartments, .Shed, .Church:
 	case: return false
 	}
-	sides: [4][2]f64
-	for &s, i in sides { s = axes * linalg.array_cast(b.corners[(i + 1) % 4] - b.corners[i], f64) }
-	for s, i in sides {
-		next := sides[(i + 1) % 4]
+	if !building_is_rectangle(b, axes) { return false }
+	a := linalg.length(axes * linalg.array_cast(b.corners[1] - b.corners[0], f64))
+	c := linalg.length(axes * linalg.array_cast(b.corners[2] - b.corners[1], f64))
+	return min(a, c) > 3 && min(a, c) < 14 && max(a, c) < 30
+}
+
+@(private="file")
+building_is_rectangle :: proc(b: terrain.Building, axes: matrix[2, 2]f64) -> bool {
+	if len(b.corners) != 4 { return false }
+	for i in 0..<4 {
+		s    := axes * linalg.array_cast(b.corners[(i + 1) % 4] - b.corners[i], f64)
+		next := axes * linalg.array_cast(b.corners[(i + 2) % 4] - b.corners[(i + 1) % 4], f64)
 		if abs(linalg.dot(s, next)) > 0.2 * linalg.length(s) * linalg.length(next) { return false } // not a right angle
 	}
-	a, c := linalg.length(sides[0]), linalg.length(sides[1])
-	return min(a, c) > 3 && min(a, c) < 14 && max(a, c) < 30
+	return true
+}
+
+/*
+Hangars have large doors on the side where planes come from, so towards the closest taxiway or apron. Long and narrow ones are a row of small
+hangars, with doors on both sides. The bits are for shaders/buildings.slang:
+
+	8 to 15   the direction out of the wall with doors, in quads of the tile, in 256 steps
+	16        on the opposite wall too
+	17 to 27  how long that wall is, in steps of 20 cm
+	28 to 31  how much higher the doors go than the walls, below an arch, in steps of 40 cm
+
+`wall` is the number of its first corner, or -1 if it isn't a rectangle.
+*/
+@(private="file")
+hangar_doors :: proc(b: terrain.Building, axes: matrix[2, 2]f64, paved: Road_Map) -> (bits: u32, wall: int) {
+	outline := b.corners[:b.ends[0]]
+	left    := 1.0 if linalg.determinant(axes) > 0 else -1.0 // some tiles are mirrored
+	side :: proc(outline: [][2]i32, axes: matrix[2, 2]f64, i: int) -> [2]f64 {
+		return axes * linalg.array_cast(outline[(i + 1) % len(outline)] - outline[i], f64)
+	}
+	longest, shortest := 0.0, math.inf_f64(1)
+	for _, i in outline {
+		length  := linalg.length(side(outline, axes, i))
+		longest  = max(longest, length)
+		shortest = min(shortest, length)
+	}
+	rectangle := building_is_rectangle(b, axes)
+	is_row    := rectangle && longest > 2.5 * shortest && shortest < 30
+	best := math.inf_f64(1)
+	for c, i in outline {
+		along  := side(outline, axes, i)
+		length := linalg.length(along)
+		if length < longest * (0.95 if is_row else 0.55) { continue }
+		along  /= length
+		outward := [2]f64{along.y, -along.x} * left
+		at      := axes * linalg.array_cast(c, f64) + along * length / 2 + outward * 8
+		to_apron, to_taxiway := 200.0, 200.0
+		for apron in paved.aprons {
+			if apron_has(apron, at) { to_apron = 0 }
+			for border in apron.borders { to_apron = min(to_apron, roads.arc_distance({border.from, border.to, 0}, at)) }
+		}
+		for line in paved.lines { for arc in line.arcs { to_taxiway = min(to_taxiway, roads.arc_distance(arc, at)) } }
+		// The longest one if everything else is the same.
+		score := min(to_apron, to_taxiway) + 0.2 * to_taxiway - 0.05 * length
+		if score >= best { continue }
+		best = score
+		wall = i
+		in_quads := linalg.inverse(axes) * outward
+		angle    := math.atan2(in_quads.y, in_quads.x)
+		bits      = u32(int(math.round(angle / math.TAU * 256)) & 255) << 8 | u32(is_row) << 16 | u32(min(length * 5, 2047)) << 17
+	}
+	if !rectangle { wall = -1 }
+	return
+}
+
+/*
+Most are either an arch or have two flat sides. The doors are at the end of it, so that they can be higher, except in long hangars. Returns how
+high that is above the walls, in meters, and how much higher doors can be.
+*/
+@(private="file")
+hangar_roof :: proc(
+	corners: ^[dynamic]Building_Corner, indices: ^[dynamic]u32, first: u32, axes: matrix[2, 2]f64, doors: int, height: f64, random: u32, is_row: bool,
+) -> (above, doors_higher: f32) {
+	at :: proc(corner: Building_Corner) -> [2]f64 { return linalg.array_cast(corner.from_center, f64) }
+	c := (^[4]Building_Corner)(&corners[first])^
+	length :: proc(axes: matrix[2, 2]f64, a, b: Building_Corner) -> f64 { return linalg.length(axes * (at(b) - at(a))) * BUILDING_STEP * terrain.ROAD_STEPS / terrain.QUADS }
+	// The roof goes up and down along the first wall and the third one.
+	turn  := doors
+	width := length(axes, c[turn], c[(turn + 1) % 4])
+	other := length(axes, c[(turn + 1) % 4], c[(turn + 2) % 4])
+	if width > 1.6 * other { turn, width = (turn + 1) % 4, other }
+	is_arch := !is_row && width > 14 && width < 75 && random >> 12 & 3 != 0
+	rise    := min(width * (0.24 if is_arch else 0.1), height * (0.45 if is_arch else 0.3))
+	parts   := 12 if is_arch else 2
+
+	n: [4]u32
+	for &v, i in n { v = (u32(turn) + u32(i)) % 4 }
+	points := u32(len(corners))
+	for i in 1..<parts {
+		t := f64(i) / f64(parts)
+		// An arch is a part of a circle. This is how high it is, compared to its middle.
+		high := 1 - abs(2 * t - 1)
+		if is_arch {
+			radius := (width * width / 4 + rise * rise) / (2 * rise)
+			x      := (t - 0.5) * width
+			high    = (math.sqrt(radius * radius - x * x) - radius + rise) / rise
+		}
+		for side in 0..<2 {
+			a, b := at(c[n[0 if side == 0 else 3]]), at(c[n[1 if side == 0 else 2]])
+			place := math.lerp(a, b, t)
+			append(corners, Building_Corner{{i16(math.round(place.x)), i16(math.round(place.y))}, c[0].building | u32(math.round(rise * high * 10)) << RISE_SHIFT})
+		}
+	}
+	// The top of the wall, or of the roof, after this many parts.
+	top :: proc(n: [4]u32, first, points: u32, parts, i, side: int) -> u32 {
+		if i == 0 { return (first + n[0 if side == 0 else 3]) * 2 + 1 }
+		if i == parts { return (first + n[1 if side == 0 else 2]) * 2 + 1 }
+		return (points + u32(i - 1) * 2 + u32(side)) * 2 + 1
+	}
+	for i in 0..<parts {
+		a, b := top(n, first, points, parts, i, 0), top(n, first, points, parts, i + 1, 0)
+		d, e := top(n, first, points, parts, i, 1), top(n, first, points, parts, i + 1, 1)
+		append(indices, a, b, e, a, e, d)
+		if i == 0 { continue }
+		// The walls below it, at both ends.
+		start, end := top(n, first, points, parts, 0, 0), top(n, first, points, parts, 0, 1)
+		append(indices, start, b, a, end, d, e)
+	}
+	return f32(math.round(rise * 10) / 10), f32(rise * 0.24) if turn == doors else 0
 }
 
 // Two sides that go up to a line in the middle, over the longest direction. Returns how high that is above the walls, in meters.

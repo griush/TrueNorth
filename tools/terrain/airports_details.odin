@@ -275,7 +275,6 @@ airports_add_taxiways :: proc(list: []airports.Airport, areas: []Airport_Area, l
 	fmt.printfln("%.0f km of taxiways: %.0f km have a width on the map, and %.0f km are on an apron or something else with an outline", total / 1000, known / 1000, drawn / 1000)
 }
 
-@(private="file")
 on_aprons :: proc(list: []airports.Apron, at: earth.Location) -> bool {
 	place := [2]f64{at.longitude, at.latitude}
 	next: for apron in list {
@@ -545,7 +544,7 @@ airports_find_grass :: proc(areas: []Airport_Area, satellite: Satellite_Source, 
 airports_remove_buildings :: proc(areas: []Airport_Area, list: []Outline) {
 	count := 0
 	for &b in list {
-		if b.gone || airport_area_at(areas, b.middle) < 0 { continue }
+		if b.gone || b.tags.use == .Hangar || airport_area_at(areas, b.middle) < 0 { continue }
 		b.gone = true
 		count += 1
 	}

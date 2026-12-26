@@ -25,6 +25,7 @@ Road_Tile :: struct {
 	arcs:        gpu.Address, // until it gets there, only how far they are from the start
 	lists:       gpu.Address,
 	aprons:      gpu.Address, // Apron_Grid, or 0 if there are none
+	markings:    gpu.Address, // the same for Markings_Grid
 	to_meters:   [4]f32, // from quads: x to the east, y to the east, x to the north, y to the north
 	parent_until: u32,   // classes from here on aren't in the parent
 	starts:      [ROAD_GRID * ROAD_GRID + 1]u32, // where in the lists each square begins
@@ -54,6 +55,8 @@ Road_Map :: struct {
 	extra:        f64,         // m around everything, if pixels can be large
 	lines:        [dynamic]Road_Line,
 	aprons:       [dynamic]Apron_Outline,
+	markings:     [dynamic]Flat_Marking,
+	marked:       bool, // with those. From far away nobody sees them.
 }
 
 // For the loader threads. The result has everything of a tile, or is nil if there is nothing on it. `all` are its roads.
@@ -61,7 +64,8 @@ road_tile_make :: proc(tile: terrain.Tile, all: []terrain.Road, pavements: []Pav
 	if tile.level < terrain.ROADS_MIN_LEVEL || tile.level > terrain.ROADS_LEVEL { return nil } // more detailed ones use those of the tile that they are in
 	steps := terrain.road_axes(tile)
 	m     := Road_Map{to_meters = steps * (terrain.ROAD_STEPS / terrain.QUADS)}
-	m.lines.allocator, m.aprons.allocator = context.temp_allocator, context.temp_allocator
+	m.lines.allocator, m.aprons.allocator, m.markings.allocator = context.temp_allocator, context.temp_allocator, context.temp_allocator
+	m.marked = tile.level == terrain.ROADS_LEVEL
 	if tile.level > terrain.ROADS_MIN_LEVEL { m.parent_until = terrain.ROADS_UNTIL[tile.level - 1] }
 	if tile.level < terrain.ROADS_LEVEL { m.extra = terrain.level_spacing(tile.level) * terrain.QUADS / ROAD_GRID / 4 }
 
@@ -165,12 +169,15 @@ road_map_pack :: proc(m: Road_Map, allocator := context.allocator) -> []u8 {
 	resize(&entries, count)
 
 	before_aprons := mem.align_forward_int(size_of(Road_Tile) + len(arcs) * size_of(Road_Arc) + len(entries) * size_of(u16), 8)
-	bytes := make([]u8, before_aprons + len(aprons), allocator)
+	markings      := markings_grid_make(m.markings[:], to_square, size)
+	bytes := make([]u8, before_aprons + len(aprons) + len(markings), allocator)
 	out   := (^Road_Tile)(raw_data(bytes))
 	out.arcs = size_of(Road_Tile)
 	out.lists = out.arcs + gpu.Address(len(arcs) * size_of(Road_Arc))
 	if len(aprons) > 0 { out.aprons = gpu.Address(before_aprons) }
+	if len(markings) > 0 { out.markings = gpu.Address(before_aprons + len(aprons)) }
 	copy(bytes[before_aprons:], aprons)
+	copy(bytes[before_aprons + len(aprons):], markings)
 	out.to_meters    = {f32(m.to_meters[0, 0]), f32(m.to_meters[0, 1]), f32(m.to_meters[1, 0]), f32(m.to_meters[1, 1])}
 	out.parent_until = u32(m.parent_until)
 	copy(bytes[out.arcs:], slice.to_bytes(arcs[:]))
@@ -201,6 +208,12 @@ road_tile_place :: proc(bytes: []u8, address: gpu.Address) {
 		grid.borders += address + tile.aprons
 		grid.lists   += address + tile.aprons
 		tile.aprons  += address
+	}
+	if tile.markings != 0 {
+		grid := (^Markings_Grid)(raw_data(bytes[tile.markings:]))
+		grid.markings += address + tile.markings
+		grid.lists    += address + tile.markings
+		tile.markings += address
 	}
 	tile.arcs  += address
 	tile.lists += address
