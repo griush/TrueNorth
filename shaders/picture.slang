@@ -226,6 +226,8 @@ float4 show_fragment(Screen_Varyings input) : SV_Target {
 		// In the dark, only the cells in our eyes that don't see color still work. They prefer blue: a red
 		// flower turns black at night before its leaves do.
 		float dark  = (1 - smoothstep(-17, -7, used)) * constants.night;
+		// Where there is enough light, like in a lit window, the others work too.
+		dark *= 1 - smoothstep(-21, -16, log2(max(dot(color, float3(0.2, 0.7, 0.1)), 1e-9)));
 		float seen  = dot(color, float3(0.06, 0.5, 0.44));
 		color       = lerp(color, seen * float3(0.93, 0.99, 1.14), dark);
 	} else {

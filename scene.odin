@@ -108,6 +108,9 @@ Frame_Constants :: struct {
 	materials:        gpu.Address,
 	near_shadows:     gpu.Address,
 	tree_reach:       f32,
+	homes_lit:        f32,
+	offices_lit:      f32,
+	seconds:          f32,
 	tint:             f32,
 }
 
@@ -145,6 +148,8 @@ Scene :: struct {
 	near_shadows:       Near_Shadow_Maps,
 	forests:            Forest_Renderer,
 	buildings:          Building_Renderer,
+	lights:             Light_Renderer,
+	seconds:            f64, // that passed, for what blinks. It also starts again every hour.
 	sea:                Sea_Renderer,
 	air:                Air_Renderer,
 	clouds:             Cloud_Renderer,
@@ -204,6 +209,7 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format, models: ^Mo
 	near_shadows_create(&scene.near_shadows, device) or_return
 	forests_create(&scene.forests, device, models) or_return
 	buildings_create(&scene.buildings, device) or_return
+	lights_create(&scene.lights, device) or_return
 	sea_create(&scene.sea, device) or_return
 	air_create(&scene.air, device) or_return
 	clouds_create(&scene.clouds, device) or_return
@@ -227,6 +233,7 @@ Scene_View :: struct {
 	plane_position:    [3]f64, // of the origin of its design
 	plane_orientation: quaternion256,
 	time:              astronomy.Time,
+	hour:              f64, // what clocks say below the camera, from 0 to 24
 	graphics:          Graphics,
 	dt:                f64,  // s, since the last frame
 	jumped:            bool, // somewhere else, since the last frame
@@ -279,6 +286,10 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	constants.colors   = gpu.texture_index(scene.device, scene.colors)
 	constants.tile_colors = gpu.texture_index(scene.device, ground.colors)
 	constants.tint        = f32(view.graphics.tint)
+	homes, offices := windows_lit(view.hour)
+	constants.homes_lit, constants.offices_lit = f32(homes), f32(offices)
+	scene.seconds         = math.mod(scene.seconds + view.dt, 3600)
+	constants.seconds     = f32(scene.seconds)
 	buffer        := scene.frame_constants[frame.index]
 	frame_address := gpu.buffer_address(scene.device, buffer)
 
@@ -378,6 +389,9 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 
 	gpu.cmd_time(cmd, "Sea")
 	sea_draw(&scene.sea, cmd, frame_address)
+
+	gpu.cmd_time(cmd, "Lights")
+	lights_draw(&scene.lights, ground, cmd, frame_address, camera, aspect_ratio(frame.size))
 
 	gpu.cmd_end_rendering(cmd)
 

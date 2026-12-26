@@ -195,6 +195,8 @@ public struct Frame_Constants {
 	public Material *materials;     // see ground_material.slang
 	public Near_Shadows *near_shadows;
 	public float    tree_reach;     // m. Further away there are no trees, only their color.
+	public float    homes_lit, offices_lit; // how many of their windows, from 0 to 1
+	public float    seconds;        // for what blinks. Starts again every hour.
 	public float    tint;           // how much the satellite changes the color of materials, from 0 to 1
 };
 

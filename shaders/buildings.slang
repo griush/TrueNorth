@@ -10,6 +10,7 @@ import sea;
 import ground_color;
 import noise;
 import trees;
+import lamps;
 
 // These must match building_tiles.odin and buildings.odin.
 struct Building {
@@ -19,7 +20,7 @@ struct Building {
 	uint   color;
 	uint   use;         // Building_Use in terrain/buildings.odin
 };
-static const uint OFFICE = 4, INDUSTRY = 5, CHURCH = 7, SHED = 8, ROOF = 9;
+static const uint APARTMENTS = 2, OFFICE = 4, INDUSTRY = 5, CHURCH = 7, SHED = 8, ROOF = 9;
 
 struct Corner {
 	uint from_center; // two i16
@@ -88,11 +89,39 @@ float stripes(float x, float size, float part) {
 	return (sums.y - sums.x) / size;
 }
 
+// Four random numbers from 0 to 1, always the same for the same window. This is "PCG".
+float4 random4(uint3 v) {
+	uint4 r = uint4(v, v.x ^ v.y * 7919) * 1664525u + 1013904223u;
+	r.x += r.y * r.w; r.y += r.z * r.x; r.z += r.x * r.y; r.w += r.y * r.z;
+	r ^= r >> 16;
+	r.x += r.y * r.w; r.y += r.z * r.x; r.z += r.x * r.y; r.w += r.y * r.z;
+	return (r >> 8) / 16777216.0;
+}
+
+// From 0, a warm light bulb, to 1, the cold white of an office.
+float3 lamp_color(float cold) { return lerp(float3(1.35, 0.83, 0.36), float3(0.95, 1, 1.05), cold); }
+
+// What comes out of a window, or on average out of a group of 2^`group` of them, in candela per m².
+float3 window_light(uint number, float2 at, int2 group, float share, bool office) {
+	int2   window = int2(floor(at / exp2(float2(group)))) + 4096;
+	uint   seed   = number * 64 + group.x * 8 + group.y;
+	float4 dice   = random4(uint3(seed, window));
+	float3 light  = lamp_color(office ? 0.25 + 0.6 * dice.z : 0.7 * dice.z * dice.z) * (office ? 110 : 55); // curtains hide some of it
+	if (all(group == 0)) {
+		// In offices, often a few next to each other are on.
+		if (office && dice.w < 0.7) dice.x = random4(uint3(seed, window.x / 5, window.y)).x;
+		// Lamps hang from the ceiling, and not every one is as bright.
+		return dice.x < share ? light * lerp(0.2, 1.8, dice.y) * lerp(0.7, 1.4, frac(at.y) * 2) : 0;
+	}
+	return light * share * 3 * dice.x * dice.x;
+}
+
 /*
 How much of a wall is window here. Nobody mapped them, but nearly every building has a row of them on each floor. Offices, and what is so high
-that it can only be a tower, often have a lot more glass.
+that it can only be a tower, often have a lot more glass. `light` is what comes out of them at night.
 */
-float windows(Building building, float3 from, float height, float3 up, float3 normal, float random) {
+float windows(Frame_Constants *f, Building building, uint number, float3 from, float height, float3 up, float3 normal, float random, out float3 light) {
+	light = 0;
 	if (building.use == INDUSTRY || building.use == CHURCH || building.use == SHED || building.use == ROOF) return 0;
 	float  ground = building.floor + constants.tile->spacing * 0.15; // as in building_tiles.odin
 	float  total  = building.roof - ground;
@@ -105,7 +134,23 @@ float windows(Building building, float3 from, float height, float3 up, float3 no
 	float2 part   = glass ? float2(lerp(0.65, 0.95, frac(random * 13)), lerp(0.55, 0.85, frac(random * 5))) : float2(lerp(0.35, 0.5, frac(random * 13)), 0.48);
 	float2 at     = float2(along / wide, above / total * floors - 0.28);
 	float2 size   = max(float2(fwidth(along) / wide, fwidth(height) / total * floors), 0.001);
-	return stripes(at.x, size.x, part.x) * stripes(at.y, size.y, part.y) * smoothstep(0, 0.3, above);
+	float  covered = stripes(at.x, size.x, part.x) * stripes(at.y, size.y, part.y) * smoothstep(0, 0.3, above);
+
+	// Many towers are homes too, also when the map doesn't say it.
+	float sun    = dot(up, f->sun_direction);
+	bool  office = building.use == OFFICE || glass && building.use != APARTMENTS && random > 0.45;
+	float share  = (office ? f->offices_lit : f->homes_lit) * smoothstep(0.17, 0.02, sun);
+	if (share <= 0 || covered <= 0) return covered;
+	share = saturate(share * lerp(0.6, 1.4, frac(random * 23)));
+
+	// From far away, one pixel has many windows. Then these are groups of 2, 4, 8 and so on, or it would flicker. Between two sizes, it's a mix.
+	float2 larger = log2(max(size * 1.5, 1));
+	int2   whole  = int2(floor(larger));
+	float3 a = window_light(number, at, whole, share, office);
+	float3 b = window_light(number, at, whole + int2(larger > 0), share, office);
+	light = lerp(a, b, max(frac(larger.x), frac(larger.y))) * covered * CANDELA;
+	light *= lerp(1, 3, smoothstep(-0.12, -0.02, sun)); // More than in reality: at dusk, our eyes notice them long before a screen shows it.
+	return covered;
 }
 
 [shader("fragment")]
@@ -123,6 +168,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 	float  random = (building.color >> 24) / 255.0;
 	float3 color  = any(stored_color > 0) ? stored_color * stored_color : float3(0.17, 0.16, 0.15);
 	float  glass  = 0;
+	float3 inside = 0;
 	if (roof) {
 		color *= lerp(0.8, 1.25, random) * (1 + 0.12 * ground_noise(f, input.relative, 16));
 		float snow = snow_amount_at(snow_line(f, map_offset(f, input.relative)), input.height, 0, up.z, ground_noise(f, input.relative, 1024));
@@ -135,7 +181,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 		};
 		float3 plain = WALLS[uint(random * 255) % 6];
 		color = lerp(plain, color * dot(plain, 1) / max(dot(color, 1), 0.01), 0.3) * lerp(0.85, 1.15, frac(random * 5.7));
-		glass = windows(building, input.from, input.height, up, normal, frac(random * 3.1));
+		glass = windows(f, building, input.building, input.from, input.height, up, normal, frac(random * 3.1), inside);
 		color = lerp(color, lerp(float3(0.015, 0.02, 0.022), float3(0.035, 0.05, 0.06), frac(random * 9.1)), glass);
 	}
 
@@ -146,5 +192,8 @@ float4 fragment_main(Varyings input) : SV_Target {
 	}
 	Surface surface = { color, normal, 0.25, glass };
 	float4  result  = surface_light(f, light, surface, input.relative);
+	// SSAO makes light from all around darker in corners, but not this. So it counts as light from the Sun.
+	result.a   *= dot(result.rgb, 1) / max(dot(result.rgb + inside, 1), 1e-20);
+	result.rgb += inside;
 	return stored(f, through_air(air_until(f, input.relative), result));
 }

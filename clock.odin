@@ -85,6 +85,13 @@ clock_offset :: proc(clock: Clock, longitude: f64, now: astronomy.Time) -> f64 {
 	return math.round(longitude / 15) * 3600
 }
 
+// What clocks say at this place, from 0 to 24.
+clock_hour :: proc(clock: ^Clock, latitude, longitude: f64, now: astronomy.Time) -> f64 {
+	clock_move(clock, latitude, longitude)
+	days := (f64(now) + clock_offset(clock^, longitude, now)) / SECONDS_PER_DAY
+	return (days - math.floor(days)) * 24
+}
+
 // The moment when clocks there say this. A day that doesn't exist, like February 30, becomes the last one of that month.
 clock_moment :: proc(clock: Clock, longitude: f64, year, month, day, hour, minute: int) -> astronomy.Time {
 	last, _    := datetime.last_day_of_month(i64(year), i8(month))

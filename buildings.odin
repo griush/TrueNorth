@@ -108,7 +108,6 @@ Which blocks of which slot have the buildings of a part of the ground. `count` i
 
 Tiles that we made ourselves have no buildings, only the larger one from the file that they are a part of. The coarsest tiles have none either.
 */
-@(private="file")
 building_blocks :: proc(ground: ^Ground, draw: Draw) -> (slot: int, from: [2]int, count: int) {
 	slot = draw.slot
 	tile := ground.slots[slot].tile
@@ -128,7 +127,6 @@ building_blocks :: proc(ground: ^Ground, draw: Draw) -> (slot: int, from: [2]int
 	return
 }
 
-@(private="file")
 building_block :: proc(ground: ^Ground, slot: int, from: [2]int, count, i: int) -> ^Building_Block {
 	at := (from + {i % count, i / count}) * BLOCK_QUADS
 	return &ground.slots[slot].building_blocks.blocks[block_at({f64(at.x), f64(at.y)})]

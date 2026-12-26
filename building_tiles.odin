@@ -15,13 +15,14 @@ roof, and large flat ones a small box in the middle, for the stairs and the elev
 The tile is divided in the same blocks as the ground. In each, large buildings come first, so what is far away only needs the start of the list.
 */
 Building_Blocks :: struct {
-	covered, buildings, corners, indices: int, // where they are in the bytes that go to the graphics card. `covered` is -1 if it has none.
+	covered, buildings, corners, indices, lights: int, // where they are in the bytes that go to the graphics card. `covered` is -1 if it has none.
 	blocks: [4 * QUADRANT_BLOCKS]Building_Block,
 }
 
 Building_Block :: struct {
 	around: Sphere,
 	first:  int,                  // in the indices
+	first_light, light_count: int, // Light_Point
 	ends:   [BUILDING_SIZES]int,  // of those that have at least `building_size(i)`
 }
 
@@ -87,6 +88,7 @@ building_tile_make :: proc(
 	data    := make([]Building_Data, len(items))
 	corners := make([dynamic]Building_Corner, 0, corner_count + 4 * len(items))
 	indices := make([dynamic]u32, 0, index_count)
+	lights  := make([dynamic]Light_Point)
 	covered: []u8
 	if tile.level == UNIT_LEVEL { covered = make([]u8, COVERED * COVERED / 8) }
 
@@ -96,7 +98,7 @@ building_tile_make :: proc(
 	for item, i in items {
 		for block < item.block {
 			block += 1
-			out.blocks[block] = {around = around[block], first = len(indices), ends = len(indices)}
+			out.blocks[block] = {around = around[block], first = len(indices), ends = len(indices), first_light = len(lights)}
 		}
 		b     := all[item.index]
 		here  := &out.blocks[block]
@@ -144,6 +146,21 @@ building_tile_make :: proc(
 		for &end, s in here.ends { if s == 0 || item.size >= sizes[s] { end = len(indices) } }
 
 		if covered != nil { building_cover(covered, b, axes) }
+
+		// A tower can be many parts on top of each other. Only the highest one has a light.
+		if b.height >= TOWER_HEIGHT * 10 {
+			highest := true
+			for other in items {
+				h := all[other.index].height
+				if h < b.height || h == b.height && other.index >= item.index { continue }
+				if linalg.length(axes * ((other.center - item.center) / QUADS_PER_STEP)) < 50 { highest = false; break }
+			}
+			if highest {
+				ABOVE :: 7 // m, over the roof and what is on it
+				append(&lights, Light_Point{data[i].center, data[i].roof + ABOVE, u32(Light_Kind.Tower) | random >> 24 << 8})
+				here.light_count += 1
+			}
+		}
 	}
 	for block + 1 < len(out.blocks) {
 		block += 1
@@ -156,11 +173,13 @@ building_tile_make :: proc(
 	out.buildings = add(&size, slice.size(data))
 	out.corners   = add(&size, slice.size(corners[:]))
 	out.indices   = add(&size, slice.size(indices[:]))
+	out.lights    = add(&size, slice.size(lights[:]))
 	bytes = make([]u8, mem.align_forward_int(size, 8), allocator) // roads come after it in the same memory, and need that
 	copy(bytes, covered)
 	copy(bytes[out.buildings:], slice.to_bytes(data))
 	copy(bytes[out.corners:],   slice.to_bytes(corners[:]))
 	copy(bytes[out.indices:],   slice.to_bytes(indices[:]))
+	copy(bytes[out.lights:],    slice.to_bytes(lights[:]))
 	return
 }
 

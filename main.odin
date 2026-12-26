@@ -296,7 +296,9 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		if !sim.stopped { propeller_angle = math.mod(propeller_angle + plane.propeller_speed * dt, math.TAU) }
 		wheels := flight.wheel_contacts(plane, &sim.model, plane.surfaces, environment_at(&sim, plane, &ground))
 		plane_mesh(plane_look, &sim.design, &sim.model, plane.surfaces, wheels, propeller_angle, plane.propeller_speed)
+		here := earth.location(camera.position)
 		scene_draw(&scene, &ground, frame, {
+			hour              = clock_hour(&clock, math.to_degrees(here.latitude), math.to_degrees(here.longitude), sim.time),
 			camera            = camera,
 			plane             = plane_look,
 			plane_position    = plane_origin(sim.model, plane),
