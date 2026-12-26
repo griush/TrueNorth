@@ -174,7 +174,7 @@ public float3 ground_color(
 			float  white    = look.snow;
 			if (type == TREES || type == MANGROVES) {
 				/* the floor below the trees. Further away there are fewer trees, so there it has their color. */
-				float away = f->forests->reach > 0 ? length(on.relative) / f->forests->reach : 1;
+				float away = f->tree_reach > 0 ? length(on.relative) / f->tree_reach : 1;
 				float far  = smoothstep(0.1, 0.45, away);
 				own   = lerp(FOREST_FLOOR, own, far);
 				white = lerp(0.9, white, far);

@@ -30,7 +30,7 @@ Ground :: struct {
 	regions:  [dynamic]terrain.Region, // the first is the whole Earth
 	sea:      []u8, // what the first one reads from, if there is no file of the world
 	airports: Airports,
-	roads:    Road_Room,
+	memory:   Tile_Memory, // of roads and buildings
 
 	// Memory for a fixed number of tiles. When it's full, the one that was not needed for longest makes room.
 	slots:    []Slot,
@@ -39,7 +39,7 @@ Ground :: struct {
 	colors:   gpu.Texture,    // of all slots next to each other, also there
 	rooms:    []Loading_Room,
 	free:     [dynamic]int,   // which of those nobody uses
-	uploads:  [gpu.FRAMES_IN_FLIGHT]gpu.Buffer, // room for UPLOADS_PER_FRAME tiles on their way there, then for their colors, and then for roads
+	uploads:  [gpu.FRAMES_IN_FLIGHT]gpu.Buffer, // room for UPLOADS_PER_FRAME tiles on their way there, then for their colors, and then for roads and buildings
 	loaded:   map[terrain.Tile]int, // which slot. Also those that are still loading.
 	loading:  int,
 	frame:    int,
@@ -50,7 +50,9 @@ Ground :: struct {
 Loading_Room :: struct {
 	tile:   Terrain_Tile,
 	colors: terrain.Tile_Colors,
-	roads:  []u8, // see road_tiles.odin. nil if it has none.
+	roads:     []u8, // see road_tiles.odin. nil if it has none.
+	buildings: []u8, // the same, see building_tiles.odin
+	sent:      int,  // bytes of the buildings that are on the graphics card already
 }
 
 SLOTS             :: 1024 // 490 MB on the graphics card, and 140 MB of normal memory
@@ -71,7 +73,8 @@ Slot :: struct {
 	height_offset: f32,    // as in Terrain_Tile
 	height_scale:  f32,
 	colors:        [2]f32,
-	roads:         Road_Space, // in `Ground.roads`
+	roads, buildings: Tile_Space, // in `Ground.memory`
+	building_blocks:  ^Building_Blocks, // nil if it has none
 	center:    [3]f64,
 	quadrants: [4]Sphere, // around each of its parts
 	coast:     [4]bool,   // which of those get more detail than there is in the files, see REFINE_FROM
@@ -193,14 +196,14 @@ ground_create :: proc(ground: ^Ground, device: ^gpu.Device, loader: ^Loader) -> 
 
 	ground.buffer = gpu.buffer_create(device, SLOTS * size_of(Terrain_Tile), gpu_only = true) or_return
 	for &buffer in ground.uploads {
-		buffer = gpu.buffer_create(device, UPLOADS_SIZE + ROAD_UPLOAD) or_return
+		buffer = gpu.buffer_create(device, UPLOADS_SIZE + TILE_UPLOAD) or_return
 	}
 	ground.colors = gpu.texture_create(device, {
 		size   = [2]int{COLORS_ROW, SLOTS / COLORS_ROW} * terrain.TILE_COLORS_SIZE,
 		format = .BC1_Srgb,
 	}) or_return
 	airports_create(&ground.airports, ground) or_return
-	road_room_create(&ground.roads, device) or_return
+	tile_memory_create(&ground.memory, device) or_return
 	ground.slots   = make([]Slot, SLOTS)
 	ground.heights = make([]terrain.Heights, SLOTS)
 	ground.rooms   = make([]Loading_Room, MAX_LOADING)
@@ -211,13 +214,17 @@ ground_create :: proc(ground: ^Ground, device: ^gpu.Device, loader: ^Loader) -> 
 // Also needed when `ground_create` failed. After the loader stopped, and the GPU must be done with it.
 ground_destroy :: proc(ground: ^Ground) {
 	airports_destroy(&ground.airports)
-	road_room_destroy(&ground.roads)
+	tile_memory_destroy(&ground.memory)
 	for &region in ground.regions { terrain.region_close(&region) }
 	delete(ground.regions)
 	delete(ground.sea)
+	for slot in ground.slots { free(slot.building_blocks) }
 	delete(ground.slots)
 	delete(ground.heights)
-	for room in ground.rooms { delete(room.roads) }
+	for room in ground.rooms {
+		delete(room.roads)
+		delete(room.buildings)
+	}
 	delete(ground.rooms)
 	delete(ground.free)
 	delete(ground.loaded)
@@ -275,23 +282,40 @@ ground_upload :: proc(ground: ^Ground, frame: gpu.Frame) {
 	bytes  := gpu.buffer_bytes(ground.device, buffer)
 	room   := ([^]Terrain_Tile)(raw_data(bytes))[:UPLOADS_PER_FRAME]
 	count  := 0
-	roads  := 0 // bytes
+	sent   := 0 // bytes of roads and buildings
 	for &slot, i in ground.slots {
 		if load_state(&slot.state) != .Loaded { continue }
 		if count == len(room) { break }
 		from := &ground.rooms[slot.room]
-		if len(from.roads) > 0 && len(from.roads) <= ROAD_UPLOAD {
-			if roads + len(from.roads) > ROAD_UPLOAD { break } // the next frame
-			if space, ok := road_space_take(&ground.roads, len(from.roads)); ok {
+		if len(from.buildings) > 0 {
+			if slot.buildings.size == 0 {
+				space, ok := ground_take_space(ground, len(from.buildings))
+				if !ok {
+					delete(from.buildings)
+					from.buildings = nil
+				}
+				slot.buildings = space
+			}
+			// Those of a city can take several frames.
+			size := min(len(from.buildings) - from.sent, TILE_UPLOAD - sent)
+			copy(bytes[UPLOADS_SIZE + sent:], from.buildings[from.sent:][:size])
+			if size > 0 { gpu.cmd_copy_buffer(frame.cmd, buffer, UPLOADS_SIZE + sent, ground.memory.buffer, slot.buildings.offset + from.sent, size) }
+			sent      += size
+			from.sent += size
+			if from.sent < len(from.buildings) { break }
+		}
+		if len(from.roads) > 0 && len(from.roads) <= TILE_UPLOAD {
+			if sent + len(from.roads) > TILE_UPLOAD { break } // the next frame
+			if space, ok := ground_take_space(ground, len(from.roads)); ok {
 				slot.roads = space
-				here := bytes[UPLOADS_SIZE + roads:][:space.size]
+				here := bytes[UPLOADS_SIZE + sent:][:space.size]
 				copy(here, from.roads)
 				tile    := (^Road_Tile)(raw_data(here))
-				address := gpu.buffer_address(ground.device, ground.roads.buffer) + gpu.Address(space.offset)
+				address := gpu.buffer_address(ground.device, ground.memory.buffer) + gpu.Address(space.offset)
 				tile.arcs  += address
 				tile.lists += address
-				gpu.cmd_copy_buffer(frame.cmd, buffer, UPLOADS_SIZE + roads, ground.roads.buffer, space.offset, space.size)
-				roads += space.size
+				gpu.cmd_copy_buffer(frame.cmd, buffer, UPLOADS_SIZE + sent, ground.memory.buffer, space.offset, space.size)
+				sent += space.size
 			}
 		}
 		mem.copy_non_overlapping(&room[count], &from.tile, size_of(Terrain_Tile))
@@ -309,8 +333,10 @@ ground_upload :: proc(ground: ^Ground, frame: gpu.Frame) {
 
 @(private="file")
 ground_leave_room :: proc(ground: ^Ground, slot: ^Slot) {
-	delete(ground.rooms[slot.room].roads)
-	ground.rooms[slot.room].roads = nil
+	room := &ground.rooms[slot.room]
+	delete(room.roads)
+	delete(room.buildings)
+	room.roads, room.buildings, room.sent = nil, nil, 0
 	append(&ground.free, slot.room)
 	slot.room = -1
 }
@@ -416,7 +442,7 @@ ground_request :: proc(ground: ^Ground, tile: terrain.Tile) -> (index: int, read
 
 	slot := &ground.slots[index]
 	if slot.state != .Empty { delete_key(&ground.loaded, slot.tile) }
-	road_space_give_back(&ground.roads, slot.roads)
+	ground_forget(ground, slot)
 	slot^ = {tile = tile, state = .Loading, room = pop(&ground.free), last_used = ground.frame}
 	ground.loaded[tile] = index
 	ground.loading += 1
@@ -473,7 +499,7 @@ tile_address :: proc(ground: ^Ground, slot: int) -> gpu.Address {
 // 0 if it has none.
 roads_address :: proc(ground: ^Ground, slot: int) -> gpu.Address {
 	space := ground.slots[slot].roads
-	return gpu.buffer_address(ground.device, ground.roads.buffer) + gpu.Address(space.offset) if space.size > 0 else 0
+	return gpu.buffer_address(ground.device, ground.memory.buffer) + gpu.Address(space.offset) if space.size > 0 else 0
 }
 
 // For a tile that never changes into its parent. `center` is relative to the camera.
@@ -531,9 +557,10 @@ view_planes :: proc(camera: Camera, aspect: f64) -> [4][3]f64 {
 	}
 }
 
-visible :: proc(around: Sphere, camera: [3]f64, planes: [4][3]f64) -> bool {
+// `more` is how much larger it can be, in meters.
+visible :: proc(around: Sphere, camera: [3]f64, planes: [4][3]f64, more := 0.0) -> bool {
 	for plane in planes {
-		if linalg.dot(around.center - camera, plane) > around.radius { return false }
+		if linalg.dot(around.center - camera, plane) > around.radius + more { return false }
 	}
 	return true
 }

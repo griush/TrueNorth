@@ -105,20 +105,19 @@ public struct Material {
 	public uint   _;
 };
 
-// The shadows of trees: how far each point is from the Sun, in a square that faces it. Around the camera, and a larger one with less detail.
-public struct Tree_Shadow {
+// The shadows of trees and buildings: how far each point is from the Sun, in a square that faces it. The first is around the camera, and each
+// of the others is larger, with less detail. See near_shadows.odin.
+public struct Near_Shadow {
 	public float3 center; // relative to the camera
 	public float  half_size;
 	public uint   map;
 };
-public static const float TREE_SHADOW_DEPTH = 3000; // m, from the center to both sides
+public static const float NEAR_SHADOW_DEPTH = 9000; // m, from the center to both sides
 
-// Must match forests.odin.
-public struct Forests {
-	public float       reach;       // m. Further away there are no trees, only their color.
-	public uint        has_shadows;
-	public float3      right, up;   // of the shadow maps
-	public Tree_Shadow shadows[2];
+public struct Near_Shadows {
+	public uint        show;
+	public float3      right, up; // of the maps
+	public Near_Shadow maps[3];
 };
 
 // What all shaders need to know about this frame. Must match Frame_Constants in scene.odin.
@@ -194,7 +193,8 @@ public struct Frame_Constants {
 	public uint     noise;          // 3D texture, see noise.slang
 	public uint     tile_colors;    // texture with the colors of all tiles, see `tile_color` in terrain.slang
 	public Material *materials;     // see ground_material.slang
-	public Forests *forests;
+	public Near_Shadows *near_shadows;
+	public float    tree_reach;     // m. Further away there are no trees, only their color.
 	public float    tint;           // how much the satellite changes the color of materials, from 0 to 1
 };
 

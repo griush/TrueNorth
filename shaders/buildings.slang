@@ -1,0 +1,150 @@
+/*
+Buildings: boxes with the shape of their outline. See building_tiles.odin, which makes the triangles.
+*/
+import frame;
+import tile;
+import exposure;
+import atmosphere;
+import shadow;
+import sea;
+import ground_color;
+import noise;
+import trees;
+
+// These must match building_tiles.odin and buildings.odin.
+struct Building {
+	float2 center;      // in quads of the tile
+	float  floor, roof; // m above the sea
+	float  size;        // m
+	uint   color;
+	uint   use;         // Building_Use in terrain/buildings.odin
+};
+static const uint OFFICE = 4, INDUSTRY = 5, CHURCH = 7, SHED = 8, ROOF = 9;
+
+struct Corner {
+	uint from_center; // two i16
+	uint building; // the highest 12 bits are how much higher the roof is here, in steps of 10 cm
+};
+
+struct Building_Constants {
+	Frame_Constants *frame;
+	Terrain_Tile    *tile;
+	Corner          *corners;
+	Building        *buildings;
+	float3           center; // of the tile, relative to the camera
+	float            reach;  // how many times their own size buildings can be away
+	uint             shadow; // which map to draw to
+};
+[[vk::push_constant]] ConstantBuffer<Building_Constants> constants;
+
+struct Varyings {
+	float4 position : SV_Position;
+	float3 relative : RELATIVE; // to the camera
+	float  height   : HEIGHT;   // m above the sea
+	float3 from     : FROM;     // the middle of the building, in m
+	nointerpolation uint building : BUILDING;
+};
+
+// Each corner has two vertices: at the floor, and at the roof.
+Varyings place(uint index) {
+	Corner     corner   = constants.corners[index / 2];
+	uint       number   = corner.building & 0xFFFFF;
+	Building   building = constants.buildings[number];
+	Tile_Place middle   = tile_place(constants.tile, building.center);
+	float2     from     = float2(int(corner.from_center << 16) >> 16, int(corner.from_center) >> 16) / 256; // quads
+
+	// Before it is too small to see, it sinks into the ground.
+	float away = length(constants.center + middle.position) / (building.size * constants.reach);
+	float roof = lerp(building.roof + (corner.building >> 20) * 0.1, building.floor, smoothstep(0.8, 1, away));
+
+	Varyings output;
+	output.height   = (index & 1) != 0 ? roof : building.floor;
+	output.from     = middle.step_x * from.x + middle.step_y * from.y;
+	output.relative = constants.center + middle.position + output.from + middle.up * output.height;
+	output.building = number;
+	return output;
+}
+
+[shader("vertex")]
+Varyings vertex_main(uint index : SV_VulkanVertexID) {
+	Varyings output = place(index);
+	output.position = mul(constants.frame->camera, float4(output.relative, 1));
+	return output;
+}
+
+[shader("vertex")]
+float4 shadow_vertex(uint index : SV_VulkanVertexID) : SV_Position {
+	return near_shadow_position(constants.frame, constants.shadow, place(index).relative);
+}
+
+[shader("fragment")]
+void shadow_fragment() {}
+
+// How much of a pixel is in stripes that start at every whole number and are `part` wide. `size` is that of the pixel. From far away this
+// is just their average, so they don't flicker.
+float stripes(float x, float size, float part) {
+	float2 ends = x + float2(-0.5, 0.5) * size;
+	float2 sums = floor(ends) * part + min(frac(ends), part);
+	return (sums.y - sums.x) / size;
+}
+
+/*
+How much of a wall is window here. Nobody mapped them, but nearly every building has a row of them on each floor. Offices, and what is so high
+that it can only be a tower, often have a lot more glass.
+*/
+float windows(Building building, float3 from, float height, float3 up, float3 normal, float random) {
+	if (building.use == INDUSTRY || building.use == CHURCH || building.use == SHED || building.use == ROOF) return 0;
+	float  ground = building.floor + constants.tile->spacing * 0.15; // as in building_tiles.odin
+	float  total  = building.roof - ground;
+	float  above  = height - ground;
+	if (total < 2.4 || above > building.roof - ground) return 0;
+	bool   glass  = total > 60 || building.use == OFFICE;
+	float  floors = max(round(total / (glass ? 3.8 : 3.1)), 1);
+	float  along  = dot(from, normalize(cross(up, normal)));
+	float  wide   = glass ? lerp(1.6, 3.2, random) : lerp(2.4, 3.8, random); // from one window to the next
+	float2 part   = glass ? float2(lerp(0.65, 0.95, frac(random * 13)), lerp(0.55, 0.85, frac(random * 5))) : float2(lerp(0.35, 0.5, frac(random * 13)), 0.48);
+	float2 at     = float2(along / wide, above / total * floors - 0.28);
+	float2 size   = max(float2(fwidth(along) / wide, fwidth(height) / total * floors), 0.001);
+	return stripes(at.x, size.x, part.x) * stripes(at.y, size.y, part.y) * smoothstep(0, 0.3, above);
+}
+
+[shader("fragment")]
+float4 fragment_main(Varyings input) : SV_Target {
+	Frame_Constants *f = constants.frame;
+	Building building = constants.buildings[input.building];
+	float3 up     = up_at(f, input.relative);
+	// Which way a flat surface faces, from how the place changes to the next pixels.
+	float3 normal = normalize(cross(ddy(input.relative), ddx(input.relative)));
+	if (dot(normal, input.relative) > 0) normal = -normal;
+	bool   roof   = dot(normal, up) > 0.7;
+
+	// Colors from space are a mix of 20 m of roofs and streets. Real roofs are all a bit different.
+	float3 stored_color = float3(building.color & 0xFF, building.color >> 8 & 0xFF, building.color >> 16 & 0xFF) / 255;
+	float  random = (building.color >> 24) / 255.0;
+	float3 color  = any(stored_color > 0) ? stored_color * stored_color : float3(0.17, 0.16, 0.15);
+	float  glass  = 0;
+	if (roof) {
+		color *= lerp(0.8, 1.25, random) * (1 + 0.12 * ground_noise(f, input.relative, 16));
+		float snow = snow_amount_at(snow_line(f, map_offset(f, input.relative)), input.height, 0, up.z, ground_noise(f, input.relative, 1024));
+		color = with_snow(color, snow, 1);
+	} else {
+		// Nobody sees walls from space, so these are the usual materials, with a bit of the color of the roof.
+		const float3 WALLS[6] = {
+			float3(0.38, 0.34, 0.28), float3(0.3, 0.25, 0.19), float3(0.25, 0.24, 0.225), // plaster, sandstone, concrete
+			float3(0.5, 0.48, 0.44), float3(0.2, 0.105, 0.075), float3(0.36, 0.26, 0.17), // white, brick, ocher
+		};
+		float3 plain = WALLS[uint(random * 255) % 6];
+		color = lerp(plain, color * dot(plain, 1) / max(dot(color, 1), 0.01), 0.3) * lerp(0.85, 1.15, frac(random * 5.7));
+		glass = windows(building, input.from, input.height, up, normal, frac(random * 3.1));
+		color = lerp(color, lerp(float3(0.015, 0.02, 0.022), float3(0.035, 0.05, 0.06), frac(random * 9.1)), glass);
+	}
+
+	Light light = light_at(f, input.relative);
+	if (any(light.sun > 0) && dot(normal, f->sun_direction) > 0) {
+		light.sun *= near_shadows(f, input.relative, normal);
+		if (any(light.sun > 0)) light.sun *= far_shadows(f, input.relative);
+	}
+	Surface surface = { color, normal, 0.25, glass };
+	float4  result  = surface_light(f, light, surface, input.relative);
+	return stored(f, through_air(air_until(f, input.relative), result));
+}

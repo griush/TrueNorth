@@ -16,6 +16,7 @@ import exposure;
 import atmosphere;
 import screen;
 import trees;
+import shadow;
 import numbers;
 import road_surface;
 
@@ -25,6 +26,7 @@ static const int PLACES      = BLOCK_QUADS * PER_QUAD;
 static const int PERIOD      = 4096; // UNIT_PERIOD in ground.odin
 static const int VERSIONS    = 3;
 static const int MAX_MODELS  = 16;
+static const float TREE_SHADOW_DEPTH = 3000; // m, as in forests.odin
 
 // Lists: the versions of each model, and then
 static const uint IMPOSTORS = MAX_MODELS * VERSIONS, SHADOWS = IMPOSTORS + 1, LISTS = SHADOWS + 2;
@@ -39,6 +41,7 @@ struct Forest_Block {
 	Terrain_Tile *drawn;       // what we see there: the same tile, or a part of it with more detail
 	int2          drawn_corner; // where that starts in ours, in its quads
 	Road_Tile    *roads;        // or null
+	uint         *covered;      // where there are buildings, or null. See building_tiles.odin.
 };
 
 struct Forest_Runway {
@@ -63,7 +66,6 @@ struct Forest_Area {
 static const int MAX_AREAS = 12;
 
 struct Forest_Data {
-	Forests          forests;
 	Frame_Constants *frame;
 	Forest_Block    *blocks;
 	Forest_Runway   *runways;
@@ -76,6 +78,7 @@ struct Forest_Data {
 	uint            *draft_lists; // which list each command is for
 	uint             runway_count, command_count;
 	float            versions[VERSIONS]; // m, how far away each is used
+	float            reach;    // m, further away there are none
 	float            all;      // m, up to where all trees are there. Further away there are fewer and fewer, but wider ones.
 	uint             new_shadows; // bits, which of both to make
 	uint             model_count, area_count;
@@ -160,6 +163,12 @@ void place_main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
 	                              : ground_at.w + (1 - t.x) * (ground_at.z - ground_at.w) + (1 - t.y) * (ground_at.y - ground_at.w);
 	Tile_Place ground = tile_place(tile, at);
 	if (ground.detail < 0.5) return;
+	if (block->covered != nullptr) {
+		const int SIDE = 1024; // squares
+		int2 square = clamp(int2(at * (SIDE / QUADS)), 0, SIDE - 1);
+		int  bit    = square.y * SIDE + square.x;
+		if ((block->covered[bit / 32] >> (bit % 32) & 1) != 0) return;
+	}
 	if (block->roads != nullptr && is_on_road(block->roads, at, 2.5)) return;
 
 	Tree tree;
@@ -201,7 +210,7 @@ void place_main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
 	float3 middle    = tree.position + f->local_up * shape.center.z * tree.height;
 	float  away      = length(middle);
 	float  order     = next(random);
-	float  share     = min(d->all / away, 1) * smoothstep(d->forests.reach, d->forests.reach * 0.8, away);
+	float  share     = min(d->all / away, 1) * smoothstep(d->reach, d->reach * 0.8, away);
 	float  around    = max(shape.half_height * tree.height, shape.radius * tree.width) * 1.5;
 
 	// Is it on the screen?
@@ -241,9 +250,9 @@ void place_main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
 			if (order > 1.0 / 3) break;
 			tree.width *= 1.7;
 		}
-		Tree_Shadow map  = d->forests.shadows[s];
+		Near_Shadow map  = f->near_shadows->maps[s];
 		float3      from = middle - map.center;
-		if (abs(dot(from, d->forests.right)) > map.half_size + around || abs(dot(from, d->forests.up)) > map.half_size + around) continue;
+		if (abs(dot(from, f->near_shadows->right)) > map.half_size + around || abs(dot(from, f->near_shadows->up)) > map.half_size + around) continue;
 		if (abs(dot(from, f->sun_direction)) < TREE_SHADOW_DEPTH - around) add(d, SHADOWS + s, tree);
 	}
 }
@@ -295,9 +304,7 @@ Impostor_Varyings impostor_vertex(uint index, uint instance, bool from_sun) {
 	output.eye      = eye;
 	output.tree     = number;
 	if (from_sun) {
-		Tree_Shadow map  = d->forests.shadows[constants.shadow];
-		float3      from = output.relative - map.center;
-		output.position = float4(float2(dot(from, d->forests.right), dot(from, d->forests.up)) / map.half_size, 0.5 + dot(from, f->sun_direction) / (2 * TREE_SHADOW_DEPTH), 1);
+		output.position = near_shadow_position(f, constants.shadow, output.relative);
 	} else {
 		output.position = mul(f->camera, float4(output.relative, 1));
 	}

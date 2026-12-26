@@ -25,12 +25,13 @@ Quality :: struct {
 	terrain_shadows: bool,
 	plane_shadows:   bool,
 	forests:         f64, // how far away there are trees: 1 is normal, and 0 is none
-	tree_shadows:    bool,
+	buildings:       f64, // the same for buildings
+	near_shadows:    bool, // of trees and buildings
 	antialias:       bool,
 	show_bloom:      bool,
 	show_corners:    bool,
 }
-QUALITY_NORMAL :: Quality{terrain_detail = 1, terrain_shadows = true, plane_shadows = true, forests = 1, tree_shadows = true, antialias = true, show_bloom = true, show_corners = true}
+QUALITY_NORMAL :: Quality{terrain_detail = 1, terrain_shadows = true, plane_shadows = true, forests = 1, buildings = 1, near_shadows = true, antialias = true, show_bloom = true, show_corners = true}
 
 // Of the world, compared to the window. Text and lines are always sharp.
 Resolution :: enum { Full, High, Medium, Low, Half }
@@ -89,10 +90,11 @@ graphics_panel :: proc(ui: ^debug_ui.State, g: ^Graphics) {
 			debug_ui.dropdown(ui, "Resolution", &g.resolution, RESOLUTION_NAMES)
 			debug_ui.slider(ui, "Terrain LOD", &g.terrain_detail, 0.5, 1.5, "%.2f x")
 			debug_ui.slider(ui, "Tree distance", &g.forests, 0, 2, "%.2f x")
+			debug_ui.slider(ui, "Building distance", &g.buildings, 0, 2, "%.2f x")
 			mu.layout_row(ctx, {-1})
 			mu.checkbox(ctx, "Terrain shadows", &g.terrain_shadows)
 			mu.checkbox(ctx, "Aircraft shadow", &g.plane_shadows)
-			mu.checkbox(ctx, "Tree shadows",    &g.tree_shadows)
+			mu.checkbox(ctx, "Tree and building shadows", &g.near_shadows)
 			mu.checkbox(ctx, "Anti-aliasing (TAA)",      &g.antialias)
 			mu.checkbox(ctx, "Bloom",                    &g.show_bloom)
 			mu.checkbox(ctx, "Ambient occlusion (SSAO)", &g.show_corners)

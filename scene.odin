@@ -106,7 +106,8 @@ Frame_Constants :: struct {
 	noise:            u32,
 	tile_colors:      u32,
 	materials:        gpu.Address,
-	forests:          gpu.Address,
+	near_shadows:     gpu.Address,
+	tree_reach:       f32,
 	tint:             f32,
 }
 
@@ -141,7 +142,9 @@ Scene :: struct {
 	frame_constants:    [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
 	plane_vertices:     [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
 	shadows:            Shadow_Maps,
+	near_shadows:       Near_Shadow_Maps,
 	forests:            Forest_Renderer,
+	buildings:          Building_Renderer,
 	sea:                Sea_Renderer,
 	air:                Air_Renderer,
 	clouds:             Cloud_Renderer,
@@ -198,7 +201,9 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format, models: ^Mo
 	scene.noise = noise_create(device) or_return
 	materials_create(&scene.materials, device, models) or_return
 	shadows_create(&scene.shadows, device) or_return
+	near_shadows_create(&scene.near_shadows, device) or_return
 	forests_create(&scene.forests, device, models) or_return
+	buildings_create(&scene.buildings, device) or_return
 	sea_create(&scene.sea, device) or_return
 	air_create(&scene.air, device) or_return
 	clouds_create(&scene.clouds, device) or_return
@@ -301,10 +306,16 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 
 	gpu.cmd_time(cmd, "Shadows")
 	sun := linalg.normalize(astronomy.sun_position(view.time) - camera.position)
+	near_shadows_place(&scene.near_shadows, scene.device, ground, camera, sun, view.graphics.near_shadows, view.jumped)
 	constants.shadows = shadows_draw(&scene.shadows, ground, frame, camera, sun, plane_constants, plane, view.graphics)
 
 	gpu.cmd_time(cmd, "Forests")
-	constants.forests = forests_update(&scene.forests, view.models, ground, frame, frame_address, camera, sun, view.graphics, view.jumped)
+	constants.tree_reach = f32(FOREST_REACH * max(view.graphics.forests, 0))
+	forests_update(&scene.forests, view.models, ground, frame, frame_address, camera, &scene.near_shadows, f64(constants.tree_reach))
+
+	gpu.cmd_time(cmd, "Shadows")
+	buildings_update(&scene.buildings, ground, view.graphics.buildings)
+	constants.near_shadows = near_shadows_draw(&scene.near_shadows, &scene.forests, &scene.buildings, ground, frame, frame_address, camera)
 
 	gpu.cmd_time(cmd, "Waves")
 	constants.sea = sea_update(&scene.sea, frame, constants, camera, view.time, view.sea, view.dt)
@@ -328,6 +339,9 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 
 	gpu.cmd_time(cmd, "Forests")
 	forests_draw(&scene.forests, view.models, cmd, frame_address, frame.index)
+
+	gpu.cmd_time(cmd, "Buildings")
+	buildings_draw(&scene.buildings, ground, cmd, frame_address, camera, aspect_ratio(frame.size))
 
 	gpu.cmd_time(cmd, "Terrain")
 	ground_draw(ground, cmd, frame_address, camera, aspect_ratio(frame.size))

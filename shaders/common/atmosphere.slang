@@ -427,9 +427,14 @@ The same with a shine, like the one of asphalt towards a low Sun. Its stones are
 many of them reflect the Sun to us is the "GGX" curve, and how much light each reflects depends on the angle: at a shallow one nearly all.
 */
 public float4 surface_light(Frame_Constants *f, Surface surface, float3 relative) {
-	Light  light = light_at(f, relative);
-	float3 up    = up_at(f, relative);
+	Light light = light_at(f, relative);
 	if (any(light.sun > 0) && dot(surface.normal, f->sun_direction) > 0) light.sun *= sun_visible(f, relative);
+	return surface_light(f, light, surface, relative);
+}
+
+// The same if the light is known, with shadows.
+public float4 surface_light(Frame_Constants *f, Light light, Surface surface, float3 relative) {
+	float3 up     = up_at(f, relative);
 	float4 result = surface_light(f, light, surface.color, up, surface.normal, 0);
 	if (surface.shine == 0) return result;
 

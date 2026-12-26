@@ -1,6 +1,5 @@
 package fsim
 
-import "core:log"
 import "core:math"
 import "core:math/linalg"
 import "core:mem"
@@ -13,19 +12,7 @@ import "terrain"
 Roads for the graphics card. They aren't meshes: every pixel of the terrain looks for the road that it's on, see shaders/common/road_surface.slang.
 A tile can have 19,000 arcs, as Manhattan does, so each tile has a grid of squares that say which arcs come close. Then a pixel only has to
 look at about 3 of them.
-
-Some tiles need a thousand times as much memory as others, so all of them share one buffer.
 */
-Road_Room :: struct {
-	buffer: gpu.Buffer,
-	free:   [dynamic]Road_Space, // sorted, and never two that touch
-	full:   bool,                // it was once
-}
-
-Road_Space :: struct { offset, size: int }
-
-ROAD_MEMORY :: 128 << 20
-ROAD_UPLOAD :: 2 << 20  // per frame
 ROAD_GRID   :: 128      // squares per side of a tile: 38 m at the most detailed level
 ROAD_SIDES  :: 6.0      // m next to a road that can look different because of it, as in the shader
 
@@ -132,41 +119,4 @@ road_tile_make :: proc(tile: terrain.Tile, all: []terrain.Road, allocator := con
 @(private="file")
 road_further :: proc(junctions: [2]u16, length: f32) -> u16 {
 	return u16(min(f32(junctions[1]), f32(junctions[0]) + length * 10, f32(max(u16))))
-}
-
-road_room_create :: proc(room: ^Road_Room, device: ^gpu.Device) -> gpu.Error {
-	room.buffer = gpu.buffer_create(device, ROAD_MEMORY, gpu_only = true) or_return
-	append(&room.free, Road_Space{0, ROAD_MEMORY})
-	return nil
-}
-
-road_room_destroy :: proc(room: ^Road_Room) { delete(room.free) }
-
-// `ok` is false if there is no space left.
-road_space_take :: proc(room: ^Road_Room, size: int) -> (space: Road_Space, ok: bool) {
-	for &free, i in room.free {
-		if free.size < size { continue }
-		space = {free.offset, size}
-		free  = {free.offset + size, free.size - size}
-		if free.size == 0 { ordered_remove(&room.free, i) }
-		return space, true
-	}
-	if !room.full { log.warn("There is no memory left for more roads on the graphics card, so some will be missing") }
-	room.full = true
-	return
-}
-
-road_space_give_back :: proc(room: ^Road_Room, space: Road_Space) {
-	if space.size == 0 { return }
-	i := 0
-	for i < len(room.free) && room.free[i].offset < space.offset { i += 1 }
-	inject_at(&room.free, i, space)
-	if i + 1 < len(room.free) && space.offset + space.size == room.free[i + 1].offset {
-		room.free[i].size += room.free[i + 1].size
-		ordered_remove(&room.free, i + 1)
-	}
-	if i > 0 && room.free[i - 1].offset + room.free[i - 1].size == space.offset {
-		room.free[i - 1].size += room.free[i].size
-		ordered_remove(&room.free, i)
-	}
 }

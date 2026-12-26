@@ -36,10 +36,6 @@ Forest_Renderer :: struct {
 	square:           gpu.Buffer, // indices
 	buffers:          [gpu.FRAMES_IN_FLIGHT]gpu.Buffer, // Forest_Memory
 
-	shadow_maps:      [2]gpu.Texture,
-	shadows:          [2]Tree_Shadow_Place, // when each was drawn
-	anchor:           [3]f64,
-	frame:            int,
 	drawn:            bool, // there is something to draw in this frame
 }
 
@@ -52,11 +48,6 @@ Tree_Kind :: struct {
 	color, normal: gpu.Texture, // images from all sides
 }
 
-Tree_Shadow_Place :: struct {
-	center:    [3]f64,
-	half_size: f64, // 0 if it wasn't drawn yet
-}
-
 /*
 How far away things change, in meters. The simplest model has as many triangles as fit in its pixels, and after it an image looks the same.
 
@@ -67,9 +58,8 @@ FOREST_VERSIONS  := [3]f64{35, 80, 170}
 FOREST_ALL       :: 700.0
 FOREST_REACH     :: 4000.0
 
-TREE_SHADOW_PIXELS :: 2048
-TREE_SHADOW_SIZES  :: [2]f64{150, 1400} // m, half of a side
-TREE_SHADOW_DEPTH  :: 3000.0            // as in frame.slang
+TREE_SHADOWS      :: 2      // they are only in the first maps of near_shadows.odin
+TREE_SHADOW_DEPTH :: 3000.0 // m, along the light. As in forest.slang.
 
 // As in trees.slang and forest.slang.
 @(private="file") VIEWS          :: 8
@@ -112,19 +102,6 @@ Tree_Shape :: struct {
 	color, normal: u32,
 }
 
-Tree_Shadow :: struct {
-	center:    [3]f32,
-	half_size: f32,
-	shadow:    u32,
-}
-
-Forests :: struct {
-	reach:       f32,
-	has_shadows: b32,
-	right, up:   [3]f32,
-	shadows:     [2]Tree_Shadow,
-}
-
 Forest_Block :: struct {
 	tile:   gpu.Address,
 	center: [3]f32,
@@ -134,6 +111,7 @@ Forest_Block :: struct {
 	drawn:       gpu.Address,
 	drawn_corner: [2]i32,
 	roads:        gpu.Address,
+	covered:      gpu.Address,
 }
 
 Forest_Runway :: struct {
@@ -148,7 +126,6 @@ Forest_Area :: struct {
 }
 
 Forest_Data :: struct {
-	forests:       Forests,
 	frame:         gpu.Address,
 	blocks:        gpu.Address,
 	runways:       gpu.Address,
@@ -162,6 +139,7 @@ Forest_Data :: struct {
 	runway_count:  u32,
 	command_count: u32,
 	versions:      [VERSIONS]f32,
+	reach:         f32,
 	all:           f32,
 	new_shadows:   u32,
 	model_count:   u32,
@@ -242,7 +220,6 @@ forests_create :: proc(f: ^Forest_Renderer, device: ^gpu.Device, models: ^Models
 	f.commands = gpu.buffer_create(device, MAX_COMMANDS * size_of(gpu.Indirect_Draw), gpu_only = true) or_return
 	f.square   = gpu.buffer_create_from(device, []u32{0, 1, 2, 0, 2, 3}) or_return
 	for &buffer in f.buffers     { buffer = gpu.buffer_create(device, size_of(Forest_Memory)) or_return }
-	for &m      in f.shadow_maps { m = gpu.texture_create(device, {size = TREE_SHADOW_PIXELS, format = .D32_Float}) or_return }
 	return nil
 }
 
@@ -254,7 +231,6 @@ forests_find :: proc(f: ^Forest_Renderer, models: ^Models) {
 		gpu.texture_destroy(f.device, kind.normal)
 	}
 	clear(&f.kinds)
-	f.shadows = {} // draws them again
 	for model, i in models.list {
 		if !vegetation.has_tag(model.tags, "tree") { continue }
 		if len(f.kinds) == MAX_KINDS {
@@ -362,53 +338,23 @@ forest_images_create :: proc(f: ^Forest_Renderer, kind: ^Tree_Kind, model: Model
 	return
 }
 
-// Before drawing anything that uses its shadows. Returns where the shaders find a `Forests`.
+// Makes the lists of trees, for `forests_draw_shadow` and `forests_draw`.
 forests_update :: proc(
 	f: ^Forest_Renderer, models: ^Models, ground: ^Ground, frame: gpu.Frame, frame_address: gpu.Address,
-	camera: Camera, sun: [3]f64, graphics: Graphics, jumped: bool,
-) -> gpu.Address {
+	camera: Camera, shadows: ^Near_Shadow_Maps, reach: f64,
+) {
 	cmd     := frame.cmd
 	buffer  := f.buffers[frame.index]
 	address := gpu.buffer_address(f.device, buffer)
 	memory  := (^Forest_Memory)(raw_data(gpu.buffer_bytes(f.device, buffer)))
 	data: Forest_Data
-	f.frame += 1
 	f.drawn  = false
 	defer mem.copy_non_overlapping(&memory.data, &data, size_of(data))
-	if len(f.kinds) == 0 { return address }
+	if len(f.kinds) == 0 { return }
 
-	reach := FOREST_REACH * max(graphics.forests, 0)
-	data.forests.reach = f32(reach)
-	location := earth.location(camera.position)
-	axes     := earth.axes(camera.position)
-	above    := max(location.height - ground_height(ground, camera.position), 0)
-
-	// The shadow maps are around the ground below the camera. Higher up we see further, and less detail.
-	shadows := graphics.tree_shadows && linalg.dot(sun, axes.up) > 0.01 && above < reach
-	right   := linalg.normalize(linalg.cross(sun, [3]f64{0, 0, 1} if abs(sun.z) < 0.9 else {1, 0, 0}))
-	upward  := linalg.cross(right, sun)
-	if shadows {
-		if jumped || linalg.distance(f.anchor, camera.position) > 10_000 { f.anchor = camera.position }
-		data.forests.has_shadows = true
-		data.forests.right, data.forests.up = vec3_f32(right), vec3_f32(upward)
-		sizes := TREE_SHADOW_SIZES
-		for sizes[0] < 600 && above > sizes[0] * 1.5 { sizes[0] *= 2 }
-		for &place, i in f.shadows {
-			// The large one moves so little on the screen that it doesn't need to be new in every frame.
-			under := camera.position - axes.up * above
-			if i == 0 || jumped || place.half_size == 0 || f.frame % 8 == 0 || linalg.distance(place.center, under) > 200 {
-				data.new_shadows |= 1 << uint(i)
-				pixel := sizes[i] * 2 / TREE_SHADOW_PIXELS
-				from  := under - f.anchor
-				place.half_size = sizes[i]
-				place.center    = f.anchor + sun * linalg.dot(from, sun) + // in whole pixels, or they would shimmer when we move
-					right * math.round(linalg.dot(from, right) / pixel) * pixel + upward * math.round(linalg.dot(from, upward) / pixel) * pixel
-			}
-			data.forests.shadows[i] = {vec3_f32(place.center - camera.position), f32(place.half_size), gpu.texture_index(f.device, f.shadow_maps[i])}
-		}
-	} else {
-		f.shadows = {}
-	}
+	data.reach = f32(reach)
+	location  := earth.location(camera.position)
+	for i in shadows.redraw { if i < TREE_SHADOWS { data.new_shadows |= 1 << uint(i) } }
 
 	// Which parts of the ground?
 	blocks := 0
@@ -432,12 +378,7 @@ forests_update :: proc(
 			around := slot.blocks[i]
 			around.radius += TALLEST
 			needed := linalg.distance(around.center, camera.position) - around.radius < reach && visible(around, camera.position, planes)
-			for place, s in f.shadows {
-				if data.new_shadows & (1 << uint(s)) == 0 { continue }
-				from := around.center - place.center
-				size := place.half_size + around.radius
-				needed ||= abs(linalg.dot(from, right)) < size && abs(linalg.dot(from, upward)) < size && abs(linalg.dot(from, sun)) < TREE_SHADOW_DEPTH
-			}
+			for s in shadows.redraw { needed ||= s < TREE_SHADOWS && near_shadows_reach(shadows, s, around, TREE_SHADOW_DEPTH) }
 			if !needed { continue }
 			if blocks == MAX_BLOCKS { break draws } // the closest ones come first
 			memory.blocks[blocks] = {
@@ -449,6 +390,7 @@ forests_update :: proc(
 				drawn_corner = {i32(drawn_corner.x), i32(drawn_corner.y)},
 				drawn_scale  = f32(size),
 				roads        = roads_address(ground, ground.loaded[tile]),
+				covered      = covered_address(ground, ground.loaded[tile]),
 			}
 			blocks += 1
 		}
@@ -456,11 +398,7 @@ forests_update :: proc(
 	if blocks > 0 && reach > 0 { forest_areas(f, models, &data, location) }
 	wanted := forest_wanted(&data) if blocks > 0 && reach > 0 else 0
 	data.ready = forest_load(f, models, cmd, wanted, memory, address + gpu.Address(offset_of(Forest_Memory, shapes)))
-	if data.ready == 0 {
-		data.forests.has_shadows = false
-		f.shadows = {} // they are old when we get to a forest
-		return address
-	}
+	if data.ready == 0 { return }
 	f.drawn = true
 
 	for r in ground.airports.runways {
@@ -486,8 +424,8 @@ forests_update :: proc(
 	data.lights      = gpu.buffer_address(f.device, f.lights)
 	data.counts      = gpu.buffer_address(f.device, f.counts)
 	data.commands    = gpu.buffer_address(f.device, f.commands)
-	for d, i in FOREST_VERSIONS { data.versions[i] = f32(d * graphics.forests) }
-	data.all     = f32(FOREST_ALL * graphics.forests)
+	for d, i in FOREST_VERSIONS { data.versions[i] = f32(d * reach / FOREST_REACH) }
+	data.all     = f32(FOREST_ALL * reach / FOREST_REACH)
 	first := 0
 	for &list, i in data.lists {
 		most := MOST_SHADOWS
@@ -521,17 +459,15 @@ forests_update :: proc(
 	gpu.cmd_set_pipeline(cmd, f.finish_pipeline)
 	gpu.cmd_push_constants(cmd, &constants)
 	gpu.cmd_dispatch(cmd, {(int(data.command_count) + 63) / 64, 1, 1})
+}
 
-	for shadow_map, i in f.shadow_maps {
-		if data.new_shadows & (1 << uint(i)) == 0 { continue }
-		constants.shadow = u32(i)
-		gpu.cmd_begin_rendering(cmd, TREE_SHADOW_PIXELS, {}, gpu.Depth_Target{texture = shadow_map, load_op = .Clear})
-		gpu.cmd_set_pipeline(cmd, f.shadow_pipeline)
-		gpu.cmd_push_constants(cmd, &constants)
-		gpu.cmd_draw_indexed_indirect(cmd, f.square, f.commands, (1 + i) * size_of(gpu.Indirect_Draw))
-		gpu.cmd_end_rendering(cmd)
-	}
-	return address
+// To one of the maps of near_shadows.odin.
+forests_draw_shadow :: proc(f: ^Forest_Renderer, cmd: ^gpu.Command_Buffer, frame, index: int) {
+	if !f.drawn { return }
+	constants := Forest_Constants{data = gpu.buffer_address(f.device, f.buffers[frame]), shadow = u32(index)}
+	gpu.cmd_set_pipeline(cmd, f.shadow_pipeline)
+	gpu.cmd_push_constants(cmd, &constants)
+	gpu.cmd_draw_indexed_indirect(cmd, f.square, f.commands, (1 + index) * size_of(gpu.Indirect_Draw))
 }
 
 forests_draw :: proc(f: ^Forest_Renderer, models: ^Models, cmd: ^gpu.Command_Buffer, frame: gpu.Address, index: int) {

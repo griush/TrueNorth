@@ -6,6 +6,7 @@ have the large ones, as the others would be smaller than a pixel, and with simpl
 */
 BUILDINGS_LEVEL     :: 11 // The most detailed tiles with buildings. Those with more detail are inside of one of these.
 BUILDINGS_MIN_LEVEL :: 8
+HIGHEST_BUILDING    :: 830.0 // m, the Burj Khalifa
 
 // The smallest in tiles of each level, in meters: the higher one of its height and the side of a square that is as large as the building.
 @(rodata)

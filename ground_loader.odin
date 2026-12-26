@@ -61,6 +61,7 @@ ground_load :: proc(owner: rawptr, index: int) {
 	err    := ground_read_tile(ground, slot, &room.tile, &room.colors, colors_corner(index))
 	if err != nil { log.errorf("Cannot load terrain tile %v: %v", slot.tile, err) }
 	if err == nil { room.roads, err = ground_read_roads(ground, slot.tile) }
+	if err == nil { err = ground_read_buildings(ground, slot, room) }
 	ground.heights[index] = room.tile.heights
 	slot.height_offset, slot.height_scale, slot.colors = room.tile.height_offset, room.tile.height_scale, room.tile.colors
 	load_done(&slot.state, err == nil)
@@ -75,6 +76,19 @@ ground_read_roads :: proc(ground: ^Ground, tile: terrain.Tile) -> (bytes: []u8, 
 		append(&all, ..(terrain.region_read_roads(region, tile, context.temp_allocator) or_return))
 	}
 	return road_tile_make(tile, all[:]), nil
+}
+
+@(private="file")
+ground_read_buildings :: proc(ground: ^Ground, slot: ^Slot, room: ^Loading_Room) -> terrain.Error {
+	if slot.tile.level < terrain.BUILDINGS_MIN_LEVEL { return nil }
+	all := make([dynamic]terrain.Building, context.temp_allocator)
+	for region in ground.regions {
+		if !terrain.region_has(region, slot.tile, .Buildings) { continue }
+		append(&all, ..(terrain.region_read_buildings(region, slot.tile, context.temp_allocator) or_return))
+	}
+	header := terrain.Header{height_offset = room.tile.height_offset, height_scale = room.tile.height_scale}
+	room.buildings, slot.building_blocks = building_tile_make(slot.tile, all[:], header, &room.tile.heights, &slot.blocks)
+	return nil
 }
 
 @(private="file")

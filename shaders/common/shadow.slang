@@ -20,37 +20,44 @@ public float far_shadows(Frame_Constants *f, float3 relative) {
 	return light > 0 ? light * cloud_shadow(f, relative) : 0;
 }
 
-// Of the plane and trees.
-public float near_shadows(Frame_Constants *f, float3 relative) {
+// Of the plane, trees and buildings. With the `normal` of a flat surface, it doesn't get a shadow from its own edges.
+public float near_shadows(Frame_Constants *f, float3 relative, float3 normal = 0) {
 	float light = f->shadows->show_plane != 0 ? plane_shadow(f->shadows, f->sun_direction, relative) : 1;
-	if (light > 0 && f->forests->has_shadows != 0) light *= tree_shadow(f->forests, f->sun_direction, relative);
+	if (light > 0 && f->near_shadows->show != 0) light *= map_shadow(f->near_shadows, f->sun_direction, relative, normal);
 	return light;
 }
 
 // Trees are flat in these maps, through the middle of each. So the side that faces the Sun is in the light, and the other one isn't.
-float tree_shadow(Forests *s, float3 sun, float3 relative) {
+float map_shadow(Near_Shadows *s, float3 sun, float3 relative, float3 normal) {
 	float light = 1, left = 1;
-	for (int i = 0; i < 2; i++) {
-		Tree_Shadow map = s->shadows[i];
-		float3 from   = relative - map.center;
+	for (int i = 0; i < 3; i++) {
+		Near_Shadow map = s->maps[i];
+		const float PIXELS = 2048; // as in near_shadows.odin
+		float3 from   = relative - map.center + normal * map.half_size / PIXELS * 5 / 2;
 		float2 at     = float2(dot(from, s->right), dot(from, s->up)) / map.half_size;
 		float  counts = left * smoothstep(1, 0.85, max(abs(at.x), abs(at.y)));
 		float  toward = dot(from, sun);
-		if (counts == 0 || abs(toward) > TREE_SHADOW_DEPTH) continue;
+		if (counts == 0 || abs(toward) > NEAR_SHADOW_DEPTH) continue;
 
-		const float PIXEL = 1.0 / 2048; // as in forests.odin
-		float  depth = 0.5 + (toward + 0.3) / (2 * TREE_SHADOW_DEPTH);
+		float  depth = 0.5 + (toward + (any(normal != 0) ? 0.02 : 0.3)) / (2 * NEAR_SHADOW_DEPTH);
 		float2 uv    = level_uv(at / 2);
 		float  sum   = 0;
 		for (int j = 0; j < 4; j++) {
 			const float2 AROUND[4] = { float2(-1.2, -0.4), float2(0.4, -1.2), float2(1.2, 0.4), float2(-0.4, 1.2) };
-			sum += sample_shadow(map.map, uv + AROUND[j] * PIXEL, depth);
+			sum += sample_shadow(map.map, uv + AROUND[j] / PIXELS, depth);
 		}
 		light -= counts * (1 - sum / 4);
 		left  -= counts;
 		if (left < 0.001) break;
 	}
 	return light;
+}
+
+// Where to draw something in one of those maps.
+public float4 near_shadow_position(Frame_Constants *f, uint index, float3 relative) {
+	Near_Shadows *s = f->near_shadows;
+	float3 from = relative - s->maps[index].center;
+	return float4(float2(dot(from, s->right), dot(from, s->up)) / s->maps[index].half_size, 0.5 + dot(from, f->sun_direction) / (2 * NEAR_SHADOW_DEPTH), 1);
 }
 
 // Where a point is in one of the levels.
