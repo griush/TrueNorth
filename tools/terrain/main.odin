@@ -156,13 +156,20 @@ generate :: proc(area: terrain.Area, path: string, level: u8) -> (ok: bool) {
 	satellite_load(source.satellite, area, level) or_return
 
 	files := osm_files_load(area, source.heights) or_return
-	source.roads     = roads_load(area, files, level) or_return
+	beacons: []airports.Beacon
+	source.areas, beacons = airports_details(list, area, files) or_return
+	airports_find_grass(source.areas, source.satellite, source.cover)
+	source.roads = roads_load(area, files, source.areas, level) or_return
 	outlines := outlines_load(area, files) or_return
 	for &file in files { osm_close(&file) }
 	bare_ground(source.heights, outlines)
+	airports_remove_buildings(source.areas, outlines) // only now, as they are in the heights
 	source.runways   = runways_fit(source.heights, list)
 	source.buildings = buildings_load(outlines, source.satellite, level)
 
+	text_level := min(level, terrain.AIRPORTS_LEVEL)
+	texts      := airports_by_tile(list, text_level)
+	beacons_by_tile(&texts, beacons, text_level)
 	return write_region(path, {
 		min_level     = MIN_LEVEL,
 		max_level     = u32(level),
@@ -173,7 +180,7 @@ generate :: proc(area: terrain.Area, path: string, level: u8) -> (ok: bool) {
 		height_zero   = .EGM2008,
 		area          = area,
 		osm_time      = osm_oldest,
-	}, tiles, NOTICE + "\n" + COVER_NOTICE + "\n" + SATELLITE_NOTICE + "\n" + OSM_NOTICE, &source, region_tile, start, airports_by_tile(list, min(level, terrain.AIRPORTS_LEVEL)))
+	}, tiles, NOTICE + "\n" + COVER_NOTICE + "\n" + SATELLITE_NOTICE + "\n" + OSM_NOTICE, &source, region_tile, start, texts)
 }
 
 // See USAGE.
@@ -208,6 +215,7 @@ Region_Source :: struct {
 	cover:     Cover_Source,
 	satellite: Satellite_Source,
 	runways:   []airports.Shape,
+	areas:     []Airport_Area,
 	coast:     Coast,
 	roads:     Roads,
 	buildings: Buildings,
@@ -228,10 +236,11 @@ Tile_Layers :: struct {
 region_tile :: proc(source: ^Region_Source, header: terrain.Header, tile: terrain.Tile, out: ^Tile_Layers) -> (has_data: bool) {
 	tile_heights(&source.heights, header, tile, &out.heights) or_return
 	out.has_cover  = tile_cover(source.cover, tile, &out.cover)
-	out.has_colors = tile_colors(source.satellite, source.cover, tile, &out.colors)
+	out.has_colors = tile_colors(source.satellite, source.cover, source.areas, tile, &out.colors)
 	coast_into_tile(&source.coast, header, tile, out)
 	roads_into_ground(source, header, tile, out)
 	runways_into_tile(source.runways, header, tile, out)
+	airports_into_tile(source.areas, tile, out)
 	if tile in source.roads { out.roads = roads_sorted(source.roads[tile][:]) }
 	if tile in source.buildings { out.buildings = buildings_sorted(source.buildings[tile][:]) }
 	// A runway on a pier.

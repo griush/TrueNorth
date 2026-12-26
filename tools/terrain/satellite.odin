@@ -206,7 +206,8 @@ The colors of a tile, with a pixel for every height. More detailed tiles only ha
 The game mixes neighboring pixels, so along the water its dark color would leak into the land. There, pixels get the color of the land
 next to them.
 */
-tile_colors :: proc(source: Satellite_Source, cover: Cover_Source, tile: terrain.Tile, colors: ^terrain.Tile_Colors) -> (has_data: bool) {
+tile_colors :: proc(source: Satellite_Source, cover: Cover_Source, all_areas: []Airport_Area, tile: terrain.Tile, colors: ^terrain.Tile_Colors) -> (has_data: bool) {
+	airport_areas := airport_areas_near(all_areas, tile)
 	if tile.level > terrain.SOFT_COLORS_LEVEL {
 		// Only for towns.
 		POINTS :: 128
@@ -239,6 +240,7 @@ tile_colors :: proc(source: Satellite_Source, cover: Cover_Source, tile: terrain
 				wet ||= is_water(source_cover(cover, latitude + offset.y * size.y, longitude + offset.x * size.x))
 			}
 			if !wet { pixel = clean_color(satellite_sample(source, 0, latitude, longitude), source_cover(cover, latitude, longitude)) }
+			if a := airport_area_at(airport_areas, to_map({longitude, latitude})); !wet && a >= 0 { pixel = airport_areas[a].grass }
 			continue
 		}
 		sum:   [3]f32
@@ -248,6 +250,7 @@ tile_colors :: proc(source: Satellite_Source, cover: Cover_Source, tile: terrain
 			type   := source_cover(cover, latitude + offset.y, longitude + offset.x)
 			if is_water(type) { continue }
 			color := clean_color(satellite_sample(source, mip, latitude + offset.y, longitude + offset.x), type)
+			if a := airport_area_at(airport_areas, to_map({longitude + offset.x, latitude + offset.y})); a >= 0 { color = airport_areas[a].grass }
 			if color != {} { sum += color; found += 1 }
 		}
 		if found > 0 { pixel = sum / found }

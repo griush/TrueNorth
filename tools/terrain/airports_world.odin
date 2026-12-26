@@ -35,7 +35,8 @@ generate_world_airports :: proc() -> (ok: bool) {
 }
 
 // Those that are open and have runways, of which we know where both ends are. Stays in memory until the program ends.
-our_airports :: proc() -> (list: []airports.Airport, ok: bool) {
+// Those with lights get the usual ones, if you want them.
+our_airports :: proc(with_lights := false) -> (list: []airports.Airport, ok: bool) {
 	places, place_columns   := read_table("airports.csv") or_return
 	runways, runway_columns := read_table("runways.csv") or_return
 	FEET :: 0.3048 // m
@@ -68,6 +69,12 @@ our_airports :: proc() -> (list: []airports.Airport, ok: bool) {
 		r.width   = leading_number(get(row, runway_columns, "width_ft")) * FEET
 		if r.width < 5 || r.width > 150 { r.width = usual_width(length) }
 
+		if with_lights && get(row, runway_columns, "lighted") == "1" {
+			rows: [dynamic]airports.Light_Row
+			airports.lights_edges(r, &rows)
+			r.lights = rows[:]
+		}
+
 		code := get(row, runway_columns, "airport_ident")
 		if code not_in by_code { by_code[code] = {} }
 		append(&by_code[code], r)
@@ -83,7 +90,7 @@ our_airports :: proc() -> (list: []airports.Airport, ok: bool) {
 		latitude  := strconv.parse_f64(row[place_columns["latitude_deg"]])  or_continue
 		longitude := strconv.parse_f64(row[place_columns["longitude_deg"]]) or_continue
 		name, _ := strings.replace_all(strings.trim_space(row[place_columns["name"]]), "\t", " ")
-		append(&found, airports.Airport{code, name, earth.location_degrees(latitude, longitude, 0), own[:]})
+		append(&found, airports.Airport{code = code, name = name, location = earth.location_degrees(latitude, longitude, 0), runways = own[:]})
 	}
 	return found[:], len(found) > 0
 }

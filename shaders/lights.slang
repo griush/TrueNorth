@@ -7,7 +7,7 @@ import exposure;
 import atmosphere;
 import screen;
 import lamps;
-import numbers;
+import spot;
 
 // These must match lights.odin.
 struct Light_Point {
@@ -63,12 +63,8 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	if (street) on *= lamp_part(f, distance, point.kind >> 6 & 3);
 	if (on == 0) return output;
 
-	// The spot is always a few pixels, so the further away, the less light in each of them.
 	const float LAMP = 0.2; // m
-	float pixel = 2 * length(f->up) / f->screen_height; // m, at a distance of 1 m
-	float size  = max(1.5 * max(f->screen_height / 1440, 0.7), LAMP / distance / pixel); // half of a side, in pixels
-	float part  = distance * pixel * size;
-	float area  = PI / 4 * part * part; // m², of the curve in the fragment shader
+	Spot spot = spot_at(f, distance, LAMP);
 	float3 light = tower_light(f, random) * CANDELA;
 	if (street) {
 		// Most of the light goes down, but from above we still see some of the lamp, and the bright spot below it.
@@ -76,15 +72,15 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 		light = (is_orange(point) ? ORANGE_LAMP : WHITE_LAMP) * candela(point) * lerp(0.08, 0.6, smoothstep(-0.05, 0.3, down)) * CANDELA;
 	}
 
-	output.color        = light / area * on * air_until(f, relative).transmitted;
+	output.color        = light / spot.area * on * air_until(f, relative).transmitted;
 	output.position     = mul(f->camera, float4(relative, 1));
-	output.position.xy += output.corner * size * 2 / f->screen_size * output.position.w;
+	output.position.xy += output.corner * spot.size * 2 / f->screen_size * output.position.w;
 	return output;
 }
 
 [shader("fragment")]
 float4 fragment_main(Varyings input) : SV_Target {
-	return float4(stored(constants.frame, input.color * exp(-4 * dot(input.corner, input.corner))), 0);
+	return float4(stored(constants.frame, input.color * spot_shape(input.corner)), 0);
 }
 
 // The maps of the light on the ground, see lamps.slang.

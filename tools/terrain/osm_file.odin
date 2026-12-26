@@ -424,6 +424,100 @@ relations_in_block :: proc(block: ^Osm_Block, $Info: typeid, parse: proc(tags: [
 	return true
 }
 
+Osm_Point :: struct($Info: typeid) {
+	id:    i64,
+	place: [2]f64, // longitude and latitude in degrees
+	info:  Info,
+}
+
+// All nodes with tags for which `parse` returns true. As `osm_ways`.
+osm_points :: proc(file: ^Osm_File, $Info: typeid, parse: proc(tags: []Osm_Tag) -> (info: Info, wanted: bool)) -> (points: []Osm_Point(Info), ok: bool) {
+	Job :: struct {
+		file:   ^Osm_File,
+		parse:  proc(tags: []Osm_Tag) -> (info: Info, wanted: bool),
+		points: [dynamic]Osm_Point(Info),
+		failed: bool,
+		mutex:  sync.Mutex,
+	}
+	job := Job{file = file, parse = parse}
+	parallel(len(file.blocks), os.get_processor_core_count(), &job, proc(job: ^Job, index: int) {
+		block := job.file.blocks[index]
+		if block.known && !block.has_nodes { return }
+		found := make([dynamic]Osm_Point(Info), context.temp_allocator)
+		good  := points_in_block(block, Info, job.parse, &found)
+		sync.guard(&job.mutex)
+		if !good { job.failed = true }
+		append(&job.points, ..found[:])
+	})
+	return job.points[:], !job.failed
+}
+
+@(private="file")
+points_in_block :: proc(block: Osm_Block, $Info: typeid, parse: proc(tags: []Osm_Tag) -> (info: Info, wanted: bool), found: ^[dynamic]Osm_Point(Info)) -> (ok: bool) {
+	all   := unpack(block.content) or_return
+	texts := make([dynamic]string, context.temp_allocator)
+	tags  := make([dynamic]Osm_Tag, context.temp_allocator)
+	step, corner := map_of_block(all) or_return
+	for rest := all; len(rest) > 0; {
+		field, _, group := next_field(&rest) or_return
+		if field == 1 {
+			for len(group) > 0 {
+				_, _, text := next_field(&group) or_return
+				append(&texts, string(text))
+			}
+		}
+		if field != 2 { continue }
+		for len(group) > 0 {
+			kind, _, nodes := next_field(&group) or_return
+			if kind != 2 { continue }
+			id_bytes, latitudes, longitudes, tag_bytes: []u8
+			for len(nodes) > 0 {
+				part, _, bytes := next_field(&nodes) or_return
+				switch part {
+				case 1:  id_bytes   = bytes
+				case 8:  latitudes  = bytes
+				case 9:  longitudes = bytes
+				case 10: tag_bytes  = bytes // key, value, key, value, 0 for each node
+				}
+			}
+			id, latitude, longitude: i64
+			for len(id_bytes) > 0 && len(tag_bytes) > 0 {
+				take_delta(&id_bytes, &id)          or_return
+				take_delta(&latitudes, &latitude)   or_return
+				take_delta(&longitudes, &longitude) or_return
+				clear(&tags)
+				for {
+					key := take_varint(&tag_bytes) or_return
+					if key == 0 { break }
+					value := take_varint(&tag_bytes) or_return
+					if key >= u64(len(texts)) || value >= u64(len(texts)) { return }
+					append(&tags, Osm_Tag{texts[key], texts[value]})
+				}
+				if len(tags) == 0 { continue }
+				if info, wanted := parse(tags[:]); wanted {
+					append(found, Osm_Point(Info){id, (corner + step * [2]f64{f64(longitude), f64(latitude)}) * 1e-9, info})
+				}
+			}
+		}
+	}
+	return true
+}
+
+// The numbers in a block are steps from a corner. In billionths of a degree.
+@(private="file")
+map_of_block :: proc(content: []u8) -> (step: f64, corner: [2]f64, ok: bool) {
+	step = 100
+	for rest := content; len(rest) > 0; {
+		field, value, _ := next_field(&rest) or_return
+		switch field {
+		case 17: step     = f64(value)
+		case 19: corner.y = f64(i64(value))
+		case 20: corner.x = f64(i64(value))
+		}
+	}
+	return step, corner, true
+}
+
 // Where the nodes with these numbers are: longitude and latitude in degrees. `ids` must be sorted. Those that aren't in this file stay as they are.
 osm_nodes :: proc(file: Osm_File, ids: []i64, places: [][2]f64) -> (ok: bool) {
 	Job :: struct {
@@ -443,16 +537,7 @@ osm_nodes :: proc(file: Osm_File, ids: []i64, places: [][2]f64) -> (ok: bool) {
 @(private="file")
 nodes_in_block :: proc(block: Osm_Block, ids: []i64, places: [][2]f64) -> (ok: bool) {
 	all := unpack(block.content) or_return
-	step := 100.0 // in billionths of a degree
-	corner: [2]f64
-	for rest := all; len(rest) > 0; {
-		field, value, _ := next_field(&rest) or_return
-		switch field {
-		case 17: step     = f64(value)
-		case 19: corner.y = f64(i64(value))
-		case 20: corner.x = f64(i64(value))
-		}
-	}
+	step, corner := map_of_block(all) or_return
 	for rest := all; len(rest) > 0; {
 		field, _, group := next_field(&rest) or_return
 		if field != 2 { continue }

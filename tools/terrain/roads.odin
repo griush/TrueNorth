@@ -141,7 +141,7 @@ Network :: struct {
 	length: [terrain.Road_Class]f64, // m
 }
 
-roads_load :: proc(area: terrain.Area, files: []Osm_File, max_level: u8) -> (result: Roads, ok: bool) {
+roads_load :: proc(area: terrain.Area, files: []Osm_File, airport_areas: []Airport_Area, max_level: u8) -> (result: Roads, ok: bool) {
 	fmt.println("Connecting roads...")
 	n := Network{area = area}
 	ways: [dynamic]Osm_Way(terrain.Road_Kind)
@@ -185,6 +185,7 @@ roads_load :: proc(area: terrain.Area, files: []Osm_File, max_level: u8) -> (res
 		if count < 2 || !touches_area(n, way.nodes) { way.nodes = nil }
 	}
 	for &p in n.places { p = to_map(p) }
+	n.ways = airports_cut_roads(airport_areas, n.ways, n.places)
 
 	connect_edges(&n)
 	follow_edges(&n, max_level)

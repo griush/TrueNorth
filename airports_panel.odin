@@ -2,7 +2,9 @@ package fsim
 
 import "airports"
 import "core:fmt"
+import "core:math/linalg"
 import "core:strings"
+import "earth"
 import "forge:debug_ui"
 import mu "vendor:microui"
 
@@ -55,10 +57,27 @@ airports_list :: proc(ctx: ^mu.Context, sim: ^Simulation, a: ^Airports) {
 			if .SUBMIT in mu.button(ctx, end.name if end.name != "" else "?") { simulation_teleport(sim, runway_place(airport, i, e)) }
 			mu.pop_id(ctx)
 		}
-		mu.label(ctx, fmt.tprintf("%.0f x %.0f m, %v", airports.runway_length(r), r.width, r.surface))
+		mu.label(ctx, fmt.tprintf("%.0f x %.0f m, %v%s", airports.runway_length(r), r.width, r.surface, ", lit" if is_lit(r) else ""))
 	}
 	mu.layout_row(ctx, {-1})
+	// For the radios that planes will get.
+	BEACON_DISTANCE :: 30_000 // m
+	names := airports.BEACON_NAMES
+	here  := earth.position(airport.location)
+	for beacon in a.beacons {
+		distance := linalg.distance(here, earth.position(beacon.location))
+		if distance > BEACON_DISTANCE { continue }
+		frequency := fmt.tprintf("%.2f MHz", beacon.frequency / 1e6) if beacon.frequency > 2e6 else fmt.tprintf("%.0f kHz", beacon.frequency / 1e3)
+		mu.label(ctx, fmt.tprintf("%s %s  %s, %.1f km away", names[beacon.kind], beacon.code, frequency, distance / 1000))
+	}
 	if .SUBMIT in mu.button(ctx, "Back to the list") { chosen = -1 }
+}
+
+// A PAPI alone doesn't count, as it also helps by day.
+@(private="file")
+is_lit :: proc(r: airports.Runway) -> bool {
+	for row in r.lights { if row.kind == .Edge { return true } }
+	return false
 }
 
 // Our font has no accents.

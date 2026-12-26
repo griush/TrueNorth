@@ -93,3 +93,69 @@ runways_that_cross :: proc(t: ^testing.T) {
 	testing.expect(t, !overlap(main, beside))
 	testing.expect(t, !overlap(main, before))
 }
+
+@(test)
+areas_lights_and_beacons :: proc(t: ^testing.T) {
+	text := "B\t1\t2\t3\t4\t5\t6\n" + // before any airport
+		LEBL + "L\tpapi\tW-\t420.0\t-58.5\t420.0\t-58.5\t1\t3000\t3.500\nL\tpapi\tW-\t420\t0\t420\t0\t1\t3000\nL\tedge\tWX\t0\t0\t9\t9\t2\t9\nL\tedge\tWY\t0\t0\t9\t9\t-2\t9\n" +
+		"B\t41.1\t2.1\t41.2\t2.1\t41.2\t2.2\nB\t41.1\t2.1\t41.2\t2.1\t41.2\nN\tVOR-DME\tBCN\tBarcelona\t116700000\t41.307121\t2.107808\nN\tX\tBCN\tBarcelona\t1\t41\t2\n"
+	list := parse(text)
+	defer destroy(list)
+	testing.expect_value(t, len(list), 1)
+	testing.expect_value(t, len(list[0].areas), 1)
+	testing.expect_value(t, len(list[0].runways[0].lights), 0)
+	testing.expect_value(t, len(list[0].runways[1].lights), 1)
+	testing.expect_value(t, list[0].runways[1].lights[0].angle, 3.5)
+
+	beacons := parse_beacons(text, context.temp_allocator)
+	testing.expect_value(t, len(beacons), 1)
+	testing.expect_value(t, beacons[0].frequency, 116.7e6)
+
+	b := strings.builder_make(context.temp_allocator)
+	write(&b, list[0])
+	write_beacon(&b, beacons[0])
+	again := parse(strings.to_string(b))
+	defer destroy(again)
+	c := strings.builder_make(context.temp_allocator)
+	write(&c, again[0])
+	write_beacon(&c, parse_beacons(strings.to_string(b), context.temp_allocator)[0])
+	testing.expect_value(t, strings.to_string(c), strings.to_string(b))
+}
+
+@(test)
+lights_are_at_the_right_place :: proc(t: ^testing.T) {
+	list := parse(LEBL)
+	defer destroy(list)
+	r := list[0].runways[0] // 24R starts 430 m further on
+	length := runway_length(r)
+	rows   := make([dynamic]Light_Row, context.temp_allocator)
+	lights_standard(r, &rows)
+	edges, papis, greens := 0, 0, [2]int{}
+	for row in rows {
+		for i in 0..<row.count {
+			at := light_at(row, i)
+			if row.kind == .Edge && row.candela > 0 && at.x > 0 && at.x < length {
+				edges += 1
+				testing.expect(t, abs(abs(at.y) - 33) < 0.01, "3 m next to the runway")
+				testing.expect_value(t, row.seen, edge_colors(r, at.x))
+			}
+			for color, end in row.seen {
+				if color != .Green { continue }
+				greens[end] += 1
+				testing.expect(t, abs(at.x - (-1 if end == 0 else length - 430)) < 0.01, "you may land from here")
+			}
+		}
+		if row.kind != .Papi { continue }
+		papis += 1
+		end := 0 if row.seen[0] == .White else 1
+		// On the left of who lands, and from the right path you see two white and two red ones.
+		testing.expect(t, (row.from.y < 0) == (end == 0))
+		testing.expect_value(t, row.angle < 3, abs(row.from.y) > 30 + 15 + 13.5)
+	}
+	testing.expect_value(t, edges, 2 * (int(math.ceil(length / 60)) - 1))
+	testing.expect_value(t, papis, 8)
+	testing.expect(t, greens[0] > 20 && greens[0] == greens[1])
+	testing.expect_value(t, edge_colors(r, 100), [2]Light_Color{.White, .Yellow})
+	testing.expect_value(t, edge_colors(r, length - 100), [2]Light_Color{.Yellow, .Red})
+	testing.expect_value(t, center_colors(r, length - 100)[0], Light_Color.Red)
+}

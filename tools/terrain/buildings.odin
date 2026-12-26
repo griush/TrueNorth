@@ -256,7 +256,6 @@ outlines_in_file :: proc(file: ^Osm_File, area: terrain.Area, all: ^[dynamic]Out
 }
 
 // Ways are often only a piece of an outline. The next one starts, or ends, where the last one ended.
-@(private="file")
 join_pieces_of_rings :: proc(pieces: [][]i64) -> [][]i64 {
 	rings := make([dynamic][]i64, context.temp_allocator)
 	used  := make([]bool, len(pieces), context.temp_allocator)
@@ -285,7 +284,6 @@ join_pieces_of_rings :: proc(pieces: [][]i64) -> [][]i64 {
 }
 
 // Only if it's closed and we know where all of it is.
-@(private="file")
 ring_on_map :: proc(nodes: []i64, ids: []i64, places: [][2]f64) -> (ring: []buildings.Point, ok: bool) {
 	if len(nodes) < 4 || nodes[0] != nodes[len(nodes) - 1] { return }
 	ring = make([]buildings.Point, len(nodes) - 1, context.temp_allocator)

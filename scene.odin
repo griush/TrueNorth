@@ -402,6 +402,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 
 	gpu.cmd_time(cmd, "Lights")
 	lights_draw(&scene.lights, ground, cmd, frame_address, camera, aspect_ratio(frame.size))
+	airports_draw_lights(&ground.airports, cmd, frame_address, camera, aspect_ratio(frame.size))
 
 	gpu.cmd_end_rendering(cmd)
 

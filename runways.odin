@@ -20,13 +20,16 @@ A runway is a mesh of its own, as the terrain only has a height every 20 m. All 
 shaders/runway.slang.
 */
 Airports :: struct {
-	device:   ^gpu.Device,
-	pipeline: gpu.Pipeline,
-	list:     []Airport_Entry,
-	runways:  []Detailed_Runway, // the shortest first
-	points:   gpu.Buffer,        // Runway_Point, of all runways
-	texts:    [dynamic]string,   // what the strings in `list` are part of
-	parsed:   [dynamic][]airports.Airport,
+	device:          ^gpu.Device,
+	pipeline:        gpu.Pipeline,
+	lights_pipeline: gpu.Pipeline,
+	list:            []Airport_Entry,
+	runways:         []Detailed_Runway,              // the shortest first
+	points:          gpu.Buffer,                     // Runway_Point, of all runways
+	lights:          gpu.Buffer,                     // Runway_Light, the same
+	beacons:         [dynamic]airports.Beacon,
+	texts:           [dynamic]string,                // what the strings in `list` are part of
+	parsed:          [dynamic][]airports.Airport,
 }
 
 Airport_Entry :: struct {
@@ -41,12 +44,29 @@ Detailed_Runway :: struct {
 	center:         [3]f64,
 	up:             [3]f64,
 	first, count:   int, // points
+	first_light, light_count: int,
 }
 
 // These two must match shaders/runway.slang.
 Runway_Point :: struct {
 	position: [3]f32, // of the center line, relative to the center of the runway
 	along:    f32,    // m from end 0
+}
+
+// Must match shaders/runway_lights.slang, with airports.Light_Kind and Light_Color.
+Runway_Light :: struct {
+	position: [3]f32, // relative to the center of the runway
+	kind:     u32,    // Light_Kind: 8 bits, and the 2 colors, 8 bits each
+	candela:  f32,
+	angle:    f32,    // radians, only for PAPI
+}
+
+Runway_Light_Constants :: struct {
+	frame:  gpu.Address,
+	lights: gpu.Address,
+	center: [3]f32, // relative to the camera
+	along:  [3]f32,
+	up:     [3]f32,
 }
 
 Runway_Constants :: struct {
@@ -86,6 +106,14 @@ airports_create :: proc(a: ^Airports, ground: ^Ground) -> gpu.Error {
 		depth_compare = .Greater,
 	}) or_return
 
+	a.lights_pipeline = gpu.pipeline_create(a.device, {
+		shader        = #load("build/shaders/runway_lights.spv", []u32),
+		color_formats = {WORLD_FORMAT},
+		depth_format  = .D32_Float,
+		depth_compare = .Greater,
+		blend         = .Add,
+	}) or_return
+
 	list: [dynamic]Airport_Entry
 	runways: [dynamic]Detailed_Runway
 	by_code: map[string]int
@@ -101,6 +129,10 @@ airports_create :: proc(a: ^Airports, ground: ^Ground) -> gpu.Error {
 			append(&a.texts, text)
 			parsed := airports.parse(text)
 			append(&a.parsed, parsed)
+			beacons: for beacon in airports.parse_beacons(text, context.temp_allocator) {
+				for known in a.beacons { if known.code == beacon.code && known.frequency == beacon.frequency { continue beacons } }
+				append(&a.beacons, beacon)
+			}
 			for airport in parsed {
 				// Near its edge, a region changes into the coarse world, and nothing fits there.
 				if ground_edge_distance(ground, airport.location) < BLEND_DISTANCE { continue }
@@ -137,6 +169,8 @@ airports_create :: proc(a: ^Airports, ground: ^Ground) -> gpu.Error {
 
 	points: [dynamic]Runway_Point
 	defer delete(points)
+	lights: [dynamic]Runway_Light
+	defer delete(lights)
 	for &r in a.runways {
 		s := r.shape
 		r.first = len(points)
@@ -149,7 +183,26 @@ airports_create :: proc(a: ^Airports, ground: ^Ground) -> gpu.Error {
 		for i in 0..<len(s.heights) { add(&points, r, f64(i) / f64(len(s.heights) - 1) * s.length, 0) }
 		add(&points, r, s.length + airports.SLOPE_WIDTH, airports.SLOPE_DROP)
 		r.count = len(points) - r.first
+
+		r.first_light = len(lights)
+		for row in r.runway.lights {
+			for i in 0..<row.count {
+				HEIGHTS :: [airports.Light_Kind]f64{.Edge = 0.35, .Flush = 0.05, .Papi = 0.6} // m
+				heights := HEIGHTS
+				at      := airports.light_at(row, i)
+				place   := airports.from_runway(s, at)
+				place.height = airports.height_along(s, at.x) + heights[row.kind]
+				append(&lights, Runway_Light{
+					position = vec3_f32(earth.position(place) - r.center),
+					kind     = u32(row.kind) | u32(row.seen[0]) << 8 | u32(row.seen[1]) << 16,
+					candela  = f32(row.candela),
+					angle    = f32(math.to_radians(row.angle)),
+				})
+			}
+		}
+		r.light_count = len(lights) - r.first_light
 	}
+	if len(lights) > 0 { a.lights = gpu.buffer_create_from(a.device, lights[:]) or_return }
 	if len(points) > 0 {
 		a.points = gpu.buffer_create_from(a.device, points[:]) or_return
 	}
@@ -164,6 +217,7 @@ airports_destroy :: proc(a: ^Airports) {
 	delete(a.texts)
 	delete(a.list)
 	delete(a.runways)
+	delete(a.beacons)
 }
 
 @(private="file")
@@ -300,4 +354,23 @@ airports_draw :: proc(a: ^Airports, cmd: ^gpu.Command_Buffer, frame: gpu.Address
 pack_name :: proc(name: string) -> (packed: u32) {
 	for i in 0..<min(len(name), 3) { packed |= u32(name[i]) << uint(8 * i) }
 	return
+}
+
+// With the other lights, after everything that isn't transparent.
+airports_draw_lights :: proc(a: ^Airports, cmd: ^gpu.Command_Buffer, frame: gpu.Address, camera: Camera, aspect: f64) {
+	gpu.cmd_set_pipeline(cmd, a.lights_pipeline)
+	planes := view_planes(camera, aspect)
+	for r in a.runways {
+		if r.light_count == 0 || linalg.distance(r.center, camera.position) > RUNWAY_DISTANCE + r.shape.length { continue }
+		if !visible(Sphere{r.center, r.shape.length / 2 + 150}, camera.position, planes) { continue }
+		constants := Runway_Light_Constants{
+			frame  = frame,
+			lights = gpu.buffer_address(a.device, a.lights) + gpu.Address(r.first_light * size_of(Runway_Light)),
+			center = vec3_f32(r.center - camera.position),
+			along  = vec3_f32(r.shape.along),
+			up     = vec3_f32(r.up),
+		}
+		gpu.cmd_push_constants(cmd, &constants)
+		gpu.cmd_draw(cmd, r.light_count * 6)
+	}
 }

@@ -156,7 +156,7 @@ osm_airports :: proc(area: terrain.Area) -> (list: []airports.Airport, ok: bool)
 	fmt.println("Getting airports...")
 	ways   := osm_download(RUNWAYS,    "runways",  area) or_return
 	places := osm_download(AERODROMES, "airports", area) or_return
-	known  := our_airports() or_return // by others, to fill in what is missing
+	known  := our_airports(with_lights = true) or_return // by others, to fill in what is missing
 
 	pieces: [dynamic]Piece
 	for way in ways {
@@ -341,7 +341,7 @@ osm_runway :: proc(piece: Piece, near: ^airports.Airport) -> (r: airports.Runway
 	}
 	length    := airports.runway_length(r)
 	direction := math.to_degrees(airports.heading(r, 0))
-	for &end in r.ends { end.displaced = min(end.displaced, length * 0.4) }
+	for &end in r.ends { if end.displaced > length * 0.4 { end.displaced = 0 } } // surely a mistake
 
 	// The names, such as "06L/24R". Each belongs to the end where you start in that direction. That is a magnetic
 	// one, which in most places is less than 20 degrees off.
@@ -366,6 +366,11 @@ osm_runway :: proc(piece: Piece, near: ^airports.Airport) -> (r: airports.Runway
 			middle := earth.position(other.ends[0].location) / 2 + earth.position(other.ends[1].location) / 2
 			place  := airports.to_runway(airports.shape_make(airports.Runway{ends = r.ends, width = 1}), middle)
 			if abs(place.y) > 60 || place.x < 0 || place.x > length { continue }
+			r.lights = other.lights
+			// The map often lacks these, or somebody marked all of a runway. The other list has them from the authorities.
+			for &end, i in r.ends {
+				if known := other.ends[1 - i if swap else i].displaced; known > 0 { end.displaced = known }
+			}
 			if r.width == 0  { r.width = other.width }
 			if surface == "" { r.surface = other.surface }
 			if surface == "" { surface = "known" }

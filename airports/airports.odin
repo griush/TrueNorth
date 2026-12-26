@@ -1,12 +1,16 @@
 /*
 Airports and their runways. Used by the game, and by the generator in tools/terrain.
 
-They are stored as lines of text, with a tab between values. An airport comes before its runways:
+They are stored as lines of text, with a tab between values. An airport comes before its area and runways, and a runway before its lights:
 
 	A  code  name  latitude  longitude
+	B  latitude  longitude  latitude  longitude  ...
 	R  name  name of the other end  latitude  longitude  latitude  longitude  width  surface  displaced  displaced  [heights]
+	L  kind  colors  along  across  along  across  count  candela  [angle]
+	N  kind  code  name  frequency  latitude  longitude
 
-Places are in degrees, and everything else is in meters. Only runways in detailed terrain have heights.
+Places are in degrees, and everything else is in meters. Only detailed terrain has more than A and R, and heights of runways. For lights, see
+`Light_Row`. N are radio beacons, which belong to no airport.
 */
 package airports
 
@@ -14,6 +18,7 @@ import "../earth"
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:unicode"
@@ -23,6 +28,7 @@ Airport :: struct {
 	name:     string,
 	location: earth.Location, // the height is 0
 	runways:  []Runway,
+	areas:    [][]earth.Location, // outlines of the ground that belongs to it. Can be empty.
 }
 
 Runway :: struct {
@@ -31,6 +37,7 @@ Runway :: struct {
 	surface: Surface,
 	// Of its center line, from end 0 to end 1, at equal distances. Empty if there is no detailed terrain for it.
 	heights: []f64,
+	lights:  []Light_Row,
 }
 
 Runway_End :: struct {
@@ -54,12 +61,19 @@ MAX_HEIGHTS :: 1000
 parse :: proc(text: string, allocator := context.allocator) -> []Airport {
 	airports := make([dynamic]Airport, allocator)
 	runways  := make([dynamic]Runway, context.temp_allocator) // of the last airport
-	finish   :: proc(airports: [dynamic]Airport, runways: ^[dynamic]Runway, allocator := context.allocator) {
+	areas    := make([dynamic][]earth.Location, context.temp_allocator)
+	lights   := make([dynamic]Light_Row, context.temp_allocator) // of the last runway
+	finish_runway :: proc(runways: [dynamic]Runway, lights: ^[dynamic]Light_Row, allocator := context.allocator) {
+		if len(runways) > 0 && len(lights) > 0 { runways[len(runways) - 1].lights = slice.clone(lights[:], allocator) }
+		clear(lights)
+	}
+	finish :: proc(airports: [dynamic]Airport, runways: ^[dynamic]Runway, areas: ^[dynamic][]earth.Location, allocator := context.allocator) {
 		if len(airports) > 0 {
-			airports[len(airports) - 1].runways = make([]Runway, len(runways), allocator)
-			copy(airports[len(airports) - 1].runways, runways[:])
+			airports[len(airports) - 1].runways = slice.clone(runways[:], allocator)
+			airports[len(airports) - 1].areas   = slice.clone(areas[:], allocator)
 		}
 		clear(runways)
+		clear(areas)
 	}
 
 	text := text
@@ -69,22 +83,41 @@ parse :: proc(text: string, allocator := context.allocator) -> []Airport {
 		switch kind {
 		case "A":
 			airport := parse_airport(&rest) or_continue
-			finish(airports, &runways, allocator)
+			finish_runway(runways, &lights, allocator)
+			finish(airports, &runways, &areas, allocator)
 			append(&airports, airport)
+		case "B":
+			if len(airports) == 0 { continue }
+			area := parse_area(rest, allocator) or_continue
+			append(&areas, area)
 		case "R":
 			runway := parse_runway(&rest, allocator) or_continue
-			if len(airports) > 0 { append(&runways, runway) }
+			if len(airports) == 0 {
+				delete(runway.heights, allocator)
+				continue
+			}
+			finish_runway(runways, &lights, allocator)
+			append(&runways, runway)
+		case "L":
+			row := parse_lights(&rest) or_continue
+			if len(runways) > 0 { append(&lights, row) }
 		}
 	}
-	finish(airports, &runways, allocator)
+	finish_runway(runways, &lights, allocator)
+	finish(airports, &runways, &areas, allocator)
 	return airports[:]
 }
 
 // For what `parse` returns.
 destroy :: proc(airports: []Airport, allocator := context.allocator) {
 	for a in airports {
-		for r in a.runways { delete(r.heights, allocator) }
+		for r in a.runways {
+			delete(r.heights, allocator)
+			delete(r.lights, allocator)
+		}
+		for area in a.areas { delete(area, allocator) }
 		delete(a.runways, allocator)
+		delete(a.areas, allocator)
 	}
 	delete(airports, allocator)
 }
@@ -127,6 +160,22 @@ parse_runway :: proc(rest: ^string, allocator := context.allocator) -> (r: Runwa
 }
 
 @(private)
+parse_area :: proc(rest: string, allocator := context.allocator) -> (area: []earth.Location, ok: bool) {
+	rest  := rest
+	count := (strings.count(rest, "\t") + 1) / 2
+	if count < 3 || count > 100_000 { return }
+	area = make([]earth.Location, count, allocator)
+	for &corner in area {
+		corner, ok = parse_location(&rest)
+		if !ok {
+			delete(area, allocator)
+			return nil, false
+		}
+	}
+	return area, true
+}
+
+@(private)
 parse_number :: proc(rest: ^string) -> (value: f64, ok: bool) {
 	return strconv.parse_f64(strings.split_iterator(rest, "\t") or_return)
 }
@@ -139,14 +188,21 @@ parse_location :: proc(rest: ^string) -> (location: earth.Location, ok: bool) {
 	return earth.location_degrees(latitude, longitude, 0), true
 }
 
+// 6 decimals are 11 cm, and 7 are 1 cm.
+@(private)
+degrees :: proc(b: ^strings.Builder, l: earth.Location) {
+	fmt.sbprintf(b, "\t%.6f\t%.6f", math.to_degrees(l.latitude), math.to_degrees(l.longitude))
+}
+
 write :: proc(b: ^strings.Builder, airport: Airport) {
-	// 6 decimals are 11 cm, and 7 are 1 cm.
-	degrees :: proc(b: ^strings.Builder, l: earth.Location) {
-		fmt.sbprintf(b, "\t%.6f\t%.6f", math.to_degrees(l.latitude), math.to_degrees(l.longitude))
-	}
 	fmt.sbprintf(b, "A\t%s\t%s", airport.code, airport.name)
 	degrees(b, airport.location)
 	strings.write_byte(b, '\n')
+	for area in airport.areas {
+		strings.write_byte(b, 'B')
+		for corner in area { degrees(b, corner) }
+		strings.write_byte(b, '\n')
+	}
 	for r in airport.runways {
 		fmt.sbprintf(b, "R\t%s\t%s", r.ends[0].name, r.ends[1].name)
 		degrees(b, r.ends[0].location)
@@ -154,6 +210,7 @@ write :: proc(b: ^strings.Builder, airport: Airport) {
 		fmt.sbprintf(b, "\t%.0f\t%d\t%.0f\t%.0f", r.width, int(r.surface), r.ends[0].displaced, r.ends[1].displaced)
 		for h, i in r.heights { fmt.sbprintf(b, "%s%.2f", "\t" if i == 0 else " ", h) }
 		strings.write_byte(b, '\n')
+		for row in r.lights { write_lights(b, row) }
 	}
 }
 
