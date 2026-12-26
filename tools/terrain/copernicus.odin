@@ -10,7 +10,8 @@ import "core:strings"
 
 /*
 Heights from Copernicus GLO-30: a satellite measured the whole Earth with radar from 2011 to 2015, with a
-height about every 30 m. It measures what it sees from above, so forests and buildings are part of the ground.
+height about every 30 m. It measures what it sees from above, so forests and buildings are part of the ground. For
+buildings, see bare_ground.odin.
 
 There is a file for every square of 1 by 1 degree with land in it. Rows go from north to south.
 */
@@ -116,7 +117,13 @@ square_load :: proc(square: ^Square, path: string, width: int) -> (ok: bool) {
 
 	square.mips[0] = make([]f32, width * ROWS)
 	if !tiff_decode(file, width, ROWS, 1024, square.mips[0]) { return false }
+	square_average(square, width)
+	square.kind = .Land
+	return true
+}
 
+// Makes the less detailed mips from the first one.
+square_average :: proc(square: ^Square, width: int) {
 	w, h := width, ROWS
 	for level in 1..<MIPS {
 		above := square.mips[level - 1]
@@ -130,8 +137,6 @@ square_load :: proc(square: ^Square, path: string, width: int) -> (ok: bool) {
 		square.mips[level] = mip
 		w, h = w / 2, h / 2
 	}
-	square.kind = .Land
-	return true
 }
 
 /*

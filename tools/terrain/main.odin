@@ -150,11 +150,13 @@ generate :: proc(area: terrain.Area, path: string, level: u8) -> (ok: bool) {
 	cover_load(source.cover, area, level) or_return
 	satellite_load(source.satellite, area, level) or_return
 
-	source.runways = runways_fit(source.heights, list)
 	files := osm_files_load(area, source.heights) or_return
 	source.roads     = roads_load(area, files, level) or_return
-	source.buildings = buildings_load(area, files, source.satellite, level) or_return
+	outlines := outlines_load(area, files) or_return
 	for &file in files { osm_close(&file) }
+	bare_ground(source.heights, outlines)
+	source.runways   = runways_fit(source.heights, list)
+	source.buildings = buildings_load(outlines, source.satellite, level)
 
 	return write_region(path, {
 		min_level     = MIN_LEVEL,

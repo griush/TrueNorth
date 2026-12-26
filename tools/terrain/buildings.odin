@@ -17,7 +17,7 @@ Buildings from OpenStreetMap. Most are a single way around them. Those with a co
 Some buildings are also mapped in more detail, as parts that each have their own height. Then we want the parts, and not the building
 around them. This is so for most cities in Spain, where all of it comes from the land registry.
 
-Only a part of them says how high they are, see `find_heights`.
+Only a part of them says how high they are, see `find_heights` and `bare_ground`.
 */
 Buildings :: map[terrain.Tile][dynamic]terrain.Building
 
@@ -108,7 +108,6 @@ parse_meters :: proc(number: string) -> f64 {
 	return math.nan_f64()
 }
 
-@(private="file")
 Outline :: struct {
 	id:        i64, // of the way, or minus that of the relation
 	order:     int, // a relation can have several outlines
@@ -122,8 +121,7 @@ Outline :: struct {
 	gone:      bool, // it doesn't exist after all
 }
 
-// Needs much less memory if `roads_load` was there before, as then the files know where everything is.
-buildings_load :: proc(area: terrain.Area, files: []Osm_File, satellite: Satellite_Source, max_level: u8) -> (result: Buildings, ok: bool) {
+outlines_load :: proc(area: terrain.Area, files: []Osm_File) -> (list: []Outline, ok: bool) {
 	fmt.println("Collecting buildings...")
 	all: [dynamic]Outline
 	for &file in files {
@@ -134,11 +132,15 @@ buildings_load :: proc(area: terrain.Area, files: []Osm_File, satellite: Satelli
 	}
 	// Files overlap a bit. And threads find them in a random order, but the result should always be the same.
 	slice.sort_by(all[:], proc(a, b: Outline) -> bool { return a.id < b.id if a.id != b.id else a.order < b.order })
-	list := slice.unique_proc(all[:], proc(a, b: Outline) -> bool { return a.id == b.id && a.order == b.order })
+	list = slice.unique_proc(all[:], proc(a, b: Outline) -> bool { return a.id == b.id && a.order == b.order })
 
 	choose_parts(list)
 	find_heights(list)
+	return list, true
+}
 
+// Finds out their colors, and puts them in tiles.
+buildings_load :: proc(list: []Outline, satellite: Satellite_Source, max_level: u8) -> Buildings {
 	Job :: struct {
 		list:      []Outline,
 		satellite: Satellite_Source,
@@ -173,8 +175,8 @@ buildings_load :: proc(area: terrain.Area, files: []Osm_File, satellite: Satelli
 	known: [terrain.Building_Height]int
 	for b in list { if !b.gone { count += 1; known[b.known] += 1 } }
 	percent :: proc(some, all: int) -> f64 { return f64(some) * 100 / f64(max(all, 1)) }
-	fmt.printfln("%d buildings. The height is known for %.0f%%, and the number of floors for %.0f%%", count, percent(known[.Mapped], count), percent(known[.Floors], count))
-	return job.result, true
+	fmt.printfln("%d buildings. The height is known for %.0f%%, the number of floors for %.0f%%, and %.0f%% is a guess", count, percent(known[.Mapped], count), percent(known[.Floors], count), percent(known[.Guess], count))
+	return job.result
 }
 
 @(private="file")
