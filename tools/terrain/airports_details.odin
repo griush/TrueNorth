@@ -3,15 +3,17 @@ package terrain_tool
 import "../../airports"
 import "../../buildings"
 import "../../earth"
+import "../../roads"
 import "../../terrain"
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
+import "core:os"
 import "core:slice"
 import "core:strings"
 
 /*
-What the large files of OpenStreetMap know about airports: their outlines, lights that somebody drew, and radio beacons.
+What the large files of OpenStreetMap know about airports: their outlines, aprons, taxiways, lights that somebody drew, and radio beacons.
 
 The rest of the generator leaves everything inside an outline alone, so there are no trees, buildings and small roads, only grass. What belongs
 there is up to the airport itself.
@@ -19,7 +21,9 @@ there is up to the airport itself.
 Airport_Area :: struct {
 	ring:      []buildings.Point, // on the map, see `to_map`
 	low, high: buildings.Point,
+	airport:   int,    // in the list
 	grass:     [3]f32, // the usual color of the grass in it
+	ground:    Smooth_Ground,
 }
 
 @(private="file") Navigation :: struct {
@@ -33,7 +37,7 @@ airports_details :: proc(list: []airports.Airport, area: terrain.Area, files: []
 	rings:  [dynamic]Outline_Ring
 	points: [dynamic]Osm_Point(Navigation)
 	for &file in files {
-		if !aerodrome_rings(&file, &rings) {
+		if !aeroway_rings(&file, &rings) {
 			print_broken(file.path)
 			return
 		}
@@ -53,14 +57,14 @@ airports_details :: proc(list: []airports.Airport, area: terrain.Area, files: []
 	found: [dynamic]Airport_Area
 	used  := make([]bool, len(unique_rings))
 	lights, mapped := 0, 0
-	for &airport in list {
+	for &airport, number in list {
 		own: [dynamic][]earth.Location
 		for r in airport.runways {
 			middle := to_map((degrees_of(r.ends[0].location) + degrees_of(r.ends[1].location)) / 2)
 			for ring, i in unique_rings {
-				if used[i] || !buildings.inside(ring.points, middle) { continue }
+				if used[i] || ring.kind.type != .Aerodrome || !buildings.inside(ring.points, middle) { continue }
 				used[i] = true
-				a := Airport_Area{ring = ring.points}
+				a := Airport_Area{ring = ring.points, airport = number}
 				a.low, a.high = buildings.bounds(ring.points)
 				append(&found, a)
 				corners := make([]earth.Location, len(ring.points))
@@ -75,6 +79,8 @@ airports_details :: proc(list: []airports.Airport, area: terrain.Area, files: []
 			mapped += from_map_
 		}
 	}
+
+	airports_add_aprons(list, found[:], unique_rings)
 
 	stations: [dynamic]airports.Beacon
 	for point in unique_points {
@@ -124,20 +130,51 @@ airport_areas_near :: proc(areas: []Airport_Area, tile: terrain.Tile) -> []Airpo
 
 // ---- Outlines
 
-@(private="file") Outline_Ring :: struct { id: i64, order: int, points: []buildings.Point }
+@(private="file") Outline_Ring :: struct {
+	id:      i64,
+	order:   int, // if one thing has several outlines
+	kind:    Ring_Kind,
+	points:  []buildings.Point,
+	holes:   [][]buildings.Point,
+}
+
+@(private="file") Ring_Kind :: struct {
+	type:    enum { Aerodrome, Apron, Taxiway },
+	surface: airports.Surface,
+}
 
 @(private="file")
-aerodrome_rings :: proc(file: ^Osm_File, rings: ^[dynamic]Outline_Ring) -> (ok: bool) {
-	Nothing :: struct {}
-	is_aerodrome :: proc(tags: []Osm_Tag) -> (info: Nothing, wanted: bool) {
-		for tag in tags { if tag.key == "aeroway" && tag.value == "aerodrome" { return {}, true } }
-		return
+ring_tags :: proc(tags: []Osm_Tag) -> (kind: Ring_Kind, wanted: bool) {
+	type, surface: string
+	is_area := false
+	for tag in tags {
+		switch tag.key {
+		case "aeroway":      type = tag.value
+		case "area:aeroway": type, is_area = tag.value, true
+		case "area":         is_area ||= tag.value == "yes"
+		case "type":         is_area ||= tag.value == "multipolygon"
+		case "surface":      surface = tag.value
+		}
 	}
-	relations := osm_relations(file, Nothing, is_aerodrome) or_return
+	switch type {
+	case "aerodrome":             kind.type = .Aerodrome
+	case "apron":                 kind.type = .Apron
+	case "taxiway", "taxilane":   kind.type = .Taxiway
+	case:                         return
+	}
+	if kind.type == .Taxiway && !is_area { return }
+	// Most aprons are concrete, as asphalt gets soft below planes that are parked there.
+	kind.surface = surface_from(surface, 3000) if surface != "" else .Concrete if kind.type == .Apron else .Asphalt
+	return kind, kind.surface != .Grass
+}
+
+@(private="file")
+aeroway_rings :: proc(file: ^Osm_File, rings: ^[dynamic]Outline_Ring) -> (ok: bool) {
+	relations := osm_relations(file, Ring_Kind, ring_tags) or_return
 	members: [dynamic]i64
-	for relation in relations { for m in relation.members { if !m.inner { append(&members, m.way) } } }
+	for relation in relations { for m in relation.members { append(&members, m.way) } }
 	slice.sort(members[:])
-	ways := osm_ways(file, Nothing, is_aerodrome, members[:]) or_return
+	ways := osm_ways(file, Ring_Kind, ring_tags, members[:]) or_return
 
 	ids: [dynamic]i64
 	for way in ways { append(&ids, ..way.nodes) }
@@ -147,19 +184,190 @@ aerodrome_rings :: proc(file: ^Osm_File, rings: ^[dynamic]Outline_Ring) -> (ok: 
 	for &p in places { p = math.nan_f64() }
 	osm_nodes(file^, numbers, places) or_return
 
-	add :: proc(rings: ^[dynamic]Outline_Ring, id: i64, order: int, nodes: []i64, ids: []i64, places: [][2]f64) {
-		if ring, good := ring_on_map(nodes, ids, places); good { append(rings, Outline_Ring{id, order, slice.clone(ring)}) }
+	for way in ways {
+		if !way.wanted { continue }
+		if ring, good := ring_on_map(way.nodes, numbers, places); good { append(rings, Outline_Ring{way.id, 0, way.info, slice.clone(ring), nil}) }
 	}
-	for way in ways { if way.wanted { add(rings, way.id, 0, way.nodes, numbers, places) } }
 	for relation in relations {
-		pieces := make([dynamic][]i64, context.temp_allocator)
+		pieces: [2][dynamic][]i64 // outlines and holes
+		for &list in pieces { list.allocator = context.temp_allocator }
 		for m in relation.members {
-			if m.inner { continue }
-			for way in ways { if way.id == m.way { append(&pieces, way.nodes) } }
+			for way in ways { if way.id == m.way { append(&pieces[int(m.inner)], way.nodes) } }
 		}
-		for nodes, order in join_pieces_of_rings(pieces[:]) { add(rings, -relation.id, order, nodes, numbers, places) }
+		holes := make([dynamic][]buildings.Point, context.temp_allocator)
+		for nodes in join_pieces_of_rings(pieces[1][:]) { if ring, good := ring_on_map(nodes, numbers, places); good { append(&holes, slice.clone(ring)) } }
+		for nodes, order in join_pieces_of_rings(pieces[0][:]) {
+			ring  := ring_on_map(nodes, numbers, places) or_continue
+			inner := make([dynamic][]buildings.Point)
+			for hole in holes { if buildings.inside(ring, buildings.point_inside(hole)) { append(&inner, hole) } }
+			append(rings, Outline_Ring{-relation.id, order, relation.info, slice.clone(ring), inner[:]})
+		}
 	}
 	return true
+}
+
+// Everything in an airport belongs to it, and what is outside of all of them to the closest one.
+airport_of :: proc(list: []airports.Airport, areas: []Airport_Area, at: buildings.Point) -> int {
+	FURTHEST :: 2000 // m from a runway. Small airfields often have no outline.
+	if a := airport_area_at(areas, at); a >= 0 { return areas[a].airport }
+	position := earth.position(from_map(at))
+	nearest, best := f64(FURTHEST), -1
+	for airport, i in list {
+		if linalg.distance(earth.position(airport.location), position) > 10_000 { continue }
+		for r in airport.runways {
+			shape := airports.shape_make(r)
+			if d := airports.distance_outside(shape, airports.to_runway(shape, position)); d < nearest { nearest, best = d, i }
+		}
+	}
+	return best
+}
+
+@(private="file")
+airports_add_aprons :: proc(list: []airports.Airport, areas: []Airport_Area, rings: []Outline_Ring) {
+	all := make([][dynamic]airports.Apron, len(list))
+	count := 0
+	for ring in rings {
+		if ring.kind.type == .Aerodrome { continue }
+		owner := airport_of(list, areas, ring.points[0])
+		if owner < 0 { continue }
+		apron := airports.Apron{ring.kind.surface, make([][]earth.Location, 1 + len(ring.holes))}
+		for &out, i in apron.rings {
+			from := ring.points if i == 0 else ring.holes[i - 1]
+			out = make([]earth.Location, len(from))
+			for p, j in from { out[j] = from_map(p) }
+		}
+		append(&all[owner], apron)
+		count += 1
+	}
+	for &airport, i in list { airport.aprons = all[i][:] }
+	fmt.printfln("%d aprons", count)
+}
+
+airports_add_taxiways :: proc(list: []airports.Airport, areas: []Airport_Area, lines: []Taxi_Line) {
+	all := make([][dynamic]airports.Taxiway, len(list))
+	total, known, drawn := 0.0, 0.0, 0.0 // m
+	for line in lines {
+		owner := airport_of(list, areas, line.knots[len(line.knots) / 2].at)
+		if owner < 0 { continue }
+		t := airports.Taxiway{name = line.kind.taxi.name, surface = line.kind.taxi.surface, is_lane = line.kind.taxi.is_lane}
+		t.width  = f64(line.kind.width) / 4
+		t.points = make([]airports.Taxiway_Point, len(line.knots))
+		length := 0.0
+		inside, steps := 0, 0
+		for k, i in line.knots {
+			t.points[i] = {from_map(k.at), k.bend if i < len(line.knots) - 1 else 0, line.junctions[i]}
+			if i == len(line.knots) - 1 { break }
+			arc := roads.Arc{k.at, line.knots[i + 1].at, k.bend}
+			length += roads.arc_length(arc) / map_scale(k.at)
+			for j in 0..<8 {
+				steps  += 1
+				inside += int(on_aprons(list[owner].aprons, from_map(roads.arc_point(arc, (f64(j) + 0.5) / 8))))
+			}
+		}
+		total += length
+		if t.width > 0 { known += length }
+		if t.width == 0 { t.width = airports.usual_taxiway_width(list[owner]) }
+		// Somebody drew its exact shape, so this is only the line on it.
+		if inside * 10 >= steps * 9 { t.width = 0; drawn += length }
+		append(&all[owner], t)
+	}
+	for &airport, i in list { airport.taxiways = all[i][:] }
+	fmt.printfln("%.0f km of taxiways: %.0f km have a width on the map, and %.0f km are on an apron or something else with an outline", total / 1000, known / 1000, drawn / 1000)
+}
+
+@(private="file")
+on_aprons :: proc(list: []airports.Apron, at: earth.Location) -> bool {
+	place := [2]f64{at.longitude, at.latitude}
+	next: for apron in list {
+		for ring, i in apron.rings {
+			result := false
+			for a, j in ring {
+				b := ring[(j + 1) % len(ring)]
+				if (a.latitude > place.y) != (b.latitude > place.y) && place.x < a.longitude + (b.longitude - a.longitude) * (place.y - a.latitude) / (b.latitude - a.latitude) { result = !result }
+			}
+			if result != (i == 0) { continue next }
+		}
+		return true
+	}
+	return false
+}
+
+/*
+The height of the ground in an airport, without bumps. Satellites also measured parked planes, terminals and trees, and pavement is never that
+uneven. As in `roads_into_ground`, the lowest around each place and then the highest of those removes bumps but leaves slopes, and then it's blurred.
+*/
+@(private="file") SMOOTH_MARGIN :: 8 // cells around the airport
+
+Smooth_Ground :: struct {
+	size:    [2]int,
+	cell:    f64,   // on the map
+	heights: []f32,
+	amounts: []f32, // from 0 outside to 1 well inside of the airport
+}
+
+airports_smooth_ground :: proc(areas: []Airport_Area, heights: Source) {
+	parallel(len(areas), os.get_processor_core_count(), &Smooth_Job{areas, heights}, proc(job: ^Smooth_Job, index: int) {
+		CELL   :: 20.0 // m
+		MARGIN :: SMOOTH_MARGIN
+		BUMP   :: 3    // cells to each side
+		a := &job.areas[index]
+		scale := map_scale(a.low)
+		g := &a.ground
+		g.cell = CELL * scale
+		size  := (a.high - a.low) / g.cell
+		g.size = {int(size.x), int(size.y)} + 1 + 2 * MARGIN
+		if g.size.x * g.size.y > 4_000_000 { g^ = {}; return }
+		g.heights = make([]f32, g.size.x * g.size.y)
+		g.amounts = make([]f32, g.size.x * g.size.y)
+		spare    := make([]f32, g.size.x * g.size.y)
+		defer delete(spare)
+		for &h, i in g.heights {
+			at := a.low + ([2]f64{f64(i % g.size.x), f64(i / g.size.x)} - MARGIN) * g.cell
+			h = f32(source_height(job.heights, from_map(at), CELL))
+			g.amounts[i] = 1 if buildings.inside(a.ring, at) else 0
+			if math.is_nan(h) { h, g.amounts[i] = 0, 0 }
+		}
+		// One direction after the other.
+		window :: proc(from, to: []f32, size: [2]int, across: bool, reach: int, combine: proc(values: []f32) -> f32) {
+			values: [16]f32
+			for y in 0..<size.y {
+				for x in 0..<size.x {
+					count := 0
+					for d in -reach..=reach {
+						at := [2]int{x + d, y} if across else [2]int{x, y + d}
+						if at.x < 0 || at.y < 0 || at.x >= size.x || at.y >= size.y { continue }
+						values[count] = from[at.y * size.x + at.x]
+						count += 1
+					}
+					to[y * size.x + x] = combine(values[:count])
+				}
+			}
+		}
+		lowest  :: proc(values: []f32) -> f32 { return slice.min(values) }
+		highest :: proc(values: []f32) -> f32 { return slice.max(values) }
+		average :: proc(values: []f32) -> f32 { return math.sum(values) / f32(len(values)) }
+		both :: proc(values, spare: []f32, size: [2]int, reach: int, combine: proc(values: []f32) -> f32) {
+			window(values, spare, size, true, reach, combine)
+			window(spare, values, size, false, reach, combine)
+		}
+		both(g.heights, spare, g.size, BUMP, lowest)
+		both(g.heights, spare, g.size, BUMP, highest)
+		for _ in 0..<2 {
+			both(g.heights, spare, g.size, 2, average)
+			both(g.amounts, spare, g.size, 2, average)
+		}
+		for &amount in g.amounts { amount = math.smoothstep(f32(0.5), 0.95, amount) } // nothing changes at the edge
+	})
+}
+
+@(private="file") Smooth_Job :: struct { areas: []Airport_Area, heights: Source }
+
+@(private="file")
+ground_look :: proc(g: Smooth_Ground, values: []f32, at: [2]f64) -> f64 {
+	cell := [2]int{clamp(int(at.x), 0, g.size.x - 2), clamp(int(at.y), 0, g.size.y - 2)}
+	t    := linalg.clamp(at - {f64(cell.x), f64(cell.y)}, 0, 1)
+	i    := cell.y * g.size.x + cell.x
+	return math.lerp(math.lerp(f64(values[i]), f64(values[i + 1]), t.x), math.lerp(f64(values[i + g.size.x]), f64(values[i + g.size.x + 1]), t.x), t.y)
 }
 
 // ---- Lights
@@ -282,11 +490,30 @@ runway_lights :: proc(r: ^airports.Runway, points: []Osm_Point(Navigation)) -> (
 
 // ---- The ground
 
-// Only grass, except for water.
-airports_into_tile :: proc(areas: []Airport_Area, tile: terrain.Tile, out: ^Tile_Layers) {
-	if !out.has_cover { return }
+// Smooth ground with only grass, except for water. Before the runways, which have their own height.
+airports_into_tile :: proc(areas: []Airport_Area, header: terrain.Header, tile: terrain.Tile, out: ^Tile_Layers) {
 	near := airport_areas_near(areas, tile)
 	if len(near) == 0 { return }
+	sea := terrain.height_to_sample(header, 0)
+	for y in -terrain.BORDER..=terrain.QUADS + terrain.BORDER {
+		for x in -terrain.BORDER..=terrain.QUADS + terrain.BORDER {
+			sample := &out.heights[terrain.sample_index(x, y)]
+			if sample^ == terrain.NO_DATA || sample^ == sea { continue }
+			at := location_on_map(terrain.tile_location(tile, {f64(x), f64(y)}))
+			for a in near {
+				g := a.ground
+				if len(g.heights) == 0 || at.x < a.low.x || at.x > a.high.x || at.y < a.low.y || at.y > a.high.y { continue }
+				place  := (at - a.low) / g.cell + SMOOTH_MARGIN
+				amount := ground_look(g, g.amounts, place)
+				if amount == 0 { continue }
+				before := terrain.sample_to_height(header, sample^)
+				height := math.lerp(before, ground_look(g, g.heights, place), amount)
+				if before > 0 { height = max(height, 0.2) } // still land
+				sample^ = terrain.height_to_sample(header, height)
+			}
+		}
+	}
+	if !out.has_cover { return }
 	for y in -terrain.COVER_BORDER..=terrain.COVER_QUADS + terrain.COVER_BORDER {
 		for x in -terrain.COVER_BORDER..=terrain.COVER_QUADS + terrain.COVER_BORDER {
 			type := &out.cover[terrain.cover_index(x, y)]
@@ -326,11 +553,11 @@ airports_remove_buildings :: proc(areas: []Airport_Area, list: []Outline) {
 }
 
 // Large roads that go through an airport stay. Of the others, only the parts outside are left.
-airports_cut_roads :: proc(areas: []Airport_Area, ways: []Osm_Way(terrain.Road_Kind), places: [][2]f64) -> []Osm_Way(terrain.Road_Kind) {
-	result: [dynamic]Osm_Way(terrain.Road_Kind)
+airports_cut_roads :: proc(areas: []Airport_Area, ways: []Osm_Way(Way_Kind), places: [][2]f64) -> []Osm_Way(Way_Kind) {
+	result: [dynamic]Osm_Way(Way_Kind)
 	for way in ways {
 		if len(way.nodes) < 2 { continue }
-		if way.info.class <= .Secondary {
+		if way.info.class <= .Secondary || way.info.class == .Taxiway {
 			append(&result, way)
 			continue
 		}

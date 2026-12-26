@@ -10,11 +10,14 @@ Less detailed tiles only have the important ones, as the others would be thinner
 ROADS_LEVEL     :: 11 // The most detailed tiles with roads. Those with more detail are inside of one of these.
 ROADS_MIN_LEVEL :: 8
 
-Road_Class :: enum u8 { Motorway, Trunk, Primary, Secondary, Tertiary, Local, Residential, Service, Track }
+Road_Class :: enum u8 {
+	Motorway, Trunk, Primary, Secondary, Tertiary, Local, Residential, Service, Track,
+	Taxiway, // never in a file: they come from airports, see airports/pavement.odin
+}
 
 // The first that isn't in tiles of each level.
 @(rodata)
-ROADS_UNTIL := [ROADS_LEVEL + 1]Road_Class{8 = .Primary, 9 = .Secondary, 10 = .Local, 11 = max(Road_Class)}
+ROADS_UNTIL := [ROADS_LEVEL + 1]Road_Class{8 = .Primary, 9 = .Secondary, 10 = .Local, 11 = .Taxiway}
 
 Road_Surface :: enum u8 { Asphalt, Concrete, Paving, Gravel, Dirt }
 
@@ -172,7 +175,7 @@ _roads_read :: proc(kinds, places, bends: []u8, points: []Road_Point, roads: []R
 		if len(kinds) < size_of(Road_Kind) { return .Corrupt }
 		road.kind = (^Road_Kind)(raw_data(kinds))^
 		kinds = kinds[size_of(Road_Kind):]
-		if road.class > max(Road_Class) || road.surface > max(Road_Surface) { return .Corrupt }
+		if road.class >= .Taxiway || road.surface > max(Road_Surface) { return .Corrupt }
 		road.start = u32(_take_between(&kinds, 0, 1 << 30) or_return)
 		n := _take_between(&kinds, 2, len(points)) or_return
 		road.points, points = points[:n], points[n:]

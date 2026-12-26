@@ -59,9 +59,9 @@ places_on_a_runway :: proc(t: ^testing.T) {
 
 	height, outside, ok := surface_height(s, earth.position(from_runway(s, {s.length / 4, 0})))
 	testing.expect(t, ok && outside == 0 && abs(height - 2.5) < 0.01, "halfway between 2 and 3")
-	height, outside, ok = surface_height(s, earth.position(from_runway(s, {s.length / 2, 33})))
+	height, outside, ok = surface_height(s, earth.position(from_runway(s, {s.length / 2, 30 + SLOPE_WIDTH / 2})))
 	testing.expect(t, ok && abs(height - 2.7) < 0.02, "halfway down the slope next to it")
-	_, _, ok = surface_height(s, earth.position(from_runway(s, {s.length / 2, 40})))
+	_, _, ok = surface_height(s, earth.position(from_runway(s, {s.length / 2, 30 + SLOPE_WIDTH + 1})))
 	testing.expect(t, !ok)
 }
 

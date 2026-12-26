@@ -30,6 +30,8 @@ Airports :: struct {
 	beacons:         [dynamic]airports.Beacon,
 	texts:           [dynamic]string,                // what the strings in `list` are part of
 	parsed:          [dynamic][]airports.Airport,
+	pavements:       [dynamic]Pavement,              // the loader threads read these, so they never change
+	maps:            gpu.Buffer,                     // Road_Tile, of the runways with pavement next to them
 }
 
 Airport_Entry :: struct {
@@ -45,6 +47,8 @@ Detailed_Runway :: struct {
 	up:             [3]f64,
 	first, count:   int, // points
 	first_light, light_count: int,
+	pavement:       int, // of its airport, or -1
+	pavement_map:   int, // where it is in Airports.maps, or -1
 }
 
 // These two must match shaders/runway.slang.
@@ -85,6 +89,7 @@ Runway_Constants :: struct {
 	other_start:     [2]f32,
 	other_direction: [2]f32,
 	other_size:      [2]f32, // length, and half the width
+	pavement:        gpu.Address, // Road_Tile with what is next to it, or 0
 }
 
 // Drawn in this order, each for all runways.
@@ -139,8 +144,16 @@ airports_create :: proc(a: ^Airports, ground: ^Ground) -> gpu.Error {
 				if airport.code != "" && airport.code in by_code { continue } // regions can overlap
 				if airport.code != "" { by_code[airport.code] = len(list) }
 				append(&list, airport_entry(airport, true))
+				pavement := -1
+				if len(airport.taxiways) + len(airport.aprons) > 0 {
+					pavement = len(a.pavements)
+					append(&a.pavements, pavement_make(airport))
+				}
 				for r in airport.runways {
-					if len(r.heights) >= 2 { append(&runways, detailed_runway(r)) }
+					if len(r.heights) < 2 { continue }
+					runway := detailed_runway(r)
+					runway.pavement = pavement
+					append(&runways, runway)
 				}
 			}
 		}
@@ -202,6 +215,25 @@ airports_create :: proc(a: ^Airports, ground: ^Ground) -> gpu.Error {
 		}
 		r.light_count = len(lights) - r.first_light
 	}
+	maps: [dynamic]u8
+	defer delete(maps)
+	for &r in a.runways {
+		r.pavement_map = -1
+		if r.pavement < 0 { continue }
+		bytes := pavement_for_runway(a.pavements[r.pavement], r.shape)
+		if bytes == nil { continue }
+		r.pavement_map = len(maps)
+		append(&maps, ..bytes)
+		delete(bytes)
+	}
+	if len(maps) > 0 {
+		// They have addresses, so the buffer must exist before we know what is in it.
+		a.maps = gpu.buffer_create(a.device, len(maps)) or_return
+		for r in a.runways {
+			if r.pavement_map >= 0 { road_tile_place(maps[r.pavement_map:], gpu.buffer_address(a.device, a.maps) + gpu.Address(r.pavement_map)) }
+		}
+		copy(gpu.buffer_bytes(a.device, a.maps), maps[:])
+	}
 	if len(lights) > 0 { a.lights = gpu.buffer_create_from(a.device, lights[:]) or_return }
 	if len(points) > 0 {
 		a.points = gpu.buffer_create_from(a.device, points[:]) or_return
@@ -211,6 +243,8 @@ airports_create :: proc(a: ^Airports, ground: ^Ground) -> gpu.Error {
 
 airports_destroy :: proc(a: ^Airports) {
 	for entry in a.list { delete(entry.search) }
+	for p in a.pavements { pavement_destroy(p) }
+	delete(a.pavements)
 	for parsed in a.parsed { airports.destroy(parsed) }
 	for text in a.texts { delete(text) }
 	delete(a.parsed)
@@ -332,6 +366,7 @@ airports_draw :: proc(a: ^Airports, cmd: ^gpu.Command_Buffer, frame: gpu.Address
 				surface    = u32(r.runway.surface),
 				layer      = layer,
 			}
+			if r.pavement_map >= 0 { constants.pavement = gpu.buffer_address(a.device, a.maps) + gpu.Address(r.pavement_map) }
 			if layer != .Crossing {
 				draw(a, cmd, r, &constants)
 				continue

@@ -159,10 +159,15 @@ generate :: proc(area: terrain.Area, path: string, level: u8) -> (ok: bool) {
 	beacons: []airports.Beacon
 	source.areas, beacons = airports_details(list, area, files) or_return
 	airports_find_grass(source.areas, source.satellite, source.cover)
-	source.roads = roads_load(area, files, source.areas, level) or_return
+	taxiways: []Taxi_Line
+	source.roads, taxiways = roads_load(area, files, source.areas, level) or_return
+	airports_add_taxiways(list, source.areas, taxiways)
+	leads := leads_load(files) or_return
+	airports_connect_aprons(list, source.areas, leads)
 	outlines := outlines_load(area, files) or_return
 	for &file in files { osm_close(&file) }
 	bare_ground(source.heights, outlines)
+	airports_smooth_ground(source.areas, source.heights)
 	airports_remove_buildings(source.areas, outlines) // only now, as they are in the heights
 	source.runways   = runways_fit(source.heights, list)
 	source.buildings = buildings_load(outlines, source.satellite, level)
@@ -239,8 +244,8 @@ region_tile :: proc(source: ^Region_Source, header: terrain.Header, tile: terrai
 	out.has_colors = tile_colors(source.satellite, source.cover, source.areas, tile, &out.colors)
 	coast_into_tile(&source.coast, header, tile, out)
 	roads_into_ground(source, header, tile, out)
+	airports_into_tile(source.areas, header, tile, out)
 	runways_into_tile(source.runways, header, tile, out)
-	airports_into_tile(source.areas, tile, out)
 	if tile in source.roads { out.roads = roads_sorted(source.roads[tile][:]) }
 	if tile in source.buildings { out.buildings = buildings_sorted(source.buildings[tile][:]) }
 	// A runway on a pier.

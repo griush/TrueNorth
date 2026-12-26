@@ -1,5 +1,6 @@
 package terrain_tool
 
+import "../../airports"
 import "../../earth"
 import "../../roads"
 import "../../terrain"
@@ -41,12 +42,31 @@ USUAL := [terrain.Road_Class]Usual{
 	.Residential = {2, 2.8, 0.5},
 	.Service     = {1, 3.5, 0},
 	.Track       = {1, 2.8, 0},
+	.Taxiway     = {},
 }
 
-// The type of a road from its tags, and if it's one that cars use.
-road_kind :: proc(tags: []Osm_Tag) -> (kind: terrain.Road_Kind, ok: bool) {
+Way_Kind :: struct {
+	using kind: terrain.Road_Kind,
+	taxi:       Taxi_Kind,
+}
+
+// Taxiways are connected like roads, but then they go to their airport and not into tiles. Their width is 0 if the map doesn't say it.
+Taxi_Kind :: struct {
+	name:    string,
+	is_lane: bool,
+	surface: airports.Surface,
+}
+
+Taxi_Line :: struct {
+	kind:      Way_Kind,
+	knots:     []roads.Knot, // on the map
+	junctions: []bool,
+}
+
+// The type of a road from its tags, and if it's one that cars or planes use.
+road_kind :: proc(tags: []Osm_Tag) -> (kind: Way_Kind, ok: bool) {
 	lanes, width := 0, 0.0
-	surface, grade: string
+	surface, grade, name: string
 	is_road, one_way, two_ways: bool
 	for tag in tags {
 		value := tag.value
@@ -69,6 +89,13 @@ road_kind :: proc(tags: []Osm_Tag) -> (kind: terrain.Road_Kind, ok: bool) {
 			case "track":                                        kind.class = .Track
 			case:                                                return // paths, and roads that aren't built yet
 			}
+		case "aeroway":
+			if value != "taxiway" && value != "taxilane" { return }
+			is_road = true
+			kind.class = .Taxiway
+			if value == "taxilane" { kind.taxi.is_lane = true }
+		case "taxiway", "taxiway:type": if value == "taxilane" { kind.taxi.is_lane = true }
+		case "ref":                     name = value
 		case "service":
 			if value == "parking_aisle" || value == "drive-through" { return } // these belong to a parking lot, which we don't have
 		case "area":
@@ -93,6 +120,15 @@ road_kind :: proc(tags: []Osm_Tag) -> (kind: terrain.Road_Kind, ok: bool) {
 		}
 	}
 	if !is_road { return }
+	if kind.class == .Taxiway {
+		kind.taxi.surface = surface_from(surface, 3000)
+		if kind.taxi.surface == .Grass { return } // there is grass already
+		clean, _ := strings.replace_all(name, "\t", " ", context.temp_allocator)
+		kind.taxi.name = strings.clone(clean)
+		kind.flags &= {.Bridge, .Tunnel}
+		kind.width  = u8(math.round(width * 4)) if width >= 4 && width <= airports.MAX_TAXIWAY_WIDTH else 0
+		return kind, true
+	}
 	if one_way || !two_ways && (kind.class == .Motorway || .Roundabout in kind.flags) { kind.flags += {.One_Way} }
 
 	switch surface {
@@ -130,25 +166,26 @@ Edge_End :: int
 
 @(private="file")
 Network :: struct {
-	ways:   []Osm_Way(terrain.Road_Kind),
+	ways:   []Osm_Way(Way_Kind),
 	places: [][2]f64,  // of each node, on a map where angles are right. The numbers of nodes in `ways` are indices here.
 	degree: []u8,      // how many pieces of road leave from each node
 	edges:  []Edge,
 	area:   terrain.Area,
 	mutex:  sync.Mutex, // for what is below
 	roads:  Roads,
+	taxiways: [dynamic]Taxi_Line,
 	points_before, points_after: int,
 	length: [terrain.Road_Class]f64, // m
 }
 
-roads_load :: proc(area: terrain.Area, files: []Osm_File, airport_areas: []Airport_Area, max_level: u8) -> (result: Roads, ok: bool) {
+roads_load :: proc(area: terrain.Area, files: []Osm_File, airport_areas: []Airport_Area, max_level: u8) -> (result: Roads, taxiways: []Taxi_Line, ok: bool) {
 	fmt.println("Connecting roads...")
 	n := Network{area = area}
-	ways: [dynamic]Osm_Way(terrain.Road_Kind)
+	ways: [dynamic]Osm_Way(Way_Kind)
 	ids:  []i64
 	{
 		for &file in files {
-			some, good := osm_ways(&file, terrain.Road_Kind, road_kind)
+			some, good := osm_ways(&file, Way_Kind, road_kind)
 			if !good {
 				print_broken(file.path)
 				return
@@ -156,8 +193,8 @@ roads_load :: proc(area: terrain.Area, files: []Osm_File, airport_areas: []Airpo
 			append(&ways, ..some)
 		}
 		// Roads that go from one file to another are in both.
-		slice.sort_by(ways[:], proc(a, b: Osm_Way(terrain.Road_Kind)) -> bool { return a.id < b.id })
-		n.ways = slice.unique_proc(ways[:], proc(a, b: Osm_Way(terrain.Road_Kind)) -> bool { return a.id == b.id })
+		slice.sort_by(ways[:], proc(a, b: Osm_Way(Way_Kind)) -> bool { return a.id < b.id })
+		n.ways = slice.unique_proc(ways[:], proc(a, b: Osm_Way(Way_Kind)) -> bool { return a.id == b.id })
 
 		all: [dynamic]i64
 		for way in n.ways { append(&all, ..way.nodes) }
@@ -193,7 +230,11 @@ roads_load :: proc(area: terrain.Area, files: []Osm_File, airport_areas: []Airpo
 	total := 0.0
 	for l in n.length { total += l }
 	fmt.printfln("%.0f km of roads: %d points became %d", total / 1000, n.points_before, n.points_after)
-	return n.roads, true
+	slice.sort_by(n.taxiways[:], proc(a, b: Taxi_Line) -> bool {
+		if a.knots[0].at != b.knots[0].at { return a.knots[0].at.x < b.knots[0].at.x if a.knots[0].at.x != b.knots[0].at.x else a.knots[0].at.y < b.knots[0].at.y }
+		return a.knots[1].at.x < b.knots[1].at.x if a.knots[1].at.x != b.knots[1].at.x else a.knots[1].at.y < b.knots[1].at.y
+	})
+	return n.roads, n.taxiways[:], true
 }
 
 @(private="file")
@@ -340,7 +381,7 @@ follow_edges :: proc(n: ^Network, max_level: u8) {
 @(private="file")
 Stretch :: struct {
 	point: int, // where it starts
-	kind:  terrain.Road_Kind,
+	kind:  Way_Kind,
 }
 
 @(private="file")
@@ -375,7 +416,9 @@ make_road :: proc(n: ^Network, steps: []Edge_End, closed: bool, max_level: u8) {
 		wanted := false
 		for s in stretches { wanted ||= s.kind.class < until || level == terrain.ROADS_LEVEL }
 		if !wanted { break }
-		knots := roads.fit(points[:], TOLERANCE[level], scale, closed, context.temp_allocator)
+		TAXIWAY_TOLERANCE :: 0.3 // there are lines on them
+		tolerance := TAXIWAY_TOLERANCE if stretches[0].kind.class == .Taxiway else TOLERANCE[level]
+		knots     := roads.fit(points[:], tolerance, scale, closed, context.temp_allocator)
 		if len(knots) < 2 { continue }
 
 		along := 0.0
@@ -389,7 +432,7 @@ make_road :: proc(n: ^Network, steps: []Edge_End, closed: bool, max_level: u8) {
 			length := 0.0
 			for a, i in some[:len(some) - 1] { length += roads.arc_length({a.at, some[i + 1].at, a.bend}) / scale }
 			if kind := stretches[s].kind; kind.class < until || level == terrain.ROADS_LEVEL {
-				put_in_tiles(n, some, junctions[:], kind, along, scale, level)
+				if kind.class == .Taxiway { add_taxiway(n, some, junctions[:], kind) } else { put_in_tiles(n, some, junctions[:], kind, along, scale, level) }
 				if level == terrain.ROADS_LEVEL {
 					sync.guard(&n.mutex)
 					n.length[kind.class] += length
@@ -405,9 +448,17 @@ make_road :: proc(n: ^Network, steps: []Edge_End, closed: bool, max_level: u8) {
 	n.points_before += len(points)
 }
 
+@(private="file")
+add_taxiway :: proc(n: ^Network, knots: []roads.Knot, junctions: []bool, kind: Way_Kind) {
+	line := Taxi_Line{kind, slice.clone(knots), make([]bool, len(knots))}
+	for k, i in knots { line.junctions[i] = k.source >= 0 && junctions[k.source] }
+	sync.guard(&n.mutex)
+	append(&n.taxiways, line)
+}
+
 // Adds a stretch of road to all tiles that it touches.
 @(private="file")
-put_in_tiles :: proc(n: ^Network, knots: []roads.Knot, junctions: []bool, kind: terrain.Road_Kind, along, scale: f64, level: u8) {
+put_in_tiles :: proc(n: ^Network, knots: []roads.Knot, junctions: []bool, kind: Way_Kind, along, scale: f64, level: u8) {
 	Part :: struct {
 		tile:  terrain.Tile,
 		first: int, // knots
@@ -417,7 +468,7 @@ put_in_tiles :: proc(n: ^Network, knots: []roads.Knot, junctions: []bool, kind: 
 	open  := make([dynamic]Part, context.temp_allocator)
 	tiles := make([dynamic]terrain.Tile, context.temp_allocator)
 
-	finish :: proc(n: ^Network, part: Part, knots: []roads.Knot, junctions: []bool, kind: terrain.Road_Kind) {
+	finish :: proc(n: ^Network, part: Part, knots: []roads.Knot, junctions: []bool, kind: Way_Kind) {
 		points := make([]terrain.Road_Point, part.last - part.first + 1)
 		for &p, i in points {
 			k  := knots[part.first + i]
@@ -431,7 +482,7 @@ put_in_tiles :: proc(n: ^Network, knots: []roads.Knot, junctions: []bool, kind: 
 		points[len(points) - 1].bend = 0
 		sync.guard(&n.mutex)
 		if part.tile not_in n.roads { n.roads[part.tile] = {} }
-		append(&n.roads[part.tile], terrain.Road{kind = kind, start = u32(part.start), points = points})
+		append(&n.roads[part.tile], terrain.Road{kind = kind.kind, start = u32(part.start), points = points})
 	}
 
 	tile_size := terrain.level_spacing(level) * terrain.QUADS

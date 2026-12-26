@@ -74,7 +74,6 @@ fit :: proc(points: []Point, tolerance: f64, scale: f64 = 1, closed := false, al
 
 // The points that matter: without the others, the line moves less than `tolerance`. People can't draw a perfectly straight line on a map, and
 // without this the curve would follow every small mistake. By Douglas and Peucker.
-@(private)
 simplify :: proc(points: []Point, tolerance: f64) -> (wanted: []bool) {
 	wanted = make([]bool, len(points), context.temp_allocator)
 	if len(points) == 0 { return }

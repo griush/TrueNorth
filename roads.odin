@@ -26,6 +26,7 @@ ROAD_COLORS := [terrain.Road_Class][3]f32{
 	.Residential = {0.7, 0.7, 0.7},
 	.Service     = {0.4, 0.4, 0.4},
 	.Track       = {0.35, 0.18, 0.06},
+	.Taxiway     = {}, // not in tiles
 }
 
 road_view_destroy :: proc(view: ^Road_View) {

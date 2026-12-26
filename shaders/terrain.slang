@@ -216,33 +216,6 @@ Ground_Cover cover_at(Frame_Constants *f, Varyings input, float2 dx, float2 dy) 
 	return cover;
 }
 
-// Puts the roads on top of the ground.
-void add_roads(Frame_Constants *f, Varyings input, Ground_Place on, inout Surface surface, inout float water, float town) {
-	float2    at   = constants.road_corner + input.at * constants.real_scale;
-	float     size = constants.real_scale / constants.quad; // `on` counts in quads of 19 m
-	Road_Here road = road_at(constants.roads, at, on.dx * size, on.dy * size, constants.real_scale == 1 ? input.change : 0);
-	if (road.cover == 0 && road.sides == 0) return;
-	Road_Look look = road_look(f, road, on.patches, input.relative);
-
-	// Next to it: a sidewalk in towns, and gravel elsewhere.
-	surface.color = lerp(surface.color, lerp(float3(0.13, 0.115, 0.085), float3(0.17, 0.165, 0.155), town), road.sides * 0.6);
-
-	// Its stones, if we are close enough to see them.
-	const uint MATERIALS[5] = { ASPHALTS, ASPHALTS, ASPHALTS, STONES, SOIL };
-	float3 color  = look.color, normal = normalize(input.normal);
-	float  close  = smoothstep(200, 100, length(input.relative));
-	if (close > 0) {
-		Ground_Sample s = sample_material(f, MATERIALS[look.surface], on.origin, on.at, on.dx, on.dy);
-		color *= lerp(1, s.color, close);
-		normal = normalize(normal - (on.axis_x * s.slope.x + on.axis_y * s.slope.y) * close * 0.7);
-	}
-	surface.color     = lerp(surface.color, color, road.cover);
-	surface.normal    = normalize(lerp(surface.normal, normal, road.cover));
-	surface.roughness = look.roughness;
-	surface.shine     = road.cover;
-	water *= 1 - road.cover;
-}
-
 // Lamps at random places, one in each square of this many quads, or less where a place isn't as `bright` as a city. That is also the average.
 float3 lamps_in_squares(float2 at, float size, uint seed, float bright) {
 	const float WIDTH = 0.065; // of the light around each, compared to the square
@@ -337,7 +310,11 @@ float4 fragment_main(Varyings input) : SV_Target {
 		color *= lerp(1, 0.5, smoothstep(1.6, 0.4, input.height) * smoothstep(12, 6, input.shore) * input.cliff);
 
 		Surface surface = { color, normal, 1, 0 };
-		if (constants.roads != nullptr) { add_roads(f, input, on, surface, water, dot(cover.amounts, float4(cover.types == TOWN))); }
+		if (constants.roads != nullptr) {
+			float size = constants.real_scale / constants.quad; // `on` counts in quads of 19 m
+			Paved_Here paved = paved_at(constants.roads, constants.road_corner + input.at * constants.real_scale, on.dx * size, on.dy * size, constants.real_scale == 1 ? input.change : 0);
+			add_roads(f, paved, normalize(input.normal), on, surface, water, town);
+		}
 		light = surface_light(f, surface, input.relative);
 		// Where we have no streets, there are only the lights that a satellite saw. Up close those are too blurry, so we make up lamps.
 		float dark = lamps_on(f, on.up, 0.5);

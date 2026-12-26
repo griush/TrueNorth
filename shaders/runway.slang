@@ -11,6 +11,8 @@ import atmosphere;
 import noise;
 import screen;
 import ground_material;
+import ground_color;
+import road_surface;
 
 // Must match runways.odin.
 struct Runway_Point {
@@ -33,11 +35,12 @@ struct Runway_Constants {
 	float2           other_start;     // x is along, and y across
 	float2           other_direction;
 	float2           other_size;
+	Road_Tile       *pavement; // what is next to it, or null. See pavement_for_runway.
 };
 [[vk::push_constant]] ConstantBuffer<Runway_Constants> constants;
 
 // As in airports/airports.odin.
-static const float SLOPE_WIDTH = 6, SLOPE_DROP = 0.6;
+static const float SLOPE_WIDTH = 12, SLOPE_DROP = 0.6;
 static const uint  SLOPES = 0, SURFACE = 1, CROSSING = 2;
 static const uint  ASPHALT = 0, CONCRETE = 1, GRASS = 2, GRAVEL = 3;
 
@@ -258,10 +261,29 @@ float4 fragment_main(Varyings input) : SV_Target {
 	const float QUAD = 19.09; // m, see ground_material.slang
 	const uint  MATERIALS[5] = { ASPHALTS, ASPHALTS, GRASSES, STONES, SOIL };
 	Ground_Sample s = sample_material(f, slope ? GRASSES : MATERIALS[min(constants.surface, 4)], 0, at / QUAD, ddx(at) / QUAD, ddy(at) / QUAD);
+	// From the middle of the slope on, the terrain is higher. There our grass ends, a bit more ragged than a straight line.
+	if (slope && outside > SLOPE_WIDTH / 2 * (0.55 + 0.45 * saturate(s.height + spots * 0.5))) discard;
 	float3 along  = cross(constants.up, constants.across);
 	float3 normal = normalize(constants.up - constants.across * s.slope.x - along * s.slope.y);
 
 	Surface surface = { color * s.color, normal, constants.surface <= CONCRETE ? 0.55 : 0.9, slope ? 0 : 1 };
+	if (slope && constants.pavement != nullptr) {
+		const float QUADS = 256;
+		float size = long + 2 * (SLOPE_WIDTH + 2); // of its square map
+		Ground_Place on;
+		on.relative = input.relative;
+		on.origin   = 0;
+		on.at       = at / QUAD;
+		on.dx       = ddx(at) / QUAD;
+		on.dy       = ddy(at) / QUAD;
+		on.axis_x   = constants.across;
+		on.axis_y   = along;
+		on.up       = constants.up;
+		on.patches  = ground_noise(f, input.relative, 1024);
+		float water = 0;
+		Paved_Here paved = paved_at(constants.pavement, (at + float2(size / 2, SLOPE_WIDTH + 2)) / size * QUADS, ddx(at) / size * QUADS, ddy(at) / size * QUADS, 0);
+		add_roads(f, paved, constants.up, on, surface, water, 0);
+	}
 	float4 light = surface_light(f, surface, input.relative);
 	return stored(f, through_air(air_until(f, input.relative), light));
 }

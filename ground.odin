@@ -310,10 +310,7 @@ ground_upload :: proc(ground: ^Ground, frame: gpu.Frame) {
 				slot.roads = space
 				here := bytes[UPLOADS_SIZE + sent:][:space.size]
 				copy(here, from.roads)
-				tile    := (^Road_Tile)(raw_data(here))
-				address := gpu.buffer_address(ground.device, ground.memory.buffer) + gpu.Address(space.offset)
-				tile.arcs  += address
-				tile.lists += address
+				road_tile_place(here, gpu.buffer_address(ground.device, ground.memory.buffer) + gpu.Address(space.offset))
 				gpu.cmd_copy_buffer(frame.cmd, buffer, UPLOADS_SIZE + sent, ground.memory.buffer, space.offset, space.size)
 				sent += space.size
 			}

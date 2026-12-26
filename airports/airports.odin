@@ -7,10 +7,13 @@ They are stored as lines of text, with a tab between values. An airport comes be
 	B  latitude  longitude  latitude  longitude  ...
 	R  name  name of the other end  latitude  longitude  latitude  longitude  width  surface  displaced  displaced  [heights]
 	L  kind  colors  along  across  along  across  count  candela  [angle]
+	T  name  width  surface  way or lane  latitude  longitude  bend  junction  latitude  longitude  bend  junction  ...
+	P  surface  latitude  longitude  latitude  longitude  ...
+	H  latitude  longitude  latitude  longitude  ...
 	N  kind  code  name  frequency  latitude  longitude
 
 Places are in degrees, and everything else is in meters. Only detailed terrain has more than A and R, and heights of runways. For lights, see
-`Light_Row`. N are radio beacons, which belong to no airport.
+`Light_Row`. T are taxiways, P aprons, and H holes in the last apron. N are radio beacons, which belong to no airport.
 */
 package airports
 
@@ -29,6 +32,8 @@ Airport :: struct {
 	location: earth.Location, // the height is 0
 	runways:  []Runway,
 	areas:    [][]earth.Location, // outlines of the ground that belongs to it. Can be empty.
+	taxiways: []Taxiway,
+	aprons:   []Apron,
 }
 
 Runway :: struct {
@@ -63,17 +68,23 @@ parse :: proc(text: string, allocator := context.allocator) -> []Airport {
 	runways  := make([dynamic]Runway, context.temp_allocator) // of the last airport
 	areas    := make([dynamic][]earth.Location, context.temp_allocator)
 	lights   := make([dynamic]Light_Row, context.temp_allocator) // of the last runway
+	taxiways := make([dynamic]Taxiway, context.temp_allocator)
+	rings    := make([dynamic]Ring, context.temp_allocator) // of aprons
 	finish_runway :: proc(runways: [dynamic]Runway, lights: ^[dynamic]Light_Row, allocator := context.allocator) {
 		if len(runways) > 0 && len(lights) > 0 { runways[len(runways) - 1].lights = slice.clone(lights[:], allocator) }
 		clear(lights)
 	}
-	finish :: proc(airports: [dynamic]Airport, runways: ^[dynamic]Runway, areas: ^[dynamic][]earth.Location, allocator := context.allocator) {
-		if len(airports) > 0 {
-			airports[len(airports) - 1].runways = slice.clone(runways[:], allocator)
-			airports[len(airports) - 1].areas   = slice.clone(areas[:], allocator)
-		}
-		clear(runways)
-		clear(areas)
+	finish :: proc(
+		airports: [dynamic]Airport, runways: ^[dynamic]Runway, areas: ^[dynamic][]earth.Location, taxiways: ^[dynamic]Taxiway, rings: ^[dynamic]Ring,
+		allocator := context.allocator,
+	) {
+		if len(airports) == 0 { return }
+		a := &airports[len(airports) - 1]
+		a.runways  = clone_all(runways, allocator)
+		a.areas    = clone_all(areas, allocator)
+		a.taxiways = clone_all(taxiways, allocator)
+		a.aprons   = aprons_from_rings(rings[:], allocator)
+		clear(rings)
 	}
 
 	text := text
@@ -84,7 +95,7 @@ parse :: proc(text: string, allocator := context.allocator) -> []Airport {
 		case "A":
 			airport := parse_airport(&rest) or_continue
 			finish_runway(runways, &lights, allocator)
-			finish(airports, &runways, &areas, allocator)
+			finish(airports, &runways, &areas, &taxiways, &rings, allocator)
 			append(&airports, airport)
 		case "B":
 			if len(airports) == 0 { continue }
@@ -101,10 +112,23 @@ parse :: proc(text: string, allocator := context.allocator) -> []Airport {
 		case "L":
 			row := parse_lights(&rest) or_continue
 			if len(runways) > 0 { append(&lights, row) }
+		case "T":
+			if len(airports) == 0 { continue }
+			taxiway := parse_taxiway(&rest, allocator) or_continue
+			append(&taxiways, taxiway)
+		case "P":
+			if len(airports) == 0 { continue }
+			surface := parse_surface(&rest) or_continue
+			points  := parse_area(rest, allocator) or_continue
+			append(&rings, Ring{surface, false, points})
+		case "H":
+			if len(rings) == 0 { continue }
+			points := parse_area(rest, allocator) or_continue
+			append(&rings, Ring{is_hole = true, points = points})
 		}
 	}
 	finish_runway(runways, &lights, allocator)
-	finish(airports, &runways, &areas, allocator)
+	finish(airports, &runways, &areas, &taxiways, &rings, allocator)
 	return airports[:]
 }
 
@@ -118,6 +142,7 @@ destroy :: proc(airports: []Airport, allocator := context.allocator) {
 		for area in a.areas { delete(area, allocator) }
 		delete(a.runways, allocator)
 		delete(a.areas, allocator)
+		pavement_destroy(a, allocator)
 	}
 	delete(airports, allocator)
 }
@@ -212,6 +237,7 @@ write :: proc(b: ^strings.Builder, airport: Airport) {
 		strings.write_byte(b, '\n')
 		for row in r.lights { write_lights(b, row) }
 	}
+	write_pavement(b, airport)
 }
 
 // ---- Shape
@@ -237,7 +263,7 @@ The terrain below a runway is this much lower, so that it never sticks through. 
 the terrain, for wheels that miss it.
 */
 ABOVE_TERRAIN :: 0.3 // m
-SLOPE_WIDTH   :: 6.0 // m
+SLOPE_WIDTH   :: 12.0 // m. Taxiways also go up here, so it can't be steep.
 SLOPE_DROP    :: 0.6 // m, at the end of the slope
 
 shape_make :: proc(r: Runway) -> (s: Shape) {

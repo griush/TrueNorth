@@ -24,9 +24,10 @@ The sea is exactly at height 0, and land never is, as some land is lower than th
 */
 
 MAGIC   :: [4]u8{'F', 'S', 'T', 'R'}
-VERSION :: 7 // increase with every change of the format
+VERSION :: 8 // increase with every change of the format
 
-// Version 1 only had heights, version 2 had no airports, version 3 no shore, version 4 no colors, version 5 no roads, and version 6 no buildings. They are the same otherwise.
+// Version 1 only had heights, version 2 had no airports, version 3 no shore, version 4 no colors, version 5 no roads,
+// version 6 no buildings, and version 7 no taxiways and aprons in its airports. They are the same otherwise.
 OLDEST_VERSION :: 1
 
 Header :: struct #packed {

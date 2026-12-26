@@ -63,7 +63,7 @@ ground_load :: proc(owner: rawptr, index: int) {
 	roads: []terrain.Road
 	if err == nil { roads, err = ground_read_roads(ground, slot.tile) }
 	if err == nil {
-		room.roads = road_tile_make(slot.tile, roads)
+		room.roads = road_tile_make(slot.tile, roads, ground.airports.pavements[:])
 		err        = ground_read_buildings(ground, slot, room, roads)
 	}
 	ground.heights[index] = room.tile.heights
