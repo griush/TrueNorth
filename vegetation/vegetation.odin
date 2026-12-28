@@ -5,23 +5,23 @@ import "core:strconv"
 import "core:strings"
 
 /*
-Which plants grow where. Models of plants have tags, such as "cold", and areas of the Earth do too. A plant can be where they have one in common.
-So a new plant, from anybody, only needs the right tags. The areas are in assets/earth/plants.txt, which explains itself.
+Species distribution. Plant models and geographic areas both have tags, and a plant occurs in areas with at least one common tag. New models
+therefore only need appropriate tags. The areas are defined in assets/earth/plants.txt, which documents its format.
 */
 Area :: struct {
 	ground:                   Ground,
 	south, north, west, east: f64, // degrees
-	low, high:                f64, // m above the sea
+	low, high:                f64, // m MSL
 	chance:                   f64,
-	tags:                     string, // with spaces in between
+	tags:                     string, // space-separated
 }
 
 Ground :: enum { Forest, Town }
 
-EDGE        :: 1.0   // degrees, how far areas change into each other
+EDGE        :: 1.0   // degrees, width of the transition between areas
 EDGE_HEIGHT :: 200.0 // m
 
-// The tags are parts of `text`, which must stay. If a line is wrong, `wrong_line` is its number, from 1.
+// Tags are views into `text`. On a syntax error, `wrong_line` is its line number, from 1.
 @(require_results)
 parse :: proc(text: string, allocator := context.allocator) -> (areas: []Area, wrong_line: int) {
 	list := make([dynamic]Area, allocator)
@@ -58,13 +58,13 @@ parse :: proc(text: string, allocator := context.allocator) -> (areas: []Area, w
 	return list[:], 0
 }
 
-// How much a place belongs to an area, from 0 to 1, at a height where it does. In degrees.
+// Horizontal weight of an area at a location in degrees, 0 to 1.
 @(require_results)
 amount :: proc(area: Area, latitude, longitude: f64) -> f64 {
 	return between(latitude, area.south, area.north, EDGE) * (1 if area.east - area.west >= 360 else between(longitude, area.west, area.east, EDGE))
 }
 
-// 0.5 at `low` and `high`, and 1 between them.
+// Elevation weight: 0.5 at `low` and `high`, 1 in between.
 @(require_results)
 between :: proc(value, low, high, edge: f64) -> f64 {
 	return clamp((value - low) / edge + 0.5, 0, 1) * clamp((high - value) / edge + 0.5, 0, 1)
@@ -77,7 +77,7 @@ has_tag :: proc(tags, tag: string) -> bool {
 	return false
 }
 
-// Do they have one in common?
+// Whether the tag sets intersect.
 @(require_results)
 matches :: proc(a, b: string) -> bool {
 	a := a
@@ -85,12 +85,12 @@ matches :: proc(a, b: string) -> bool {
 	return false
 }
 
-// How common a plant with these tags is at a place, compared to others. 0 if it doesn't grow there. The shader of forests does the same.
+// Relative abundance of a plant with these tags at a location, or 0 if it doesn't occur. The forest shader implements the same function.
 @(require_results)
 chance :: proc(areas: []Area, ground: Ground, tags: string, latitude, longitude, height: f64) -> (sum: f64) {
 	for a in areas {
 		if a.ground != ground || !matches(a.tags, tags) { continue }
-		low := a.low if a.low > 0 else -1000 // everything below, too
+		low := a.low if a.low > 0 else -1000 // no lower limit
 		sum += a.chance * amount(a, latitude, longitude) * between(height, low, a.high, EDGE_HEIGHT)
 	}
 	return

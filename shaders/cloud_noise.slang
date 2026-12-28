@@ -1,14 +1,14 @@
 /*
-Makes the noise for the clouds, once at the start. Two kinds together look like real clouds:
+Generates the cloud noise textures at startup, as a combination of two types:
 
-	- Gradient noise ("Perlin"): smooth random waves.
-	- Cells ("Worley"): random points, and how far the nearest one is. Upside down, that looks like cauliflower.
+	- Gradient noise (Perlin).
+	- Cellular noise (Worley): the distance to the nearest feature point. Inverted, it resembles cumulus.
 
-Both have to repeat without a visible edge, so the last cell is a neighbor of the first.
+Both are periodic, so the textures tile seamlessly.
 */
 
 struct Noise_Constants {
-	uint *shape;  // SHAPE_SIZE³ bytes, 4 in each uint
+	uint *shape;  // SHAPE_SIZE³ bytes, 4 per uint
 	uint *detail;
 };
 [[vk::push_constant]] ConstantBuffer<Noise_Constants> constants;
@@ -17,7 +17,7 @@ struct Noise_Constants {
 static const uint SHAPE_SIZE  = 128;
 static const uint DETAIL_SIZE = 64;
 
-uint3 scramble(uint3 v) { // "pcg3d", by Mark Jarzynski and Marc Olano
+uint3 scramble(uint3 v) { // pcg3d, by Mark Jarzynski and Marc Olano
 	v = v * 1664525u + 1013904223u;
 	v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
 	v ^= v >> 16;
@@ -25,7 +25,7 @@ uint3 scramble(uint3 v) { // "pcg3d", by Mark Jarzynski and Marc Olano
 	return v;
 }
 
-// Three random numbers from 0 to 1, for a corner of a grid that repeats after `cells`.
+// Three random numbers from 0 to 1 for a lattice point, with a period of `cells`.
 float3 random3(int3 corner, int cells, uint seed) {
 	return float3(scramble(uint3((corner + cells) % cells) + seed * 71u) & 0xFFFFFF) / 16777216.0;
 }
@@ -40,10 +40,10 @@ float gradient_noise(float3 place, int cells, uint seed) {
 		float3 w = lerp(1 - s, s, float3(o));
 		sum += dot(g, t - o) * w.x * w.y * w.z;
 	}
-	return sum; // about -0.7 to 0.7
+	return sum; // range of about -0.7 to 0.7
 }
 
-// 1 at the points, 0 far from them.
+// 1 at the feature points, decreasing to 0 with distance.
 float cells_noise(float3 place, int cells, uint seed) {
 	float3 p = place * cells, corner = floor(p), t = p - corner;
 	float  nearest = 1;

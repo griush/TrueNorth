@@ -4,19 +4,18 @@ import frame;
 import bindless;
 
 /*
-Random but smooth patches, fixed to the ground. Every corner of a grid of cubes gets a random number, and
-between corners we mix them. One grid looks like blurry blocks, so we add up several, each with cubes of a
-quarter of the size and less influence. Together those look natural, like clouds.
+World-space value noise with several octaves: random values at the points of a cubic lattice, with smooth interpolation. Each octave has a quarter of the
+cell size, and a lower amplitude.
 
-The random numbers are in a small 3D texture that repeats, as the GPU can mix the 8 corners of a cube faster than we can.
+The random values are stored in a small periodic 3D texture, so that trilinear interpolation is done in hardware.
 */
 
-// The noise repeats after this many meters, as positions on the Earth are too large to be precise in f32.
-// Must match NOISE_PERIOD in scene.odin, and be a multiple of all cube sizes.
+// m, period of the noise, as Earth-scale positions exceed the precision of f32. Must match NOISE_PERIOD in scene.odin, and be a multiple of all cell
+// sizes.
 static const int PERIOD = 131072;
-static const int NOISE_SIZE = 128; // cubes, in each direction
+static const int NOISE_SIZE = 128; // cells per axis
 
-// Any mess of multiplications and shifts will do, as long as the result looks random. From 0 to 1.
+// Integer hash, 0 to 1.
 public float random(int3 corner) {
 	uint h = uint(corner.x) * 0x8DA6B343u + uint(corner.y) * 0xD8163841u + uint(corner.z) * 0xCB1AB31Fu;
 	h = (h ^ (h >> 15)) * 0x2C1B3C6Du;
@@ -28,26 +27,25 @@ float blocks(Frame_Constants *f, float3 position, int size) {
 	float3 p      = position / size;
 	float3 corner = floor(p);
 	float3 t      = p - corner;
-	t = t * t * (3 - 2 * t); // no visible edges between cubes
+	t = t * t * (3 - 2 * t); // smoothstep, for a continuous derivative
 	return sample_volume(f->noise, Sampler.Linear_Repeat, (corner + t + 0.5) / NOISE_SIZE, 0).x;
 }
 
-// From -1 to 1: only the largest patches of `ground_noise`, for bending straight lines.
+// From -1 to 1: only the lowest octave of `ground_noise`, for domain warping.
 public float ground_waves(Frame_Constants *f, float3 relative, int size) {
 	return blocks(f, f->noise_offset + relative, size) * 2 - 1;
 }
 
 /*
-From about -1 to 1, 0 on average. The largest patches are `size` meters: 4096, 1024, 256...
-`relative` is the position relative to the camera.
+About -1 to 1, with zero mean. `size` is the cell size of the lowest octave in meters: 4096, 1024, 256... `relative` is camera-relative.
 */
 public float ground_noise(Frame_Constants *f, float3 relative, int size) {
-	float pixel    = length(relative) * 2 * length(f->up) / f->screen_height; // its size in meters
+	float pixel    = length(relative) * 2 * length(f->up) / f->screen_height; // m, pixel footprint
 	float3 position = f->noise_offset + relative;
 
 	float sum = 0, influence = 1;
 	for (int i = 0; i < 4 && size >= 4; i++) {
-		// Patches smaller than a pixel would flicker, and we can't see them anyway.
+		// Octaves below the pixel footprint are omitted, to prevent aliasing.
 		float visible = saturate(2 - 4 * pixel / size);
 		if (visible == 0) { break; }
 		sum += (blocks(f, position, size) * 2 - 1) * influence * visible;

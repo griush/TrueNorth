@@ -3,22 +3,20 @@ package weather
 import "core:math"
 
 /*
-Where there is snow on the ground: above which height, for any place. It has two parts:
+Snow line elevation for any location. It has two components:
 
-	Old snow:   piles up during the whole winter and melts during the summer. That follows from the climate, and only moves a bit with
-	            how warm the last days were.
-	Fresh snow: we look at the weather of the last days, one after the other. Fronts bring snow where it's cold enough, and it melts
-	            again where it isn't.
+	Seasonal snowpack: accumulates in winter and melts in summer. Follows climatology, with a small correction for the recent temperature.
+	Fresh snow:        a degree-day model integrated over the weather of the last days, with accumulation in fronts and melt above 0 °C.
 */
 Snow :: struct {
-	turn: int, // number of the last STEP that is in it
-	past: [STEPS]Planet, // the oldest first
+	turn: int, // index of the last STEP included
+	past: [STEPS]Planet, // oldest first
 }
 
 @(private) STEP  :: 43200 // s
-@(private) STEPS :: 20    // so 10 days
+@(private) STEPS :: 20    // 10 days in total
 
-LAPSE :: 0.0065 // K/m, how much colder it gets with height
+LAPSE :: 0.0065 // K/m, temperature lapse rate
 
 snow_turn :: proc(time: f64) -> int { return int(math.floor(time / STEP)) }
 
@@ -27,43 +25,42 @@ snow_make :: proc(s: ^Snow, time: f64) {
 	for &p, i in s.past { p = planet_make(f64(s.turn - STEPS + 1 + i) * STEP) }
 }
 
-// From 1, when there is most snow in the north, to -1, when there is most in the south. That is about 6 weeks
-// after the shortest day, as snow piles up during the whole winter.
+// 1 at the maximum snowpack in the north, -1 at that in the south, about 6 weeks after the winter solstice due to accumulation.
 snow_season :: proc(time: f64) -> f64 {
-	FEBRUARY_5TH :: 35 * DAY // since January 1st, 1970
+	FEBRUARY_5TH :: 35 * DAY // Unix time
 	return math.cos((time - FEBRUARY_5TH) / (365.2425 * DAY) * math.TAU)
 }
 
 /*
-The height in m where snow starts in a normal year. A simple model, with numbers chosen to match real mountains:
+Climatological snow line in m. An empirical model, fitted to reference values:
 
-	Pyrenees   (43 N):  1600 m in February, and only the highest summits in August
+	Pyrenees   (43 N):  1600 m in February, only the highest summits in August
 	Alps       (47 N):  1000 m in February, 3200 m in August
-	Svalbard   (78 N):  down to the sea in February, 700 m in August
-	Kilimanjaro (3 S):  4600 m, all year
+	Svalbard   (78 N):  sea level in February, 700 m in August
+	Kilimanjaro (3 S):  4600 m year-round
 */
 @(private)
 old_snow_line :: proc(at: [3]f64, season: f64) -> f64 {
-	// Snow takes long to pile up and melt, so this swings less than the air does.
+	// Lower amplitude than air temperature, due to the inertia of accumulation and melt.
 	temperature := 30 - 36 * math.pow(abs(at.z), 2.5) - 9 * at.z * season
 
-	// Snow also has to fall. Around 25 degrees from the equator it's dry: that's where most deserts are. In
-	// summer this belt is closer to the pole, and reaches the Mediterranean.
+	// Lack of precipitation raises the snow line in the subtropics, around 25 degrees. In summer this band shifts poleward, and includes the
+	// Mediterranean.
 	latitude := math.to_degrees(math.asin(min(abs(at.z), 1)))
 	winter   := season if at.z > 0 else -season
 	return temperature / LAPSE + 1500 * bell((latitude - (25 - 5 * winter)) / 9)
 }
 
-// In m above the sea. It can be below 0: then there is snow everywhere.
+// m MSL. Negative values correspond to snow at all elevations.
 snow_line :: proc(s: ^Snow, at: [3]f64) -> f64 {
 	LEVELS :: 16
-	HEIGHT :: 250.0 // m between them
-	MELTS  :: 4.0   // mm of water, for each day and degree above 0
-	FRONT  :: 14.0  // mm of water that falls from one in a day
+	HEIGHT :: 250.0 // m, elevation step
+	MELTS  :: 4.0   // mm water equivalent per degree-day above 0 °C
+	FRONT  :: 14.0  // mm of precipitation per day in a front
 	SHOWER :: 4.0
-	ENOUGH :: 3.0   // mm of water, or about 3 cm of snow, to hide the grass
+	ENOUGH :: 3.0   // mm water equivalent, about 3 cm of snow, for full ground coverage
 
-	depths: [LEVELS]f64 // mm of water
+	depths: [LEVELS]f64 // mm water equivalent
 	warmer: f64
 	for &p in s.past {
 		fronts := fronts_at(&p, at)
@@ -72,7 +69,7 @@ snow_line :: proc(s: ^Snow, at: [3]f64) -> f64 {
 		ground := climate(at, p.season) + fronts.warm_side
 		for &d, i in depths {
 			t := ground - LAPSE * HEIGHT * f64(i)
-			d += falls * (1 - math.smoothstep(0.0, 2.0, t)) // between those, it's a mix of rain and snow
+			d += falls * (1 - math.smoothstep(0.0, 2.0, t)) // mixed precipitation in between
 			d  = max(d - MELTS * max(t, 0) * STEP / DAY, 0)
 		}
 	}

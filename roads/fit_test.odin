@@ -11,7 +11,7 @@ curve_distance :: proc(knots: []Knot, p: [2]f64) -> f64 {
 	return best
 }
 
-// The largest change of direction where two arcs meet, in degrees.
+// Maximum tangent discontinuity between adjacent arcs, in degrees.
 @(private="file")
 sharpest :: proc(knots: []Knot) -> (most: f64) {
 	for i in 1..<len(knots) - 1 {
@@ -65,7 +65,7 @@ straight_road_and_corner :: proc(t: ^testing.T) {
 	defer delete(knots)
 	testing.expectf(t, len(knots) <= 5, "%d knots", len(knots))
 	testing.expect(t, sharpest(knots) < 4.1)
-	testing.expect(t, curve_distance(knots, {200, 0}) < 3) // it goes around the corner
+	testing.expect(t, curve_distance(knots, {200, 0}) < 3) // follows the corner
 	testing.expect(t, curve_distance(knots, {190, 0}) < 0.5 && curve_distance(knots, {200, 10}) < 0.5)
 	testing.expect(t, curve_distance(knots, {100, 0}) < 0.5)
 }
@@ -73,7 +73,7 @@ straight_road_and_corner :: proc(t: ^testing.T) {
 @(test)
 mountain_road :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	// Curves to both sides that get sharper, with points every 8 m as people draw them, on a map where a meter is 1.35 units.
+	// An S-curve with increasing curvature, sampled every 8 m, at a scale of 1.35 units per meter.
 	SCALE :: 1.35
 	points: [dynamic]Point
 	defer delete(points)

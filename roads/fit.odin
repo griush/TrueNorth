@@ -1,11 +1,10 @@
 /*
-Turns the points of a road into smooth curves.
+Fits smooth curves to road polylines.
 
-Maps store a road as many points with straight lines between them, which looks jagged from close up. Real roads are mostly straight lines and
-arcs of circles, so we look for the fewest arcs that stay close to the points. An arc also has a simple formula for how far something is from
-it, which is what a shader needs to draw a road.
+OpenStreetMap stores roads as polylines, which are visibly faceted at close range. Real alignments consist mostly of straight lines and circular arcs, so
+this finds a minimal sequence of arcs within a tolerance. Arcs also have a closed-form distance function, as required by the shader.
 
-This works on any flat map where angles are right, such as Mercator, and doesn't care about the size of its units.
+Works in any conformal projection, such as Mercator, independently of its scale.
 */
 package roads
 
@@ -14,32 +13,32 @@ import "core:math/linalg"
 
 Point :: struct {
 	at:    [2]f64,
-	fixed: bool, // the curve must go exactly through it, such as at a junction
+	fixed: bool, // the curve must interpolate this point, such as a junction
 }
 
-// The curve goes from one of these to the next, with an arc in between.
+// Adjacent knots are connected by an arc.
 Knot :: struct {
 	at:     [2]f64,
-	bend:   f64, // of the arc that starts here: the tangent of a quarter of its angle. 0 is straight, positive turns left, and 1 is half a circle.
-	source: int, // which point it is, if that was fixed, or -1
+	bend:   f64, // curvature of the arc that starts here: tangent of a quarter of its angle. 0 is straight, positive turns left, and 1 is a semicircle.
+	source: int, // index of the source point if it was fixed, or -1
 }
 
-// What we know about the points before looking for arcs.
+// Tangent estimates, computed before fitting.
 @(private)
 Corner :: struct {
 	at:       [2]f64,
-	in_, out: [2]f64, // directions of the curve before and after it. The same if it's smooth.
+	in_, out: [2]f64, // incoming and outgoing tangents. Equal if the curve is smooth.
 	source:   int,    // as in Knot
-	between:  [2]f64, // in the middle between this and the next one, on the curve
-	length:   f64,    // of the curve until the next one
+	between:  [2]f64, // curve midpoint between this point and the next
+	length:   f64,    // arc length up to the next point
 }
 
 @(private) LONGEST_ARC :: 150 * math.RAD_PER_DEG
-@(private) SHARP       :: 50 * math.RAD_PER_DEG // a turn like this in one point is a corner, not a curve
+@(private) SHARP       :: 50 * math.RAD_PER_DEG // turns above this angle at a single point are corners
 
 /*
-The curve is never much further than `tolerance` from a smooth line through the points. `scale` is how many units a meter is, for sizes that
-depend on real roads. For a `closed` road, the first and the last point are the same place.
+The deviation from a smooth curve through the points is limited to approximately `tolerance`. `scale` is the number of units per meter, for thresholds
+based on real road geometry. A `closed` road has identical first and last points.
 */
 fit :: proc(points: []Point, tolerance: f64, scale: f64 = 1, closed := false, allocator := context.allocator) -> []Knot {
 	corners := smooth_corners(points, simplify(points, tolerance * scale * 0.6), scale, closed)
@@ -72,8 +71,7 @@ fit :: proc(points: []Point, tolerance: f64, scale: f64 = 1, closed := false, al
 	return knots[:]
 }
 
-// The points that matter: without the others, the line moves less than `tolerance`. People can't draw a perfectly straight line on a map, and
-// without this the curve would follow every small mistake. By Douglas and Peucker.
+// Douglas-Peucker simplification with `tolerance`. Removes digitization noise, which the curve would otherwise reproduce.
 simplify :: proc(points: []Point, tolerance: f64) -> (wanted: []bool) {
 	wanted = make([]bool, len(points), context.temp_allocator)
 	if len(points) == 0 { return }
@@ -99,26 +97,26 @@ simplify :: proc(points: []Point, tolerance: f64) -> (wanted: []bool) {
 }
 
 /*
-How the curve goes through each point, or around it:
-	- in a curve with several points, it goes through all of them
-	- a single bend between two straight lines becomes round, so the curve doesn't touch the point itself
-	- a single bend that is fixed stays sharp
+Determines tangents by the local context:
+	- in a curve with several points, all are interpolated
+	- an isolated bend between straight segments is rounded, without passing through the point
+	- an isolated bend at a fixed point remains sharp
 */
 @(private)
 smooth_corners :: proc(points: []Point, wanted: []bool, scale: f64, closed: bool) -> []Corner {
 	Place :: struct {
 		using point: Point,
 		source:      int,
-		direction:   [2]f64, // to the next one
+		direction:   [2]f64, // towards the next point
 		length:      f64,
-		turn:        f64,    // here, in radians. Positive is to the left.
+		turn:        f64,    // radians, positive is left
 		curve:       bool,
 	}
 	places := make([dynamic]Place, 0, len(points), context.temp_allocator)
 	for p, i in points {
 		if !wanted[i] { continue }
 		if n := len(places); n > 0 && linalg.distance(places[n - 1].at, p.at) < 0.3 * scale {
-			// Two points in the same place have no direction.
+			// Coincident points have no direction.
 			if !p.fixed { continue }
 			if !places[n - 1].fixed { pop(&places) } else if places[n - 1].at == p.at { continue }
 		}
@@ -137,11 +135,11 @@ smooth_corners :: proc(points: []Point, wanted: []bool, scale: f64, closed: bool
 		places[i].turn = angle_between(places[i - 1 if i > 0 else n - 2].direction, places[i if i < n - 1 else 0].direction)
 	}
 
-	// Is the bend here a part of the same curve as the next one?
+	// Whether this bend and the next one belong to the same curve.
 	same_curve :: proc(a, b: Place, scale: f64) -> bool {
 		if a.turn * b.turn <= 0 || max(abs(a.turn), abs(b.turn)) > SHARP { return false }
 		if max(abs(a.turn), abs(b.turn)) > 4 * min(abs(a.turn), abs(b.turn)) { return false }
-		return (abs(a.turn) + abs(b.turn)) / 2 * a.length / 8 < 3 * scale // or a curve would go too far away from the line
+		return (abs(a.turn) + abs(b.turn)) / 2 * a.length / 8 < 3 * scale // limits the deviation from the polyline
 	}
 	for i in 0..<n - 1 {
 		if same_curve(places[i], places[i + 1], scale) { places[i].curve, places[i + 1].curve = true, true }
@@ -159,14 +157,14 @@ smooth_corners :: proc(points: []Point, wanted: []bool, scale: f64, closed: bool
 		next := p if i < n - 1 else places[0]
 		switch {
 		case p.curve:
-			// Long lines are usually straight parts of the road, so they decide more about the direction.
+			// Weighted by segment length, as long segments are usually straight.
 			direction := linalg.normalize(before.direction * before.length + next.direction * next.length)
 			append(&corners, Corner{at = p.at, in_ = direction, out = direction, source = p.source})
 		case p.fixed || is_end || abs(p.turn) < 1e-6:
 			append(&corners, Corner{at = p.at, in_ = before.direction, out = next.direction, source = p.source})
 		case:
-			// As round as possible without going too far from the point. That is less for the corner of a street than for a bend in the
-			// countryside, where the map isn't that exact. But no sharper than what a car can do.
+			// Largest radius within the permitted deviation. The deviation is smaller for urban corners than for rural bends, where data is less precise. The
+			// minimum is the turning radius of a car.
 			away := 0.5 if abs(p.turn) > SHARP else 1.5
 			size := max(away / math.tan(abs(p.turn) / 4), 6) * scale
 			size  = min(size, 0.45 * before.length, 0.45 * next.length)
@@ -174,9 +172,9 @@ smooth_corners :: proc(points: []Point, wanted: []bool, scale: f64, closed: bool
 			append(&corners, Corner{at = p.at + next.direction * size,   in_ = next.direction,   out = next.direction,   source = -1})
 		}
 	}
-	// At the end of a road, a curve goes on until there.
+	// At the ends of a road, the curve is extended to the end point.
 	if !is_loop && n > 2 {
-		bend_end :: proc(end, next: [2]f64, direction: [2]f64) -> [2]f64 { // mirrored, as in a circle
+		bend_end :: proc(end, next: [2]f64, direction: [2]f64) -> [2]f64 { // reflected tangent, assuming a circular arc
 			along := linalg.normalize(next - end)
 			return 2 * along * linalg.dot(along, direction) - direction
 		}
@@ -198,15 +196,15 @@ Arc :: struct {
 }
 
 /*
-One arc, or two that touch smoothly (a "biarc"), from one place and direction to another. There are many such pairs, and we take the one where
-both arcs start equally far from where their directions cross.
+Fits one arc or a biarc between two positions with tangents. Biarcs form a one-parameter family, from which the one with equal tangent
+lengths is selected.
 */
 @(private)
 connect :: proc(a, b: Corner) -> (arcs: [2]Arc, count: int) {
 	step := b.at - a.at
 	if step == {} { return {0 = {a.at, b.at, 0}}, 1 }
 	first, last := angle_between(a.out, step), angle_between(step, b.in_)
-	if abs(first - last) < 0.07 { // as in a circle, except for up to 2 degrees at each end, which nobody sees. Also for straight lines.
+	if abs(first - last) < 0.07 { // consistent with a single arc within 2 degrees at each end, including straight lines
 		return {0 = {a.at, b.at, math.tan((first + last) / 4)}}, 1
 	}
 	sum   := a.out + b.in_
@@ -225,7 +223,7 @@ connect :: proc(a, b: Corner) -> (arcs: [2]Arc, count: int) {
 	return {{a.at, middle, math.tan(angle_between(a.out, middle - a.at) / 2)}, {middle, b.at, math.tan(angle_between(b.at - middle, b.in_) / 2)}}, 2
 }
 
-// Do these arcs go along all of the curve?
+// Validates the arcs along the entire curve.
 @(private)
 is_close :: proc(arcs: [2]Arc, count: int, corners: []Corner, length, tolerance: f64) -> bool {
 	arcs  := arcs
@@ -234,7 +232,7 @@ is_close :: proc(arcs: [2]Arc, count: int, corners: []Corner, length, tolerance:
 		if abs(arc.bend) > math.tan(f64(LONGEST_ARC) / 4) { return false }
 		total += arc_length(arc)
 	}
-	if abs(total - length) > tolerance * 2 { return false } // it must be a loop
+	if abs(total - length) > tolerance * 2 { return false } // must be a loop
 	for c, i in corners[:len(corners) - 1] {
 		away := math.inf_f64(1)
 		if i > 0 {
@@ -248,7 +246,7 @@ is_close :: proc(arcs: [2]Arc, count: int, corners: []Corner, length, tolerance:
 	return true
 }
 
-// From direction `a` to `b`, in radians. Positive is to the left.
+// Angle from `a` to `b` in radians, positive is left.
 @(private)
 angle_between :: proc(a, b: [2]f64) -> f64 { return math.atan2(a.x * b.y - a.y * b.x, linalg.dot(a, b)) }
 
@@ -261,14 +259,14 @@ arc_length :: proc(arc: Arc) -> f64 {
 	return chord if abs(angle) < 1e-6 else chord * (angle / 2) / math.sin(angle / 2)
 }
 
-// `t` is from 0 to 1.
+// `t` ranges from 0 to 1.
 arc_point :: proc(arc: Arc, t: f64) -> [2]f64 {
 	step := arc.to - arc.from
-	half := 2 * math.atan(arc.bend) // of its angle
+	half := 2 * math.atan(arc.bend) // half of the arc angle
 	if abs(half) < 1e-6 { return arc.from + step * t }
-	// We see the chord until there under half of the angle that is behind us.
+	// Inscribed angle theorem: the chord to this point subtends half of the arc angle.
 	part := math.sin(half * t) / math.sin(half)
-	turn := half * (1 - t) // to the right of the whole chord
+	turn := half * (1 - t) // clockwise from the chord
 	s, c := math.sincos(-turn)
 	return arc.from + (step * c + left_of(step) * s) * part
 }
@@ -278,11 +276,11 @@ arc_distance :: proc(arc: Arc, p: [2]f64) -> f64 {
 	size := linalg.dot(step, step)
 	if size == 0 { return linalg.length(from) }
 	if abs(arc.bend) < 1e-6 { return linalg.length(from - step * clamp(linalg.dot(from, step) / size, 0, 1)) }
-	// The center is on the line through the middle of the chord.
+	// The center lies on the perpendicular bisector of the chord.
 	b      := arc.bend
 	center := step / 2 + left_of(step) * ((1 - b * b) / (4 * b))
 	radius := math.sqrt(size) * (1 + b * b) / (4 * abs(b))
-	// Is it in the slice of the arc? Its middle is on the other side of the chord than the center, for less than half a circle.
+	// Tests for the angular range of the arc. For less than a semicircle, its midpoint and center are on opposite sides of the chord.
 	middle := linalg.normalize(-left_of(step) * math.sign(b))
 	out    := from - center
 	if linalg.dot(out, middle) >= linalg.length(out) * math.cos(2 * math.atan(abs(b))) { return abs(linalg.length(out) - radius) }

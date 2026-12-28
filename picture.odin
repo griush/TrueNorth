@@ -3,35 +3,35 @@ package fsim
 import "core:math"
 import "forge:gpu"
 
-// What the user can change about how everything looks.
+// Graphics settings.
 Graphics :: struct {
 	view:            View,
 	using look:      Look,
-	automatic:       bool, // adapts to how bright it is
-	exposure:        f64,  // stops: each doubles the light
-	field_of_view:   f64,  // degrees, from top to bottom
-	tint:            f64,  // how much the ground gets the color that satellites see, instead of that of its material
-	beams:           f64,  // of sunlight between clouds. 0 is how it looks in dry air.
-	corners:         f64,  // how much darker they are, 1 is real
+	automatic:       bool, // automatic exposure
+	exposure:        f64,  // EV compensation
+	field_of_view:   f64,  // degrees, vertical
+	tint:            f64,  // blend from material albedo to satellite albedo
+	beams:           f64,  // intensity of crepuscular rays. 0 corresponds to clean air.
+	corners:         f64,  // ambient occlusion strength, 1 is physically based
 	using quality:   Quality,
 }
 
-// What makes it look better, but takes time.
+// Quality settings.
 Quality :: struct {
 	resolution:      Resolution,
-	terrain_detail:  f64, // how far away it still has small triangles: 1 is normal
+	terrain_detail:  f64, // LOD scale, 1 is default
 	terrain_shadows: bool,
 	plane_shadows:   bool,
-	forests:         f64, // how far away there are trees: 1 is normal, and 0 is none
-	buildings:       f64, // the same for buildings
-	near_shadows:    bool, // of trees and buildings
+	forests:         f64, // tree draw distance scale, 1 is default, and 0 disables forests
+	buildings:       f64, // building draw distance scale
+	near_shadows:    bool, // shadow maps of trees and buildings
 	antialias:       bool,
 	show_bloom:      bool,
 	show_corners:    bool,
 }
 QUALITY_NORMAL :: Quality{terrain_detail = 1, terrain_shadows = true, plane_shadows = true, forests = 1, buildings = 1, near_shadows = true, antialias = true, show_bloom = true, show_corners = true}
 
-// Of the world, compared to the window. Text and lines are always sharp.
+// Render resolution relative to the window. Overlays always use native resolution.
 Resolution :: enum { Full, High, Medium, Low, Half }
 @(rodata)
 RESOLUTIONS := [Resolution]f64{.Full = 1, .High = 0.85, .Medium = 0.75, .Low = 0.67, .Half = 0.5}
@@ -40,25 +40,25 @@ RESOLUTION_NAMES := [Resolution]string{.Full = "100%", .High = "85%", .Medium = 
 
 View :: enum { Eye, Camera }
 
-// What is different between an eye and a camera.
+// Parameters that differ between the eye and camera presets.
 Look :: struct {
 	curve:      Curve,
-	adaptation: f64, // 0 doesn't adapt, 1 makes everything equally bright
-	limit:      f64, // stops, how much more than by day it can get out of the light in the dark
-	brighter:   f64, // s, to get used to more light
-	darker:     f64, // s, to less
+	adaptation: f64, // 0 is fixed exposure, 1 normalizes to constant brightness
+	limit:      f64, // EV, maximum gain relative to daylight
+	brighter:   f64, // s, time constant of light adaptation
+	darker:     f64, // s, time constant of dark adaptation
 	contrast:   f64,
 	saturation: f64,
 	warmth:     f64,
-	local:      f64, // how much each part of the image adapts by itself
-	night:      f64, // how much color disappears in the dark
-	vignette:   f64, // how much darker the corners are
-	bloom:      f64, // the part of the light that goes astray
-	blades:     f64, // of the lens, only for cameras
-	roundness:  f64, // of the blades: 0 is straight, 1 a circle
+	local:      f64, // local exposure strength
+	night:      f64, // scotopic desaturation
+	vignette:   f64, // vignette strength
+	bloom:      f64, // fraction of scattered light
+	blades:     f64, // aperture blades, camera presets only
+	roundness:  f64, // blade curvature: 0 is straight, 1 is circular
 }
 
-// How light becomes a color on the screen. Must match picture.slang.
+// Tone mapping operators. Must match picture.slang.
 Curve :: enum u32 { AgX, ACES, Neutral }
 
 @(rodata)
@@ -68,9 +68,9 @@ CURVE_NAMES := [Curve]string{.AgX = "AgX", .ACES = "ACES", .Neutral = "PBR Neutr
 
 @(rodata)
 LOOKS := [View]Look{
-	// Without a Moon there is a limit to what eyes can do, so the ground stays black. Cameras that film can't take 30 s for a picture, as those for
-	// photos of the night do. This is f/1.8, 1/50 s and ISO 12800: a full Moon is enough for that, and without one there are only the lamps.
-	// A night still looks like a night. Real eyes need half an hour to adapt to it, but nobody wants to wait for that.
+	// Gain is limited, so that a moonless landscape stays black. Video cameras can't use the long exposures of night photography. The limit corresponds
+	// to f/1.8, 1/50 s and ISO 12800, which is sufficient under a full Moon, while a moonless night only shows artificial lights.
+	// Full dark adaptation of the eye takes about 30 minutes, which is shortened here.
 	.Eye    = {adaptation = 0.75, limit = 18.5, brighter = 0.4, darker = 2.5, contrast = 1.08, saturation = 1.2, local = 0.3, night = 0.8, bloom = 0.065, blades = 7},
 	.Camera = {adaptation = 0.92, limit = 14.5, brighter = 0.8, darker = 0.8, contrast = 1.25, saturation = 1.2, vignette = 0.35, bloom = 0.05, blades = 7, roundness = 0.1},
 }
@@ -79,7 +79,7 @@ graphics_default :: proc() -> Graphics {
 	return {look = LOOKS[.Eye], automatic = true, field_of_view = 60, tint = 0.5, beams = 1, corners = 1, quality = QUALITY_NORMAL}
 }
 
-// Explained in shaders/picture.slang.
+// See shaders/picture.slang.
 Picture :: struct {
 	device:         ^gpu.Device,
 	meter_pipeline: gpu.Pipeline,
@@ -87,17 +87,17 @@ Picture :: struct {
 	adapt_pipeline: gpu.Pipeline,
 	show_pipeline:  gpu.Pipeline,
 	depth_pipeline: gpu.Pipeline,
-	image:          gpu.Texture, // what the world is drawn to
+	image:          gpu.Texture, // HDR render target
 	meter:          gpu.Texture,
-	regions:        gpu.Texture, // the same, but blurry
-	adapted:        [2]gpu.Texture, // this frame and the last one, in turns
+	regions:        gpu.Texture, // low-pass filtered copy, for local exposure
+	adapted:        [2]gpu.Texture, // ping-pong: current and history
 	current:        int,
 	bloom:          Bloom,
-	started:        bool, // `adapted` has something in it
-	at_once:        int,  // for how many frames the eye still adapts without taking its time
+	started:        bool, // `adapted` is valid
+	at_once:        int,  // remaining frames of instantaneous adaptation
 }
 
-// 16 bits are only enough because of what exposure.slang does.
+// Half precision suffices due to pre-exposure, see exposure.slang.
 WORLD_FORMAT :: gpu.Format.RGBA16_Float
 
 @(private="file") METER_SIZE :: [2]int{64, 36}
@@ -105,7 +105,7 @@ WORLD_FORMAT :: gpu.Format.RGBA16_Float
 
 Picture_Constants :: struct {
 	bloom:      Bloom_Result,
-	strength:   f32, // of the bloom
+	strength:   f32, // bloom strength
 	image:      u32,
 	meter:      u32,
 	regions:    u32,
@@ -153,7 +153,7 @@ picture_create :: proc(p: ^Picture, device: ^gpu.Device, screen_format: gpu.Form
 	return nil
 }
 
-// Call when the size of what we draw changes. The GPU must be done with the old one.
+// Call when the render resolution changes. The GPU must no longer use the previous target.
 picture_resize :: proc(p: ^Picture, size: [2]int) -> (err: gpu.Error) {
 	if p.image != {} { gpu.texture_destroy(p.device, p.image) }
 	p.image = {}
@@ -161,10 +161,10 @@ picture_resize :: proc(p: ^Picture, size: [2]int) -> (err: gpu.Error) {
 	return
 }
 
-// Before drawing anything. Returns the texture with what the eye is used to, see exposure.slang.
+// Call before any drawing. Returns the texture with the adapted luminance, see exposure.slang.
 picture_begin :: proc(p: ^Picture, cmd: ^gpu.Command_Buffer) -> u32 {
 	if !p.started {
-		// The shaders read it, so there has to be something in it.
+		// Sampled by the shaders before the first write, so it must be initialized.
 		for t in p.adapted {
 			gpu.cmd_begin_rendering(cmd, 1, {{texture = t, load_op = .Clear}})
 			gpu.cmd_end_rendering(cmd)
@@ -175,11 +175,11 @@ picture_begin :: proc(p: ^Picture, cmd: ^gpu.Command_Buffer) -> u32 {
 	return gpu.texture_index(p.device, p.adapted[p.current])
 }
 
-// `image`, which is `size` pixels large, to the screen. With `jumped`, the eyes don't need time to adapt, for when we jump somewhere else.
+// Resolves `image`, of `size` pixels, to the swapchain. `jumped` skips temporal adaptation after a teleport.
 picture_draw :: proc(p: ^Picture, frame: gpu.Frame, image: gpu.Texture, size: [2]int, g: Graphics, dt: f64, jumped: bool) {
 	cmd    := frame.cmd
 	before := p.current
-	// The image was made for what the eye was used to before. If that was very different, it takes a few frames to find the right one.
+	// The image is pre-exposed with the previous adaptation. After a large change, convergence takes several frames.
 	if jumped { p.at_once = 5 }
 	at_once  := p.at_once > 0
 	p.at_once = max(p.at_once - 1, 0)
@@ -218,7 +218,7 @@ picture_draw :: proc(p: ^Picture, frame: gpu.Frame, image: gpu.Texture, size: [2
 	draw_full_screen(cmd, p.show_pipeline, &constants, frame.size, frame.target)
 }
 
-// Makes `depth` as large as the screen. Lines that we draw there later need it, to know what is in front of them.
+// Upsamples `depth` to window resolution, for the depth test of overlay lines.
 picture_draw_depth :: proc(p: ^Picture, frame: gpu.Frame, depth, screen_depth: gpu.Texture) {
 	constants := Picture_Constants{image = gpu.texture_index(p.device, depth)}
 	gpu.cmd_begin_rendering(frame.cmd, frame.size, {}, gpu.Depth_Target{texture = screen_depth, load_op = .Dont_Care})

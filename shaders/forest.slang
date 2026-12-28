@@ -1,10 +1,9 @@
 /*
-Forests. Nobody has a list of all trees, but we know where there is forest, every 10 m. So for each part of the ground near us, a compute shader
-looks at all places where a tree could be, and decides if there is one, which, how large, and how much detail it needs. It's always the same
-tree, as the random numbers come from its place on the Earth, so nothing has to be stored.
+GPU-driven forests. The land cover has a resolution of 10 m, so individual trees are procedural: for each terrain block near the camera, a compute shader
+evaluates all candidate positions, and determines presence, model, size and LOD. The random sequence is seeded by geographic position, so the result is
+deterministic and requires no storage.
 
-The results are lists of trees: for each version of each model, and one with those that are far enough to be only an image. How long they are
-becomes a command for the graphics card ("indirect drawing"), so the CPU never knows how many trees there are.
+The output is one instance list per model LOD, and one for impostors. Their lengths are written to indirect draw commands, without readback to the CPU.
 */
 import frame;
 import tile;
@@ -21,27 +20,27 @@ import numbers;
 import road_surface;
 
 static const int BLOCK_QUADS = 32; // as in ground.odin
-static const int PER_QUAD    = 3;  // places for trees, both ways: one every 6.4 m
+static const int PER_QUAD    = 3;  // candidates per quad and axis: one every 6.4 m
 static const int PLACES      = BLOCK_QUADS * PER_QUAD;
 static const int PERIOD      = 4096; // UNIT_PERIOD in ground.odin
 static const int VERSIONS    = 3;
 static const int MAX_MODELS  = 16;
 static const float TREE_SHADOW_DEPTH = 3000; // m, as in forests.odin
 
-// Lists: the versions of each model, and then
+// Instance lists: all LODs of all models, followed by
 static const uint IMPOSTORS = MAX_MODELS * VERSIONS, SHADOWS = IMPOSTORS + 1, LISTS = SHADOWS + 2;
 
-// Everything from here must match forests.odin.
+// Must match forests.odin.
 struct Forest_Block {
 	Terrain_Tile *tile;
-	float3        center; // of the tile, relative to the camera
-	int2          corner; // of this block in it, in quads
+	float3        center; // of the tile, camera-relative
+	int2          corner; // of this block in the tile, in quads
 	int2          origin; // of the tile
-	float         drawn_scale; // how many quads of `drawn` one of ours is
-	Terrain_Tile *drawn;       // what we see there: the same tile, or a part of it with more detail
-	int2          drawn_corner; // where that starts in ours, in its quads
+	float         drawn_scale; // quads of `drawn` per quad of this tile
+	Terrain_Tile *drawn;       // the rendered tile: this one, or a more detailed descendant
+	int2          drawn_corner; // its offset in this tile, in quads of `drawn`
 	Road_Tile    *roads;        // or null
-	uint         *covered;      // where there are buildings, or null. See building_tiles.odin.
+	uint         *covered;      // building footprint mask, or null. See building_tiles.odin.
 };
 
 struct Forest_Runway {
@@ -57,39 +56,39 @@ struct Draw_Command {
 	uint first_instance;
 };
 
-// Which plants grow in a part of the Earth, see assets/earth/plants.txt. Only those that we are in.
+// Vegetation zone, see assets/earth/plants.txt. Only zones that contain the camera.
 struct Forest_Area {
-	float low, high; // m above the sea
-	uint  town;      // it's about trees in towns, and not in forests
+	float low, high; // m MSL, elevation range
+	uint  town;      // applies to urban trees instead of forests
 	float chances[MAX_MODELS];
 };
-static const int MAX_AREAS = 12;
+static const int MAX_AREAS = 24;
 
 struct Forest_Data {
 	Frame_Constants *frame;
 	Forest_Block    *blocks;
 	Forest_Runway   *runways;
 	Tree_Shape      *shapes;
-	Tree            *trees;    // all lists
-	Tree_Light      *lights;   // of each tree, without those that are only for shadows
-	uint            *counts;   // of each list
+	Tree            *trees;    // instances of all lists
+	Tree_Light      *lights;   // per tree, except for shadow-only instances
+	uint            *counts;   // per list
 	Draw_Command    *commands;
-	Draw_Command    *drafts;   // the same without instance_count
-	uint            *draft_lists; // which list each command is for
+	Draw_Command    *drafts;   // draw commands without instance_count
+	uint            *draft_lists; // list index of each command
 	uint             runway_count, command_count;
-	float            versions[VERSIONS]; // m, how far away each is used
-	float            reach;    // m, further away there are none
-	float            all;      // m, up to where all trees are there. Further away there are fewer and fewer, but wider ones.
-	uint             new_shadows; // bits, which of both to make
+	float            versions[VERSIONS]; // m, maximum distance per LOD
+	float            reach;    // m, draw distance
+	float            all;      // m, range with full density. Beyond it the density decreases, compensated by wider trees.
+	uint             new_shadows; // bit mask of the shadow cascades to update
 	uint             model_count, area_count;
-	uint             ready;    // bits, which models are in memory
+	uint             ready;    // bit mask of loaded models
 	Forest_Area      areas[MAX_AREAS];
 	Forest_List      lists[LISTS];
 };
 
 struct Forest_Constants {
 	Forest_Data *data;
-	uint         shadow; // which map to draw to, or 2 for the screen
+	uint         shadow; // cascade index, or 2 for the main view
 };
 [[vk::push_constant]] ConstantBuffer<Forest_Constants> constants;
 
@@ -105,14 +104,14 @@ uint hash(uint2 at) {
 	return h ^ (h >> 15);
 }
 
-// The next random number from 0 to 1.
+// Next random number, 0 to 1.
 float next(inout uint state) {
 	state = state * 747796405u + 2891336453u;
 	uint word = ((state >> ((state >> 28) + 4)) ^ state) * 277803737u;
 	return ((word >> 22) ^ word) / 4294967296.0;
 }
 
-// Returns its number, or -1 if the list is full.
+// Returns the instance index, or -1 if the list is full.
 int add(Forest_Data *d, uint list, Tree tree) {
 	uint at;
 	InterlockedAdd(d->counts[list], 1, at);
@@ -149,13 +148,13 @@ void place_main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
 	if (any(heights < -1e8)) return;
 	float2 slope = float2(heights.y - heights.x + heights.w - heights.z, heights.z - heights.x + heights.w - heights.y) / (2 * tile->spacing);
 	float  steep = length(slope);
-	if (steep > 0.75 + 0.3 * next(random)) return; // there is rock
+	if (steep > 0.75 + 0.3 * next(random)) return; // exposed rock
 
-	// On the same two triangles as the ground, and a bit into it.
+	// On the rendered triangles of the terrain, slightly embedded.
 	float2 on     = clamp(at * block->drawn_scale - block->drawn_corner, 0, QUADS - 0.001);
 	uint   bit    = uint(on.y) / BLOCK_QUADS * (QUADS / BLOCK_QUADS) + uint(on.x) / BLOCK_QUADS;
 	Terrain_Tile *drawn = block->drawn;
-	if ((drawn->fine_blocks[bit / 32] >> (bit % 32) & 1) == 0) { drawn = tile; on = at; } // that is what we see there
+	if ((drawn->fine_blocks[bit / 32] >> (bit % 32) & 1) == 0) { drawn = tile; on = at; } // the rendered tile has no additional detail here
 	int2   low    = int2(on);
 	float2 t      = on - low;
 	float4 ground_at = float4(height_or(drawn, low, 0), height_or(drawn, low + int2(1, 0), 0), height_or(drawn, low + int2(0, 1), 0), height_or(drawn, low + 1, 0));
@@ -164,7 +163,7 @@ void place_main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
 	Tile_Place ground = tile_place(tile, at);
 	if (ground.detail < 0.5) return;
 	if (block->covered != nullptr) {
-		const int SIDE = 1024; // squares
+		const int SIDE = 1024; // cells per side of the mask
 		int2 square = clamp(int2(at * (SIDE / QUADS)), 0, SIDE - 1);
 		int  bit    = square.y * SIDE + square.x;
 		if ((block->covered[bit / 32] >> (bit % 32) & 1) != 0) return;
@@ -180,7 +179,7 @@ void place_main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
 		if (abs(dot(from, r.along)) < r.half_size.x && abs(dot(from, r.across)) < r.half_size.y) return;
 	}
 
-	// Every model has a chance to be here. If we keep each one with its part of the sum so far, all of them are as likely as they should be.
+	// Weighted reservoir sampling: each model replaces the current selection with a probability of its weight relative to the running sum.
 	uint  model = 0;
 	float total = 0, forest_height = height + (next(random) - 0.5) * 100;
 	for (uint m = 0; m < d->model_count; m++) {
@@ -195,7 +194,7 @@ void place_main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
 	}
 	if (town && next(random) >= total / d->model_count * 2) return;
 	if (total == 0) model = min(uint(next(random) * d->model_count), d->model_count - 1);
-	if ((d->ready >> model & 1) == 0) return; // it will be soon
+	if ((d->ready >> model & 1) == 0) return; // model is still loading
 
 	tree.turned = next(random) * 2 * PI;
 	tree.height = lerp(0.7, 1.15, next(random));
@@ -205,7 +204,7 @@ void place_main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
 	float shade = lerp(0.75, 1.2, next(random));
 	tree.kind   = model | uint(snow * 255) << 8 | uint(shade * 128) << 16;
 
-	// The further away, the fewer trees. Always the same ones disappear first, and what stays gets wider.
+	// Density decreases with distance, in a stable order, and the remaining trees are widened.
 	Tree_Shape shape = d->shapes[model];
 	float3 middle    = tree.position + f->local_up * shape.center.z * tree.height;
 	float  away      = length(middle);
@@ -213,7 +212,7 @@ void place_main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
 	float  share     = min(d->all / away, 1) * smoothstep(d->reach, d->reach * 0.8, away);
 	float  around    = max(shape.half_height * tree.height, shape.radius * tree.width) * 1.5;
 
-	// Is it on the screen?
+	// Frustum culling.
 	float z = dot(middle, f->forward);
 	float x = abs(dot(middle, f->right)) / length(f->right), y = abs(dot(middle, f->up)) / length(f->up);
 	bool  seen = x < z * length(f->right) + around * sqrt(1 + dot(f->right, f->right)) && y < z * length(f->up) + around * sqrt(1 + dot(f->up, f->up));
@@ -225,8 +224,8 @@ void place_main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
 		if (away > d->versions[VERSIONS - 1] * 1.1) {
 			add_seen(d, IMPOSTORS, tree, light);
 		} else {
-			// In one version, or in two while it changes. See `fade_visible`.
-			float last = 1; // how much of it the more detailed versions show
+			// One LOD, or two during a transition. See `fade_visible`.
+			float last = 1; // fraction covered by more detailed LODs
 			for (uint v = 0; v <= VERSIONS; v++) {
 				float shown = v == VERSIONS ? 0 : saturate((d->versions[v] * 1.1 - away) / (d->versions[v] * 0.2));
 				if (v == 0 || last < 1) {
@@ -242,7 +241,7 @@ void place_main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
 		tree.width = normal_width;
 	}
 
-	// And in the shadow maps? The larger one has only a third of them, but wider.
+	// Shadow cascades. The larger one contains a third of the trees, widened.
 	tree.fade = 1;
 	for (uint s = 0; s < 2; s++) {
 		if ((d->new_shadows & (1u << s)) == 0) continue;
@@ -257,7 +256,7 @@ void place_main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
 	}
 }
 
-// Now that we know how long the lists are.
+// Writes the instance counts to the draw commands.
 [shader("compute")] [numthreads(64, 1, 1)]
 void finish_main(uint3 thread : SV_DispatchThreadID) {
 	Forest_Data *d = constants.data;
@@ -270,15 +269,15 @@ void finish_main(uint3 thread : SV_DispatchThreadID) {
 
 struct Impostor_Varyings {
 	float4 position : SV_Position;
-	float3 local    : LOCAL;    // in the model, from its center
-	float3 relative : RELATIVE; // to the camera
-	nointerpolation float3 eye : EYE; // where we look from, in the model
+	float3 local    : LOCAL;    // model space, relative to the center
+	float3 relative : RELATIVE; // camera-relative
+	nointerpolation float3 eye : EYE; // camera position in model space
 	nointerpolation uint   tree : TREE;
 };
 
 /*
-A square that faces us. It has no thickness, but each pixel finds out where it would be in the image from one of the closest directions, as
-if that image stood in the middle of the tree.
+Camera-facing impostor quad. For each pixel, the view ray is intersected with the plane of one of the nearest prerendered views, through the center of the
+tree.
 */
 Impostor_Varyings impostor_vertex(uint index, uint instance, bool from_sun) {
 	Forest_Data     *d = constants.data;
@@ -288,11 +287,11 @@ Impostor_Varyings impostor_vertex(uint index, uint instance, bool from_sun) {
 	Tree_Shape shape  = d->shapes[tree_model(tree)];
 	float3     scale  = float3(tree.width, tree.width, tree.height);
 
-	// In the model everything has its original size, so directions change too.
+	// Inverse of the instance scale, which also affects directions.
 	float3 middle = tree.position + tree_to_world(f, tree, shape.center * scale);
 	float3 eye    = world_to_tree(f, tree, from_sun ? f->sun_direction * 100000 : -middle) / scale;
 	float3 toward = normalize(eye);
-	toward = normalize(float3(toward.xy, max(toward.z, 0.02))); // there are no images from below
+	toward = normalize(float3(toward.xy, max(toward.z, 0.02))); // only the upper hemisphere is prerendered
 
 	const float2 CORNERS[4] = { float2(-1, -1), float2(1, -1), float2(1, 1), float2(-1, 1) };
 	Tree_View view = view_from(shape, toward);
@@ -311,7 +310,7 @@ Impostor_Varyings impostor_vertex(uint index, uint instance, bool from_sun) {
 	return output;
 }
 
-// Where to look in the images. Random between the four closest, which becomes a mix over a few frames.
+// Stochastic selection among the four nearest views, which is averaged by TAA.
 float2 impostor_uv(Impostor_Varyings input, Tree_Shape shape, float2 random, out float3 toward) {
 	float3 eye    = input.eye;
 	int2   view   = clamp(int2(floor(view_at(normalize(float3(eye.xy, max(eye.z, 0.02 * length(eye.xy))))) + random)), 0, VIEWS - 1);
@@ -328,7 +327,7 @@ Impostor_Varyings vertex_main(uint index : SV_VulkanVertexID, uint instance : SV
 [shader("vertex")]
 Impostor_Varyings shadow_vertex(uint index : SV_VulkanVertexID, uint instance : SV_VulkanInstanceID) { return impostor_vertex(index, instance, true); }
 
-// Neighboring pixels can use different images, so the GPU can't work out which mipmap to use.
+// Explicit gradients, as adjacent pixels can use different views.
 float impostor_mipmap(Impostor_Varyings input, Tree_Shape shape) {
 	float pixel = length(ddx(input.local)) + length(ddy(input.local));
 	return clamp(log2(pixel / 2 * VIEW_PIXELS / (2 * max(shape.radius, shape.half_height))), 0, 4);
@@ -343,17 +342,17 @@ float4 fragment_main(Impostor_Varyings input) : SV_Target {
 
 	float  noise  = moving_noise(f, input.position.xy);
 	float  mipmap = impostor_mipmap(input, shape);
-	float3 toward; // the direction of the image
+	float3 toward; // direction of the view
 	float2 uv     = impostor_uv(input, shape, float2(frac(noise + 0.3), frac(noise * 7.3)), toward);
 	float4 color  = sample_texture_mipmap(shape.color, Sampler.Linear_Clamp, uv, mipmap);
-	// Alpha is how much of the pixel is covered, so make it solid that often.
+	// Alpha is the coverage, used as the probability of an opaque pixel.
 	if (color.a <= max(noise, 0.02) || !fade_visible(tree.fade, frac(noise + 0.5))) discard;
 	float4 other  = sample_texture_mipmap(shape.normal, Sampler.Linear_Clamp, uv, mipmap) / color.a * 2 - 1;
-	// Leaves that face opposite ways can add up to exactly nothing, which has no direction. Those face up.
+	// Opposing leaf normals can cancel out in the average, in which case the up vector is used.
 	if (dot(other.xyz, other.xyz) < 1e-6) other.xyz = float3(0, 0, 1);
 	float3 normal = normalize(tree_to_world(f, tree, other.xyz));
 
-	// Where the leaf really is. In the plane of the image, half of the tree would be in its own shadow.
+	// Reconstructed depth. The plane of the impostor would cause self-shadowing.
 	float3 leaf = input.relative + tree_to_world(f, tree, toward * clamp(other.w, -1, 1) * deepest(shape) * float3(tree.width, tree.width, tree.height));
 	color.rgb = with_snow(color.rgb / color.a * tree_shade(tree), tree_snow(tree), dot(normal, f->local_up));
 	return stored(f, tree_light(f, d->lights[input.tree], color.rgb, leaf, normal, 1, true));

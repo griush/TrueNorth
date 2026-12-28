@@ -24,7 +24,7 @@ stands_stay_the_same :: proc(t: ^testing.T) {
 @(test)
 broken_stands :: proc(t: ^testing.T) {
 	list := parse(
-		"S\tA\t41\t2\t0\t41\t2.1\t0\n" + // of no airport, but nothing may stay in memory
+		"S\tA\t41\t2\t0\t41\t2.1\t0\n" + // without an airport. Also tests for memory leaks.
 		"A\tTEST\tTest\t41.3\t2.08\n" +
 		"S\tA\t41\t2\t0\n" +
 		"S\tA\t41\t2\t0\t41\t200\t0\n" +
@@ -41,7 +41,7 @@ broken_stands :: proc(t: ^testing.T) {
 
 @(test)
 stand_direction :: proc(t: ^testing.T) {
-	// Straight to the east, and then a quarter of a circle to the left ends to the north.
+	// East, followed by a quarter turn to the left, ends north.
 	list := parse(
 		"A\tTEST\tTest\t0\t0\n" +
 		"S\tA\t0\t0\t0\t0\t0.001\t0\n" +
@@ -51,6 +51,6 @@ stand_direction :: proc(t: ^testing.T) {
 	for wanted, i in ([3]f64{90, 0, 90}) {
 		_, heading := stand_place(list[0].stands[i])
 		away := math.angle_diff(heading, math.to_radians(wanted))
-		testing.expectf(t, abs(away) < 0.02, "%v is not %v", math.to_degrees(heading), wanted)
+		testing.expectf(t, abs(away) < 0.02, "got %v, expected %v", math.to_degrees(heading), wanted)
 	}
 }

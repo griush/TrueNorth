@@ -24,7 +24,7 @@ pavement_stays_the_same :: proc(t: ^testing.T) {
 
 @(test)
 broken_pavement :: proc(t: ^testing.T) {
-	// None of these make sense, and nothing may stay in memory.
+	// Invalid input. Also tests for memory leaks.
 	list := parse(
 		"P\t1\t41\t2\t41\t3\t42\t3\n" +
 		"A\tTEST\tTest\t41.3\t2.08\n" +

@@ -1,7 +1,6 @@
 /*
-The sky, the Sun and the Moon: everything behind the terrain. Terrain includes the sea, but until its tiles are
-loaded, this fills in for them with water. There is no geometry: for every pixel we
-follow the line of sight, and calculate what it hits.
+Sky, Sun and Moon: the background behind the terrain. Also renders water where terrain tiles, which include the sea, are not loaded yet. Evaluated per
+pixel by ray casting, without geometry.
 */
 import frame;
 import exposure;
@@ -12,8 +11,7 @@ import screen;
 import sea;
 import waves;
 
-// The surface of the Sun: 20 of sunlight, from such a small circle. But we draw it with less, to keep it inside of what our image can
-// hold, also when the eye is used to less light.
+// Radiance of the solar disk: an irradiance of 20 over its solid angle. Reduced, to remain within the range of the image at low exposure.
 static const float TRUE_SUN = 300000;
 static const float SUN      = 60000;
 
@@ -21,7 +19,7 @@ static const float SUN      = 60000;
 
 struct Varyings {
 	float4 position  : SV_Position;
-	float3 direction : DIRECTION; // line of sight. Advances 1 meter along `forward`, so it is not of length 1.
+	float3 direction : DIRECTION; // view ray with a depth of 1 m along `forward`, not normalized
 };
 
 [shader("vertex")]
@@ -34,7 +32,7 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	return output;
 }
 
-// A lunar eclipse: how much sunlight gets to this place on the Moon. See `shadow_table` in atmosphere.odin.
+// Lunar eclipse: sunlight at a point of the Moon. See `shadow_table` in atmosphere.odin.
 float3 earth_shadow(Frame_Constants *f, float3 normal) {
 	if (f->shadow_penumbra == 0) return 1;
 	const int   PARTS = 64;
@@ -42,16 +40,16 @@ float3 earth_shadow(Frame_Constants *f, float3 normal) {
 	float3 place = f->shadow_moon + normal * MOON_RADIUS;
 	float  away  = length(place - f->sun_direction * dot(place, f->sun_direction));
 	float  part  = away < f->shadow_umbra ? away / f->shadow_umbra : 1 + (away - f->shadow_umbra) / (f->shadow_penumbra - f->shadow_umbra);
-	float  x     = max(part * PARTS / 2 - 0.5, 0); // values are for the middle of each part
+	float  x     = max(part * PARTS / 2 - 0.5, 0); // values are at cell centers
 	if (x >= PARTS - 1) return 1;
 	return lerp(f->shadow_light[int(x)], f->shadow_light[int(x) + 1], frac(x));
 }
 
-// `pixel` is how large one is, in radians.
+// `pixel` is the pixel size in radians.
 float3 moon_light(Frame_Constants *f, float3 direction, float pixel) {
 	float3 moon     = f->moon_direction;
 	float3 sideways = (direction - moon * dot(direction, moon)) / f->moon_size;
-	float  facing   = sqrt(max(1 - dot(sideways, sideways), 0)); // 1 in the center, 0 at the edge
+	float  facing   = sqrt(max(1 - dot(sideways, sideways), 0)); // cosine of the emission angle
 	float3 normal   = normalize(sideways - moon * facing);
 
 	const float MAP_WIDTH = 1280;
@@ -60,20 +58,20 @@ float3 moon_light(Frame_Constants *f, float3 direction, float pixel) {
 	float  mipmap = log2(max(MAP_WIDTH / (2 * PI) * pixel / f->moon_size, 1));
 	float3 color  = sample_texture_mipmap(f->moon_map, Sampler.Linear_Repeat, uv, mipmap).rgb;
 
-	// Moon dust doesn't shine like paper or paint: a full Moon is as bright at its edge as in the middle, as if it were flat.
-	// And its grains hide their own shadows when the Sun is right behind us, so it's much darker as soon as it isn't full.
+	// Lunar regolith is not Lambertian: the full Moon has a nearly uniform brightness without limb darkening. The opposition effect causes a peak at zero
+	// phase angle.
 	float sunny = max(dot(normal, f->sun_direction), 0);
-	float phase = acos(clamp(-dot(moon, f->sun_direction), -1, 1)); // 0 is full, PI is new
+	float phase = acos(clamp(-dot(moon, f->sun_direction), -1, 1)); // phase angle: 0 is full, PI is new
 	float light = 2 * sunny / (sunny + facing + 1e-4) * exp(-0.8 * phase);
 
-	// The dark part gets light from the Earth, which is full when the Moon is new.
+	// Earthshine, strongest at new Moon.
 	light += 0.01 * (1 - cos(phase)) / 2;
 	return color * light * earth_shadow(f, normal) * f->moon_brightness;
 }
 
 /*
-During an eclipse. The Moon covers the Sun by less than a pixel more than it needs, and the smallest piece of the Sun that is left is still
-very bright: the "diamond ring". So look at many places within the pixel. `x` and `y` are where the next pixels look.
+Solar eclipse. The Moon exceeds the solar disk by less than a pixel, and the last visible part is still very bright ("diamond ring"), so the pixel is
+supersampled. `x` and `y` are the screen-space derivatives of the direction.
 */
 float3 eclipsed_sun(Frame_Constants *f, float3 direction, float3 x, float3 y) {
 	const int PLACES = 8;
@@ -84,7 +82,7 @@ float3 eclipsed_sun(Frame_Constants *f, float3 direction, float3 x, float3 y) {
 		float  radius = length(cross(place, f->sun_direction)) / f->sun_size;
 		if (length(cross(place, f->moon_direction)) < f->moon_size) continue;
 		if (radius < 1) { light += SUN; continue; }
-		// The corona: gas around the Sun, a million times less bright than the Sun itself. Measured by Baumbach in 1937.
+		// Solar corona, with about 1e-6 of the radiance of the photosphere. Profile by Baumbach, 1937.
 		light += TRUE_SUN * 1e-6 * (0.0532 * pow(radius, -2.5) + 1.425 * pow(radius, -7) + 2.565 * pow(radius, -17));
 	}
 	return light / (PLACES * PLACES);
@@ -95,7 +93,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 	Frame_Constants *f = constants.frame;
 	float3 direction = normalize(input.direction);
 	float  distance  = hit_sea(f, input.direction);
-	float  pixel     = max(length(fwidth(direction)) / sqrt(2), 1e-7); // how large one is, in radians
+	float  pixel     = max(length(fwidth(direction)) / sqrt(2), 1e-7); // radians, pixel size
 
 	float3    relative = input.direction * max(distance, 1e-3);
 	Sea_Point point    = sea_point(f, relative);
@@ -110,13 +108,13 @@ float4 fragment_main(Varyings input) : SV_Target {
 	} else {
 		distance = -1;
 
-		// These directions are so close together that dot products lose all precision. The sine doesn't.
+		// For small angles the dot product loses precision, so the cross product is used.
 		float sun_offset = length(cross(direction, f->sun_direction));
 		if (dot(direction, f->sun_direction) > 0) {
 			if (f->eclipse != 0 && sun_offset < f->sun_size * 20) {
 				light += eclipsed_sun(f, direction, next_x, next_y);
 			} else {
-				// A smooth edge of one pixel, or its light would flicker while it moves.
+				// Antialiased edge, which prevents flickering during motion.
 				light += SUN * saturate((f->sun_size - sun_offset) / pixel + 0.5);
 			}
 		}

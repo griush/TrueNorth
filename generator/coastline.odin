@@ -1,27 +1,27 @@
-package terrain_tool
+package generator
 
-import "../../earth"
-import "../../terrain"
+import "../earth"
+import "../terrain"
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
 
 /*
-The coast from OpenStreetMap, drawn by hand on top of aerial photos. The satellite that measured heights saw a sample every 30 m and
-often confused calm water, sand and harbors.
+Coastline from OpenStreetMap, traced from aerial imagery. More accurate than the elevation model, which has a resolution of 30 m and is unreliable
+at calm water, sand and harbors.
 
-Coastlines are lines with the land on their left and the sea on their right. So for any place, we look for the closest line: how far
-it is, and on which side of it we are. Mainland or island makes no difference.
+Coastline ways have land on their left and sea on their right. The signed distance of a point is therefore determined by the nearest segment and the side
+of it, for mainland and islands alike.
 */
 Coast :: struct {
-	segments: [dynamic][2][2]f64, // from and to, each longitude and latitude in degrees
-	// A grid over the area, so that we don't have to try all segments.
+	segments: [dynamic][2][2]f64, // start and end, each as longitude and latitude in degrees
+	// Uniform grid over the area, as a spatial index.
 	corner:   [2]f64,
 	cell:     [2]f64, // degrees, about 250 m
 	size:     [2]int,
-	cells:    [][dynamic]i32, // segments that touch each cell
-	near:     []i32,          // a segment close to its center, also if there are none in it. Not always the closest.
-	is_land:  []Side,         // of cells without any coast in them
+	cells:    [][dynamic]i32, // segments that intersect each cell
+	near:     []i32,          // a segment near the center of each cell, also for empty cells. Approximate.
+	is_land:  []Side,         // classification of cells without segments
 }
 
 @(private="file") CELL :: 250.0 // m
@@ -29,7 +29,7 @@ Coast :: struct {
 Side :: enum u8 { Unknown, Sea, Land }
 
 coast_load :: proc(area: terrain.Area) -> (coast: Coast, ok: bool) {
-	fmt.println("Getting coastlines...")
+	fmt.println("Fetching coastlines...")
 	ways := osm_download(COASTLINES, "coast", area) or_return
 	for way in ways {
 		for i in 1..<len(way.geometry) {
@@ -37,7 +37,7 @@ coast_load :: proc(area: terrain.Area) -> (coast: Coast, ok: bool) {
 			if a != b { append(&coast.segments, [2][2]f64{{a.lon, a.lat}, {b.lon, b.lat}}) }
 		}
 	}
-	if len(coast.segments) == 0 { return coast, true } // nowhere near the sea
+	if len(coast.segments) == 0 { return coast, true } // inland area
 
 	middle       := math.to_radians((area.south + area.north) / 2)
 	coast.corner  = {area.west, area.south}
@@ -51,7 +51,7 @@ coast_load :: proc(area: terrain.Area) -> (coast: Coast, ok: bool) {
 		from, to := (s[0] - coast.corner) / coast.cell, (s[1] - coast.corner) / coast.cell
 		low  := [2]int{int(math.floor(min(from.x, to.x))), int(math.floor(min(from.y, to.y)))}
 		high := [2]int{int(math.floor(max(from.x, to.x))), int(math.floor(max(from.y, to.y)))}
-		// The lines that leave the area still matter for the cells at its edge.
+		// Segments outside of the area are still relevant for its boundary cells.
 		low  = {clamp(low.x,  0, coast.size.x - 1), clamp(low.y,  0, coast.size.y - 1)}
 		high = {clamp(high.x, 0, coast.size.x - 1), clamp(high.y, 0, coast.size.y - 1)}
 		for y in low.y..=high.y {
@@ -62,7 +62,7 @@ coast_load :: proc(area: terrain.Area) -> (coast: Coast, ok: bool) {
 		}
 	}
 
-	// Every cell tries what its neighbors found. Four times over the grid, from each corner, is enough to reach all.
+	// Propagates candidates from neighboring cells. Four sweeps, one from each corner, cover the whole grid.
 	for pass in 0..<4 {
 		for row in 0..<coast.size.y {
 			for column in 0..<coast.size.x {
@@ -83,8 +83,8 @@ coast_load :: proc(area: terrain.Area) -> (coast: Coast, ok: bool) {
 			}
 		}
 	}
-	// Is each cell land or sea? Where a cell has no coast in it, all of it is the same, and so are its neighbors without a coast. So we
-	// only have to find out next to the coast, and from there it spreads like water ("flood fill").
+	// Classifies cells as land or sea. Cells without coastline are uniform, so only cells next to the coastline are evaluated, and the result is
+	// propagated by flood fill.
 	coast.is_land = make([]Side, len(coast.cells))
 	todo: [dynamic][2]int
 	defer delete(todo)
@@ -115,11 +115,11 @@ coast_load :: proc(area: terrain.Area) -> (coast: Coast, ok: bool) {
 			}
 		}
 	}
-	fmt.printfln("%d pieces of coastline", len(coast.segments))
+	fmt.printfln("%d coastline segments", len(coast.segments))
 	return coast, true
 }
 
-// In meters. `side` is how far it is from the endless line through the segment: positive on its left, which is land.
+// In meters. `side` is the signed distance to the infinite line through the segment: positive on its left, which is land.
 @(private="file")
 distance_to :: proc(segment: [2][2]f64, place: [2]f64) -> (distance, side: f64) {
 	scale := earth.meters_per_degree(math.to_radians(place.y))
@@ -134,21 +134,21 @@ Closest :: struct {
 	distance, side: f64, // see `distance_to`
 }
 
-// Tries all segments in the cells around `cell`.
+// Tests all segments in the cells around `cell`.
 @(private="file")
 coast_look :: proc(coast: ^Coast, place: [2]f64, best: ^Closest, cell: [2]int, cells: int) {
 	for y in max(cell.y - cells, 0)..=min(cell.y + cells, coast.size.y - 1) {
 		for x in max(cell.x - cells, 0)..=min(cell.x + cells, coast.size.x - 1) {
 			for index in coast.cells[y * coast.size.x + x] {
 				d, side := distance_to(coast.segments[index], place)
-				// In a bend, the closest point belongs to two segments. The one that is less in line with us knows the side.
+				// At a vertex shared by two segments, the segment that is more perpendicular to the direction determines the sign.
 				if d < best.distance - 1e-3 || d < best.distance + 1e-3 && abs(side) > abs(best.side) { best^ = {d, side} }
 			}
 		}
 	}
 }
 
-// Meters to the coast, negative in the sea. Exact up to `reach`, and further away about right.
+// Signed distance to the coastline in meters, negative in the sea. Exact up to `reach`, and approximate beyond.
 @(private="file")
 coast_distance :: proc(coast: ^Coast, place: [2]f64, reach: f64) -> f64 {
 	at    := (place - coast.corner) / coast.cell
@@ -157,16 +157,16 @@ coast_distance :: proc(coast: ^Coast, place: [2]f64, reach: f64) -> f64 {
 	best: Closest
 	best.distance, best.side = distance_to(coast.segments[coast.near[index]], place)
 	if best.distance < reach + CELL * 2 {
-		coast_look(coast, place, &best, cell, int(min(best.distance, reach) / CELL * 1.1) + 1) // cells are not exactly as wide everywhere
+		coast_look(coast, place, &best, cell, int(min(best.distance, reach) / CELL * 1.1) + 1) // the metric cell width varies with latitude
 	}
 	is_land := best.side >= 0
 	if coast.is_land[index] != .Unknown { is_land = coast.is_land[index] == .Land }
 	return best.distance if is_land else -best.distance
 }
 
-@(private="file") LOWEST_LAND :: 0.2 // m, close to the coast
+@(private="file") LOWEST_LAND :: 0.2 // m, minimum land elevation near the coastline
 
-// Fills in `out.shore`, and makes the heights and the cover fit to it.
+// Computes `out.shore`, and makes heights and land cover consistent with it.
 coast_into_tile :: proc(coast: ^Coast, header: terrain.Header, tile: terrain.Tile, out: ^Tile_Layers) {
 	if len(coast.segments) == 0 {
 		terrain.shore_from_heights(header, &out.heights, &out.shore)
@@ -188,7 +188,8 @@ coast_into_tile :: proc(coast: ^Coast, header: terrain.Header, tile: terrain.Til
 		}
 	}
 
-	// The cover saw the coast somewhere else. Between the two there would be a narrow lake, so we make that a beach or a quay.
+	// The land cover classification places the coastline differently, which would leave a strip of water. It is reclassified as bare or built-up
+	// ground.
 	STRIP :: 45.0 // m
 	if !out.has_cover || spacing > STRIP * 2 { return }
 	before := new(terrain.Cover_Map, context.temp_allocator)
@@ -200,7 +201,7 @@ coast_into_tile :: proc(coast: ^Coast, header: terrain.Header, tile: terrain.Til
 			i := terrain.sample_index(x / 2, y / 2)
 			if out.shore[i] < -terrain.SHORE_STEPS * 2 { continue }
 			if terrain.shore_to_meters(out.shore[i], spacing) > STRIP { continue }
-			// If there is still water when going further inland, it's a river or a lagoon.
+			// Water that continues inland is a river or a lagoon.
 			inland := [2]f64{f64(out.shore[i + 1]) - f64(out.shore[i - 1]), f64(out.shore[i + terrain.STRIDE]) - f64(out.shore[i - terrain.STRIDE])}
 			further := linalg.normalize0(inland) * (STRIP * 2 / spacing * 2)
 			other   := before[terrain.cover_index(clamp(x + int(further.x), 0, terrain.COVER_QUADS), clamp(y + int(further.y), 0, terrain.COVER_QUADS))]

@@ -1,14 +1,14 @@
 /*
-Draws the clouds, with "ray marching": for every pixel we go along the line of sight in steps, and at each we ask how much water is
-there, and how much light it sends to us. At every one of those we also have to go towards the Sun, to know how much light arrives.
+Volumetric clouds by ray marching: the density field is sampled along each view ray, with a secondary march towards the light at each sample for
+the incident radiance.
 
-That is far too slow for every pixel. But clouds are blurry and slow, so we do this:
+The cost is reduced by temporal upsampling:
 
-	1. march:  one of every 16 pixels of the screen, another one each time. At half the resolution, that is one of 4.
-	2. gather: at half the resolution, find where each point was in the last frame, and take it from there. Then mix in the new ones.
-	3. show:   mix that with the picture.
+	1. march:  1 of every 16 screen pixels per frame, which is 1 of 4 at half resolution, in a rotating pattern.
+	2. gather: at half resolution, reprojects the history and blends in the new samples.
+	3. show:   upsamples and composites the result.
 
-Steps make visible slices. So each pixel starts at a different random distance, which becomes noise, and 2 makes that smooth.
+The start of each ray is jittered, which replaces banding by noise. The noise is removed by the accumulation in pass 2.
 */
 import lamps;
 import frame;
@@ -21,36 +21,35 @@ import screen;
 
 struct Cloud_Constants {
 	Frame_Constants *frame;
-	uint   depth;       // of what is on the screen already
-	uint   light;       // of the clouds: from 1 for 2, and from 2 for 3
-	uint   distances;   // x is how far the cloud is, and y what is behind it
-	uint   last_light;  // of the last frame
+	uint   depth;       // scene depth
+	uint   light;       // cloud radiance: input of pass 2 from pass 1, and of pass 3 from pass 2
+	uint   distances;   // x is the cloud distance, and y the scene distance
+	uint   last_light;  // history
 	uint   last_distances;
-	uint2  size;        // of the texture that we are drawing to
-	uint2  turn;        // which of the 4 pixels it is in this frame
-	float  keep;        // how much of the last frame stays, 0 if it's of somewhere else
-	uint   number;      // of the frame
+	uint2  size;        // of the render target
+	uint2  turn;        // index of the pixel within its 2 x 2 block in this frame
+	float  keep;        // history weight, 0 if invalid
+	uint   number;      // frame index
 };
 [[vk::push_constant]] ConstantBuffer<Cloud_Constants> constants;
 
 [shader("vertex")]
 Screen_Varyings vertex_main(uint index : SV_VulkanVertexID) { return screen_vertex(index); }
 
-static const float FAR = 1e9; // m, for the sky
+static const float FAR = 1e9; // m, distance value for the sky
 
-// For mixing distances. The sky would spoil the average, but from space clouds really are far away.
+// Limits distances for averaging. Clouds seen from space are actually far away.
 float not_too_far(Frame_Constants *f, float distance) { return min(distance, max(200000, f->height * 4)); }
 
 /*
-For smooth edges, the camera shifts a bit in every frame. Clouds are blurry enough without that, and if they moved along, taking them
-from the last frame would blur them more each time. So they stay in place: what a pixel at `uv` of the clouds sees, is at
-`uv + f->shift` in the picture. `uv` is a place in the picture for all of these.
+The TAA jitter is not applied to the clouds, as repeated resampling of the history would blur them. The cloud pixel at `uv` therefore corresponds to
+`uv + f->shift` in the scene. In these functions `uv` refers to the scene.
 */
 float3 view_through(Frame_Constants *f, float2 uv) {
 	return f->forward + f->right * (uv.x * 2 - 1) + f->up * (1 - uv.y * 2);
 }
 
-// How far away what we see there is. `length` is that of `view_through`.
+// Distance of the scene geometry. `length` is that of `view_through`.
 float scene_distance(Frame_Constants *f, float2 uv, float length) {
 	float depth = sample_texture_mipmap(constants.depth, Sampler.Nearest_Clamp, uv, 0).x;
 	return depth > 0 ? min(f->near / depth * length, FAR) : FAR;
@@ -58,9 +57,9 @@ float scene_distance(Frame_Constants *f, float2 uv, float length) {
 
 // ---- 1
 
-// The part of the line between two distances that is below this height. Not there if x is larger than y.
+// The interval of the ray below this height. Empty if x is larger than y.
 float2 below(Frame_Constants *f, float slope, float height) {
-	// height of the camera + slope * t + curve * t² = height
+	// camera height + slope * t + curve * t² = height
 	float curve = max((1 - slope * slope) / (2 * (EARTH_RADIUS + f->height)), 1e-12);
 	float c     = f->height - height;
 	float root  = slope * slope - 4 * curve * c;
@@ -70,11 +69,11 @@ float2 below(Frame_Constants *f, float slope, float height) {
 	return float2(min(a, b), max(a, b));
 }
 
-float phase(float angle, float g) { // Henyey and Greenstein: how much light goes on in this direction. g is how much it prefers forwards.
+float phase(float angle, float g) { // Henyey-Greenstein phase function, with the asymmetry parameter g
 	return (1 - g * g) / (4 * PI * pow(max(1 + g * g - 2 * g * angle, 1e-4), 1.5));
 }
 
-// How much water there is on the way to the light, in units of how much it dims.
+// Optical depth towards the light.
 float water_towards(Clouds *c, float2 place, float height, float3 light, float blur) {
 	const float STEPS[7] = { 18, 40, 80, 160, 320, 640, 1600 };
 	float sum = 0, from = 0;
@@ -88,8 +87,8 @@ float water_towards(Clouds *c, float2 place, float height, float3 light, float b
 }
 
 /*
-In a cloud, light goes from drop to drop hundreds of times. That is why they are white. We can't follow all of that, but
-a trick by Magnus Wrenninge comes close: add up a few versions of the light, each weaker, reaching deeper and more equal in all directions.
+Approximation of multiple scattering by Magnus Wrenninge: a sum of octaves with decreasing radiance, extinction and anisotropy. Multiple scattering
+is the reason for the high albedo of clouds.
 */
 float scattered(float water, float angle) {
 	float sum = 0, strength = 1.9, reach = 1, forwards = 1;
@@ -102,12 +101,12 @@ float scattered(float water, float angle) {
 	return sum;
 }
 
-// Very high and thin, of ice: only one layer.
+// Cirrus: a single thin layer of ice crystals.
 float high_clouds(Clouds *c, float2 place, float blur) {
 	if (c->high <= 0) return 0;
 	float mipmap = log2(max(blur / 300, 1));
 	float2 p     = place + c->high_moved;
-	// The wind pulls them into long threads.
+	// Stretched along the wind direction.
 	float2 along = c->high_wind, across = float2(-along.y, along.x);
 	float2 s     = float2(dot(p, along) * 0.16, dot(p, across));
 	float bend   = shape_noise(c, float3(p / 14, 400), mipmap - 4);
@@ -123,11 +122,11 @@ struct Planet_View {
 	float  left, distance;
 };
 
-// The clouds of the whole planet: only a layer, as from so high they are flat.
+// Global clouds, for views from space: a single layer without volume.
 Planet_View planet_seen(Frame_Constants *f, float3 direction, float behind) {
 	Planet_View result = { 0, 1, 0 };
 	const float LAYER = 4000; // m
-	// The same space as the air uses, where the Earth is a perfect sphere.
+	// Stretched space, as in the atmosphere, in which the Earth is a sphere.
 	float3 stretched = stretch(direction);
 	float  scale     = length(stretched);
 	stretched /= scale;
@@ -141,9 +140,9 @@ Planet_View planet_seen(Frame_Constants *f, float3 direction, float behind) {
 	float3 at     = normalize(f->stretched_up * f->stretched_radius + stretched * t);
 	float  blur   = t / scale * 0.0025;
 	float2 clouds = planet_clouds(f, at, blur);
-	clouds.x *= smoothstep(0, 0.08, sqrt(root) / (RADIUS + LAYER)); // so that the edge of the planet stays smooth
+	clouds.x *= smoothstep(0, 0.08, sqrt(root) / (RADIUS + LAYER)); // fade at the limb
 	if (clouds.x <= 0) return result;
-	// Sides that look at the Sun are brighter. Most visible where it's low.
+	// Approximate shading from the height gradient, most visible at low sun elevations.
 	float slope  = dot(at, f->sun_direction);
 	float relief = clouds.y - planet_clouds(f, normalize(at + f->sun_direction * 0.0035), blur).y;
 	float bright = saturate(slope + 0.02) * (1 + clamp(relief * 2.5, -0.5, 0.5) * (1 - 0.6 * saturate(slope)));
@@ -155,7 +154,7 @@ Planet_View planet_seen(Frame_Constants *f, float3 direction, float behind) {
 }
 
 struct March {
-	float4 light     : SV_Target0; // and how much of what is behind it still gets through
+	float4 light     : SV_Target0; // alpha is the transmittance
 	float4 distances : SV_Target1;
 };
 
@@ -163,7 +162,7 @@ struct March {
 March march_fragment(Screen_Varyings input) {
 	Frame_Constants *f = constants.frame;
 	Clouds *c = f->clouds;
-	// The middle of the pixel at half the resolution that we do now.
+	// Center of the half-resolution pixel that is sampled in this frame.
 	int2   pixel  = int2(input.position.xy) * 2 + int2(constants.turn);
 	float2 uv     = (float2(pixel) + 0.5) / (constants.size * 2);
 	float3 view   = view_through(f, uv + f->shift);
@@ -176,7 +175,7 @@ March march_fragment(Screen_Varyings input) {
 	result.light     = float4(0, 0, 0, 1);
 	result.distances = float4(FAR, behind, 0, 0);
 
-	// Sunlight, or that of the Moon when there is no Sun left up there.
+	// The dominant light: the Sun, or the Moon after sunset at this height.
 	float  middle   = c->base + c->thickness * 0.6;
 	float  sun_up   = dot(f->sun_direction, f->local_up), moon_up = dot(f->moon_direction, f->local_up);
 	float3 sunlight = sunlight_at(f, middle, sun_up), moonlight = f->moon_light * sunlight_at(f, middle, moon_up);
@@ -184,17 +183,17 @@ March march_fragment(Screen_Varyings input) {
 	float3 source   = is_day ? f->sun_direction : f->moon_direction;
 	float  angle    = dot(direction, source);
 	float3 to_light = float3(dot(source, f->east), dot(source, f->north), dot(source, f->local_up));
-	// It moves every frame. Otherwise you would see stripes when the camera turns.
+	// Jittered per frame, which prevents banding during camera rotation.
 	float  random   = pixel_noise(float2(pixel) + 5.588238 * (constants.number % 64));
 
 	float3 light = 0;
-	float  left  = 1;                     // of the light from behind
+	float  left  = 1;                     // transmittance
 	float  distances = 0, weights = 0;
 
 	float2 under_top = below(f, slope, c->base + c->thickness), under_base = below(f, slope, c->base);
 	bool   has_base  = under_base.x < under_base.y;
 	float  start, end;
-	if (has_base && under_base.x > 0) { // from above, until we come out at the bottom
+	if (has_base && under_base.x > 0) { // from above the cloud layer to its base
 		start = max(under_top.x, 0);
 		end   = under_base.x;
 	} else {
@@ -214,11 +213,11 @@ March march_fragment(Screen_Varyings input) {
 		}
 		bool  dark   = sun_up < 0.1;
 		float bright = 0;
-		float thin   = c->thickness * 0.07 / max(abs(slope), 0.07); // a thin layer needs small steps
+		float thin   = c->thickness * 0.07 / max(abs(slope), 0.07); // smaller steps for thin layers
 		float t      = start;
 		bool  first  = true;
 		for (int i = 0; i < 140; i++) {
-			// Small steps nearby, and also not too many of them far away.
+			// Step size proportional to distance, with a limited number of steps.
 			float size = min(max(clamp(6 + t * 0.12, 6, 55), t * 0.009), max(thin, 6)) * (1 + max(i - 60, 0) * 0.04);
 			if (first) { t += size * random; first = false; }
 			if (t >= end) break;
@@ -235,15 +234,15 @@ March march_fragment(Screen_Varyings input) {
 				float dims  = water * EXTINCTION;
 				float sun   = scattered(water_towards(c, place, height, to_light, blur), angle);
 				float part  = saturate((height - c->base) / (c->thickness * map.y));
-				// Between small drops at the edge, light has less chances to come back. It makes the bumps visible.
+				// Reduced in-scattering at low depth (powder effect), which enhances surface detail.
 				float powder = 1 - 0.45 * exp(-dims * 90) * saturate(0.6 - angle * 0.6);
 				float3 around = lerp(below_light, skylight, saturate(0.25 + part * 0.75)) * (1 - 0.55 * saturate(map.x * 1.3) * (1 - part));
 				float3 here   = (is_day ? sunlight : moonlight) * sun * powder + around;
 				if (dark) {
 					float city = city_light(f, relative, height, dot(up_at(f, relative), f->sun_direction));
-					here += CITY_COLOR * city * (1 - part * 0.8) / (2 * PI); // from below, so the bottom gets most
+					here += CITY_COLOR * city * (1 - part * 0.8) / (2 * PI); // city light from below, strongest at the base
 				}
-				// Exact for a step in which nothing changes.
+				// Analytical integral over the step, for constant density.
 				float passes = exp(-dims * size);
 				light     += left * (1 - passes) * here;
 				distances += left * (1 - passes) * t;
@@ -256,7 +255,7 @@ March march_fragment(Screen_Varyings input) {
 		left = saturate((left - 0.01) / 0.99);
 	}
 
-	// The high layer is behind the others, or in front of them when we are above it.
+	// Cirrus is composited behind the other clouds, or in front of them if the camera is above it.
 	const float HIGH = 9000;
 	float high_t = f->height < HIGH ? below(f, slope, HIGH).y : (below(f, slope, HIGH).x < below(f, slope, HIGH).y ? below(f, slope, HIGH).x : -1);
 	if (high_t > 0 && high_t < min(behind, CLOUD_REACH * 1.5) && c->high > 0) {
@@ -284,7 +283,7 @@ March march_fragment(Screen_Varyings input) {
 
 	if (weights > 0) {
 		float away = distances / weights;
-		// The air in front of it. It's already in what is behind, so only add it for our part.
+		// Aerial perspective of the clouds. The background already includes it, so it is weighted by opacity.
 		Air air = air_until(f, direction * max(away, 1));
 		result.light       = float4(light * air.transmitted + air.light * (1 - left), left);
 		result.distances.x = away;
@@ -294,15 +293,15 @@ March march_fragment(Screen_Varyings input) {
 
 // ---- 2
 
-// How much two pixels have to do with each other: not if one is the plane and the other the sky behind it.
+// Similarity of two pixels by depth, to separate the aircraft from the background.
 float alike(float a, float b) { return exp(-3 * abs(log2(max(a, 1) / max(b, 1)))) + 1e-5; }
 
 struct Same_Behind {
 	float4 light;
-	float  valid; // 0 if none of them was the same
+	float  valid; // 0 if no sample was similar
 };
 
-// A mix of the 4 closest pixels, but mostly of those with the same thing behind them. Otherwise the plane would have an edge of clouds.
+// Bilateral upsampling: bilinear weights multiplied by depth similarity, which prevents halos around the aircraft.
 Same_Behind same_behind(uint light, uint distances, float2 uv, float behind) {
 	float2 size = float2(constants.size);
 	float2 p    = uv * size - 0.5, corner = floor(p), part = p - corner;
@@ -329,7 +328,7 @@ March gather_fragment(Screen_Varyings input) {
 	float3 view   = view_through(f, input.uv + f->shift);
 	float  behind = scene_distance(f, input.uv + f->shift, length(view));
 
-	// The new pixels around us.
+	// Neighborhood of new samples.
 	int2   middle = pixel / 2;
 	bool   is_new = all(pixel - middle * 2 == int2(constants.turn));
 	float4 sum = 0, mean = 0, square = 0;
@@ -361,7 +360,7 @@ March gather_fragment(Screen_Varyings input) {
 	result.distances = float4(away, behind, 0, 0);
 	if (constants.keep <= 0) return result;
 
-	// Where was this cloud in the last frame?
+	// Reprojection of the cloud position.
 	float3 relative = normalize(view) * away + f->clouds->camera_moved;
 	float4 position = mul(f->clouds->last_camera, float4(relative, 1));
 	float2 uv       = position.xy / position.w * float2(0.5, -0.5) + 0.5;
@@ -370,19 +369,19 @@ March gather_fragment(Screen_Varyings input) {
 	float4 before = sample_texture_mipmap(constants.last_light, Sampler.Linear_Clamp, uv, 0);
 	float2 d      = sample_texture_mipmap(constants.last_distances, Sampler.Nearest_Clamp, uv, 0).xy;
 	float  valid  = alike(d.y, behind);
-	// Next to the plane, some of the pixels in that mix saw the plane and no clouds. They would be an outline around it.
+	// History samples covered by the aircraft contain no clouds, and would cause an outline.
 	if (abs(sample_texture_mipmap(constants.last_distances, Sampler.Linear_Clamp, uv, 0).y - behind) > behind * 0.02) {
 		Same_Behind old = same_behind(constants.last_light, constants.last_distances, uv, behind);
 		before = old.light;
 		valid  = old.valid;
 	}
-	// If it's very different from what is around it now, something else was there.
+	// Clips the history to the range of the neighborhood.
 	float4 spread = sqrt(max(square - mean * mean, 0)) * 1.75 + abs(mean) * 0.03;
 	before = clamp(before, min(mean - spread, now), max(mean + spread, now));
 
 	float keep = constants.keep * valid;
-	// When the camera turns fast nobody sees details, but the old ones leave stripes. So use more of the new ones.
-	float speed = length((uv - input.uv) * constants.size); // pixels
+	// Reduces the history weight during fast camera rotation, to prevent streaks.
+	float speed = length((uv - input.uv) * constants.size); // px per frame
 	if (is_new) keep *= 0.86; else keep = lerp(keep, 1, 0.5 * valid) * lerp(1, 0.8, saturate(speed / 8 - 0.1));
 	result.light       = lerp(now, before, saturate(keep));
 	result.distances.x = lerp(away, not_too_far(f, d.x), saturate(keep) * 0.5);
@@ -394,8 +393,8 @@ March gather_fragment(Screen_Varyings input) {
 [shader("fragment")]
 float4 show_fragment(Screen_Varyings input) : SV_Target {
 	Frame_Constants *f = constants.frame;
-	float2 uv = input.uv - f->shift; // in the clouds
-	// Most of the screen needs none of the work below: there are no clouds, or no edges.
+	float2 uv = input.uv - f->shift; // in the cloud texture
+	// Early out for pixels without clouds or depth discontinuities.
 	float4 smooth = sample_texture_mipmap(constants.light, Sampler.Linear_Clamp, uv, 0);
 	if (smooth.a > 0.9995) discard;
 	float3 view   = view_through(f, input.uv);

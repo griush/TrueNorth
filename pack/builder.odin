@@ -10,7 +10,7 @@ import "core:strings"
 import "../source"
 
 /*
-Makes packs, new ones or from another. Add everything, and then write it:
+Creates packs, empty or based on an existing one. Add all entries, then write the file:
 
 	b := builder_create()
 	defer builder_destroy(&b)
@@ -25,7 +25,7 @@ Builder :: struct {
 }
 
 New_Entry :: struct {
-	entry:              Entry, // without its texts and `offset`, which are decided when writing
+	entry:              Entry, // without strings and `offset`, which are assigned on write
 	name, notice, tags: string,
 	stored:             []u8,
 }
@@ -41,12 +41,12 @@ builder_destroy :: proc(b: ^Builder) {
 	b^ = {}
 }
 
-// `data` is what the reading side gets back. `block` is how many bytes belong together in it, see `_read`.
+// `data` is the uncompressed content. `block` is the element size for byte shuffling, see `_read`.
 @(require_results)
 builder_add :: proc(b: ^Builder, kind: Kind, name, notice: string, data: []u8, block: int, tags := "") -> (id: u32, err: Error) {
 	context.allocator = b.allocator
 	stored := _compress(data, block) or_return
-	// Models by the same author often share materials and textures, and each is only stored once.
+	// Deduplicated, as models by the same author often share materials and textures.
 	if kind != .Model {
 		for e in b.entries {
 			if e.entry.kind == kind && int(e.entry.size) == len(data) && int(e.entry.block) == block && e.notice == notice && string(e.stored) == string(stored) {
@@ -66,11 +66,11 @@ builder_add :: proc(b: ^Builder, kind: Kind, name, notice: string, data: []u8, b
 	return b.last_id, nil
 }
 
-// Everything in a pack, as it is. Only at the start, as things keep their ids.
+// Copies all entries of a pack unmodified. Must be called first, as entry IDs are preserved.
 @(require_results)
 builder_add_pack :: proc(b: ^Builder, pack: Pack) -> Error {
 	context.allocator = b.allocator
-	assert(len(b.entries) == 0, "the ids of this pack could be in use")
+	assert(len(b.entries) == 0, "entry IDs of this pack may collide")
 	for e in pack.entries {
 		stored := make([]u8, e.stored_size) or_return
 		if err := source.read(pack.source, stored, e.offset); err != nil {
@@ -89,26 +89,26 @@ builder_find :: proc(b: Builder, kind: Kind, name: string) -> (id: u32, found: b
 	return
 }
 
-// Other names and tags for something. A pack never has two things of the same kind with the same name.
+// Changes the name and tags of an entry. Names are unique per entry kind.
 @(require_results)
 builder_change :: proc(b: ^Builder, id: u32, name, tags: string) -> Problem {
-	if name == "" { return "it needs a name" }
+	if name == "" { return "the name is empty" }
 	for &e in b.entries {
 		if e.entry.id != id { continue }
-		if other, exists := builder_find(b^, e.entry.kind, name); exists && other != id { return fmt.tprintf("there is already something called %q", name) }
+		if other, exists := builder_find(b^, e.entry.kind, name); exists && other != id { return fmt.tprintf("the name %q is already in use", name) }
 		delete(e.name, b.allocator)
 		delete(e.tags, b.allocator)
 		e.name = strings.clone(name, b.allocator)
 		e.tags = strings.clone(tags, b.allocator)
 		return nil
 	}
-	return "it isn't there"
+	return "entry not found"
 }
 
-// Also what only this used, such as the textures of a tree. `pack` is where everything in `b` came from.
+// Also removes dependencies without other references, such as the textures of a tree. `pack` is the source of all entries in `b`.
 @(require_results)
 builder_remove :: proc(b: ^Builder, pack: Pack, id: u32) -> Problem {
-	if _, exists := pack.by_id[id]; !exists { return "it isn't there" }
+	if _, exists := pack.by_id[id]; !exists { return "entry not found" }
 	needs := make(map[u32][]u32, context.temp_allocator)
 	users := make(map[u32]int, context.temp_allocator)
 	for e in pack.entries {
@@ -117,7 +117,7 @@ builder_remove :: proc(b: ^Builder, pack: Pack, id: u32) -> Problem {
 		needs[e.id] = list
 		for n in list { users[n] += 1 }
 	}
-	if users[id] > 0 { return "something else uses it, so remove that first" }
+	if users[id] > 0 { return "it is referenced by another entry" }
 
 	gone := make([dynamic]u32, context.temp_allocator)
 	append(&gone, id)
@@ -135,7 +135,7 @@ builder_remove :: proc(b: ^Builder, pack: Pack, id: u32) -> Problem {
 	return nil
 }
 
-// The materials of a model, or the textures of a material. Each only once.
+// Dependencies of an entry, without duplicates: the materials of a model, or the textures of a material.
 @(private="file")
 _needs :: proc(pack: Pack, e: Entry) -> (ids: []u32, err: Error) {
 	list := make([dynamic]u32, context.temp_allocator)
@@ -161,7 +161,7 @@ _entry_delete :: proc(e: New_Entry, allocator: runtime.Allocator) {
 	delete(e.stored, allocator)
 }
 
-// Nothing is at `path` until it's complete. So this can also replace the pack that everything came from.
+// The file is written to a temporary path and renamed on completion, so it can replace the source pack.
 @(require_results)
 builder_write :: proc(b: ^Builder, path: string) -> Error {
 	texts := make([dynamic]u8, context.temp_allocator)
@@ -207,7 +207,7 @@ builder_write :: proc(b: ^Builder, path: string) -> Error {
 	return nil
 }
 
-// All first bytes of the blocks, then all second ones... The opposite of what `_read` does.
+// Byte shuffle: groups the n-th bytes of all elements. Inverse of the unshuffle in `_read`.
 @(private)
 _compress :: proc(data: []u8, block: int, allocator := context.allocator) -> (stored: []u8, err: Error) {
 	split := make([]u8, len(data)) or_return
@@ -224,7 +224,7 @@ _compress :: proc(data: []u8, block: int, allocator := context.allocator) -> (st
 	return out[:], nil
 }
 
-// A model with parts of all versions one after another, as in Model_Header. `header` gets its counts from the slices.
+// A model with the parts of all LODs in sequence, see Model_Header. The counts in `header` are derived from the slices.
 @(private)
 _model_bytes :: proc(header: Model_Header, vertices: []Vertex, indices: []u32, versions: []Version, parts: []Part, allocator: runtime.Allocator) -> []u8 {
 	header := header

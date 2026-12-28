@@ -11,42 +11,42 @@ import "forge:gpu"
 import "pack"
 
 /*
-The models of all packs in data/packs. Opening a pack only reads the list of what is in it. Models and textures come from the disk when
-somebody uses them, and leave again when nobody has for a while. See loader.odin.
+Models of all packs in data/packs. Opening a pack only reads its directory. Models and textures are streamed on demand, and evicted after a period
+without use. See loader.odin.
 */
 Models :: struct {
 	device:    ^gpu.Device,
 	loader:    ^Loader,
 	pipeline:  gpu.Pipeline,
 	packs:     [dynamic]Loaded_Pack,
-	list:      [dynamic]Model,          // of all packs. This and `textures` only change in `models_open`, as loader threads use them.
-	textures:  [dynamic]Loaded_Texture, // the same
+	list:      [dynamic]Model,          // across all packs. This and `textures` are only resized in `models_open`, as loader threads access them.
+	textures:  [dynamic]Loaded_Texture, // see `list`
 	placed:    [dynamic]Placed_Model,
-	triangles: int,                     // in the last frame
+	triangles: int,                     // drawn in the last frame
 	now:       f64,                     // s, only for `last_used`
 	frame:     int,
-	uploads:   [dynamic]Texture_Upload, // that the graphics card may still be copying
+	uploads:   [dynamic]Texture_Upload, // staging buffers of uploads in flight
 }
 
 KEEP_UNUSED      :: 30.0      // s
-UPLOAD_PER_FRAME :: 6_000_000 // bytes of textures, or one if that is larger. More would be a noticeable pause.
+UPLOAD_PER_FRAME :: 6_000_000 // bytes of textures, or a single larger one. Bounds the frame time.
 
 Loaded_Pack :: struct {
 	using pack: pack.Pack,
-	name:       string, // of its file
-	textures:   map[u32]int, // from id to place in `Models.textures`
+	name:       string, // file name
+	textures:   map[u32]int, // from entry ID to index in `Models.textures`
 }
 
 Loaded_Texture :: struct {
 	name:      string,
-	source:    int, // in `Models.packs`
+	source:    int, // index into `Models.packs`
 	id:        u32,
 	state:     Load_State, // atomic
 	last_used: f64,
 
-	content:   pack.Texture, // only its header, once it's on the graphics card
+	content:   pack.Texture, // header only, after the upload
 	texture:   gpu.Texture,
-	index:     u32, // where shaders find it
+	index:     u32, // bindless descriptor index
 }
 
 Texture_Upload :: struct {
@@ -58,21 +58,21 @@ NO_TEXTURE :: max(u32)
 
 Model :: struct {
 	name, tags:    string,
-	source:        int, // in `Models.packs`
+	source:        int, // index into `Models.packs`
 	id:            u32,
 	state:         Load_State, // atomic
 	last_used:     f64,
 
-	// Only when loaded.
-	using content: pack.Model, // once it's on the graphics card, without its vertices and indices, as those are here:
+	// Valid when loaded.
+	using content: pack.Model, // after the upload, without vertices and indices, as those are in:
 	vertex_buffer: gpu.Buffer,
 	index_buffer:  gpu.Buffer,
-	materials:     []Model_Material, // of each part
-	radius:        f32, // m, of a cylinder around it
+	materials:     []Model_Material, // per mesh part
+	radius:        f32, // m, bounding cylinder
 }
 
 Model_Material :: struct {
-	color, normal: int, // in `Models.textures`. `normal` is -1 if it has none.
+	color, normal: int, // indices into `Models.textures`. `normal` is -1 if there is none.
 	cut:           f32,
 }
 
@@ -86,12 +86,12 @@ Model_Constants :: struct {
 	frame:           gpu.Address,
 	vertices:        gpu.Address,
 	rotation:        [4]f32,
-	position:        [3]f32, // relative to the camera
+	position:        [3]f32, // camera-relative
 	low, size:       [3]f32,
 	uv_low, uv_size: [2]f32,
 	color, normal:   u32,
 	cut:             f32,
-	trees, lights:   gpu.Address, // only for forests, instead of `rotation` and `position`
+	trees, lights:   gpu.Address, // instance data of forests, replacing `rotation` and `position`
 }
 
 models_create :: proc(models: ^Models, device: ^gpu.Device, loader: ^Loader) -> gpu.Error {
@@ -139,7 +139,7 @@ models_open :: proc(models: ^Models) {
 	}
 }
 
-// Nothing may use them anymore: no loader thread, and not the graphics card.
+// No loader thread and no GPU work may reference the models anymore.
 @(private="file")
 models_close :: proc(models: ^Models) {
 	for &model in models.list {
@@ -164,10 +164,10 @@ models_close :: proc(models: ^Models) {
 }
 
 /*
-Puts a new file in the place of a pack, or next to the others if there is no such pack, and opens all of them again. Whoever has numbers
-of models or textures must look for them again. Not while recording a frame.
+Closes all packs, calls `change` with `data`, and opens the resulting packs. Invalidates all model and texture indices. Not during command
+recording.
 */
-models_replace_pack :: proc(models: ^Models, file, path: string) -> os.Error {
+models_reload :: proc(models: ^Models, data: $T, change: proc(data: T)) {
 	Place :: struct { name: string, id: u32, position: [3]f64 }
 	placed := make([dynamic]Place, context.temp_allocator)
 	for p in models.placed {
@@ -177,23 +177,31 @@ models_replace_pack :: proc(models: ^Models, file, path: string) -> os.Error {
 	loader_forget(models.loader, models)
 	gpu.device_wait_idle(models.device)
 	models_close(models)
-	err := os.rename(file, path) // Windows only allows this while nobody has the old one open
+	change(data)
 	models_open(models)
 
 	clear(&models.placed)
 	for p in placed {
 		if index, found := models_find(models, p.name, p.id); found { append(&models.placed, Placed_Model{index, p.position}) }
 	}
-	return err
 }
 
-// `source` is the name of the file of the pack.
+// Atomically replaces a pack file, or adds it if it doesn't exist.
+models_replace_pack :: proc(models: ^Models, file, path: string) -> (err: os.Error) {
+	Change :: struct { file, path: string, err: ^os.Error }
+	models_reload(models, Change{file, path, &err}, proc(c: Change) {
+		c.err^ = os.rename(c.file, c.path) // fails on Windows while the target is open
+	})
+	return
+}
+
+// `source` is the file name of the pack.
 models_find :: proc(models: ^Models, source: string, id: u32) -> (index: int, found: bool) {
 	for m, i in models.list { if m.id == id && models.packs[m.source].name == source { return i, true } }
 	return
 }
 
-// After the loader stopped, and when the graphics card is done.
+// Call after the loader stopped and the GPU is idle.
 models_destroy :: proc(models: ^Models) {
 	models_close(models)
 	delete(models.packs)
@@ -205,7 +213,7 @@ models_destroy :: proc(models: ^Models) {
 
 @(private="file")
 model_forget :: proc(model: ^Model) {
-	// Until it's on the graphics card, these two are parts of `data`.
+	// Views into `data`, until the upload.
 	if model.data == nil {
 		delete(model.versions)
 		delete(model.parts)
@@ -215,7 +223,7 @@ model_forget :: proc(model: ^Model) {
 	model.content, model.materials = {}, nil
 }
 
-// Call this in every frame in which you want to use it. Only if it returns .Ready you can.
+// Requests a model. Call in every frame that uses it. It may only be drawn if this returns .Ready.
 model_use :: proc(models: ^Models, index: int) -> Load_State {
 	model := &models.list[index]
 	model.last_used = models.now
@@ -240,7 +248,7 @@ model_use :: proc(models: ^Models, index: int) -> Load_State {
 	return result
 }
 
-// The same for a texture, by its place in `Models.textures`.
+// Likewise for a texture, by its index in `Models.textures`.
 texture_use :: proc(models: ^Models, index: int) -> Load_State {
 	texture := &models.textures[index]
 	texture.last_used = models.now
@@ -258,7 +266,7 @@ texture_read :: proc(owner: rawptr, index: int) {
 	texture := &models.textures[index]
 	err: pack.Error
 	texture.content, err = pack.read_texture(models.packs[texture.source].pack, texture.id)
-	if err != nil { log.errorf("Cannot use the texture %s: %v", texture.name, err) }
+	if err != nil { log.errorf("Cannot load the texture %s: %v", texture.name, err) }
 	load_done(&texture.state, err == nil)
 }
 
@@ -289,13 +297,13 @@ model_read :: proc(owner: rawptr, index: int) {
 	models := (^Models)(owner)
 	model  := &models.list[index]
 	err    := read(models, model)
-	if err != nil { log.errorf("Cannot use the model %s: %v", model.name, err) }
+	if err != nil { log.errorf("Cannot load the model %s: %v", model.name, err) }
 	load_done(&model.state, err == nil)
 }
 
-// Copies what was loaded to the graphics card, and removes what nobody needs. In every frame, before anything uses it.
+// Uploads loaded resources and evicts unused ones. Call every frame, before any use.
 models_update :: proc(models: ^Models, cmd: ^gpu.Command_Buffer, dt: f64) {
-	models.now   += min(dt, 0.1) // so that nothing goes away during a pause, while the graphics card still uses it
+	models.now   += min(dt, 0.1) // clamped, so that a stall doesn't evict resources still referenced by frames in flight
 	models.frame += 1
 	for i := 0; i < len(models.uploads); {
 		if models.frame - models.uploads[i].frame < gpu.FRAMES_IN_FLIGHT {
@@ -314,7 +322,7 @@ models_update :: proc(models: ^Models, cmd: ^gpu.Command_Buffer, dt: f64) {
 			if sent > 0 && sent + size > UPLOAD_PER_FRAME { continue }
 			sent += size
 			err := texture_send(models, cmd, &texture)
-			if err != nil { log.errorf("Cannot use the texture %s: %v", texture.name, err) }
+			if err != nil { log.errorf("Cannot create the texture %s: %v", texture.name, err) }
 			delete(texture.content.data)
 			texture.content.data, texture.content.pixels = nil, nil
 			texture.state = .Ready if err == nil else .Failed
@@ -328,7 +336,7 @@ models_update :: proc(models: ^Models, cmd: ^gpu.Command_Buffer, dt: f64) {
 		#partial switch load_state(&model.state) {
 		case .Loaded:
 			err := model_send(models, &model)
-			if err != nil { log.errorf("Cannot use the model %s: %v", model.name, err) }
+			if err != nil { log.errorf("Cannot create the model %s: %v", model.name, err) }
 			model.state = .Ready if err == nil else .Failed
 		case .Ready:
 			if models.now - model.last_used < KEEP_UNUSED { continue }
@@ -372,14 +380,14 @@ version_parts :: proc(model: Model, version: int) -> []pack.Part {
 	return model.parts[v.first_part:][:v.part_count]
 }
 
-// The textures of a part that `version_parts` returned.
+// Textures of a part returned by `version_parts`.
 part_material :: proc(models: ^Models, model: Model, version, part: int) -> (color, normal: u32, cut: f32) {
 	v := model.versions[min(version, len(model.versions) - 1)]
 	m := model.materials[int(v.first_part) + part]
 	return models.textures[m.color].index, models.textures[m.normal].index if m.normal >= 0 else NO_TEXTURE, m.cut
 }
 
-// `version` is 0 for the most detailed one.
+// `version` is the LOD, 0 is the most detailed.
 models_draw :: proc(models: ^Models, cmd: ^gpu.Command_Buffer, frame: gpu.Address, camera: Camera, version: int) {
 	models.triangles = 0
 	if len(models.placed) == 0 { return }

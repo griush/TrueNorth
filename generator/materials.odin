@@ -1,6 +1,6 @@
-package terrain_tool
+package generator
 
-import "../../pack"
+import "../pack"
 import "core:fmt"
 import "core:image/jpeg"
 import "core:math"
@@ -10,24 +10,23 @@ import "core:os"
 import "core:time"
 
 /*
-Pieces of real ground, photographed by Poly Haven, who gave them away without any conditions (CC0). Each is a square that repeats without visible
-edges, in two images:
+Generates the tileable ground materials in default.pack. Each consists of two textures:
 
-- its color, with its height in the fourth channel (BC3)
-- which way each point faces, from the left and from above (BC5): the "normal map", which makes light show bumps that aren't in the triangles
+- albedo, with a height map in the alpha channel (BC3)
+- tangent-space normal map (BC5)
 */
 MATERIALS_FILE   :: "assets/packs/default.pack"
 MATERIALS_CACHE  :: "materials"
 MATERIALS_SERVER :: "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k"
 
 Material :: struct {
-	name:     string, // where the game finds it, see materials.odin there
+	name:     string, // entry name in the pack, see Ground_Kind in materials.odin of the game
 	source:   string,
-	grey:     f32,    // how much of the differences between hues to remove
-	contrast: f32,    // how much of those in brightness to keep
+	grey:     f32,    // chroma variation to remove, 0 to 1
+	contrast: f32,    // luminance variation to preserve
 	repeats:  f32,    // see pack.Material
 	largest:  f32,
-	bumps:    f32,    // how steep they are on average, or 0 for as they are in the photo
+	bumps:    f32,    // RMS slope of the normal map, or 0 to preserve the source
 }
 
 @(rodata)
@@ -39,20 +38,21 @@ MATERIALS := []Material{
 	{"Stones",  "rocks_ground_05",   0.5,  0.8,  8,   4, 0},
 	{"Sand",    "coast_sand_01",     0.5,  0.8,  1,   2, 0}, // 19 m
 	{"Snow",    "snow_02",           1,    1,    8,   4, 0},
-	// The first one is for stains and cracks, and the others for the grain. Those have to look alike, so that nobody sees where one becomes the next.
+	// The first one provides low-frequency detail such as stains and cracks, and the others the aggregate. The latter must have similar statistics, to
+	// hide the transitions.
 	{"Asphalt",      "aerial_asphalt_01", 1, 0.5,  1, 0, 0}, // 19 m
 	{"Asphalt new",  "asphalt_track",     1, 0.7,  8, 0, 0.2},
 	{"Asphalt worn", "asphalt_pit_lane",  1, 0.7,  8, 0, 0.2},
 	{"Asphalt old",  "asphalt_04",        1, 0.7,  4, 0, 0.2}, // 4.8 m
 }
 
-@(private="file") N :: 1024 // pixels, both ways
+@(private="file") N :: 1024 // px, width and height
 
-// All rows from top to bottom.
+// Row-major, top to bottom.
 @(private="file")
 Images :: struct {
-	color:  [][4]f32, // linear, with the height from 0 to 1
-	normal: [][4]f32, // x to the right, y up in the image, z out of it
+	color:  [][4]f32, // linear, with the height in alpha
+	normal: [][4]f32, // x is right, y is up in the image, and z is the surface normal
 }
 
 generate_materials :: proc() -> (ok: bool) {
@@ -69,7 +69,7 @@ generate_materials :: proc() -> (ok: bool) {
 		defer { delete(images.color); delete(images.normal) }
 		if !load_material(material.source, &images) { return }
 
-		// Mostly keep how bright it is: the game decides the color, and moss on a rock would become bright yellow.
+		// Preserves mostly luminance, as the terrain color is applied at runtime and would amplify chroma variation.
 		sum: [3]f64
 		for c in images.color { sum += {f64(c.r), f64(c.g), f64(c.b)} }
 		sum /= N * N
@@ -84,14 +84,14 @@ generate_materials :: proc() -> (ok: bool) {
 		if material.bumps > 0 { even_out_bumps(images.normal, material.bumps) }
 		e := &encoded[index]
 		e.average = average
-		// Where bumps differ, their average is shorter. The shader never sees that: it only makes them weaker.
+		// Averaged normals become shorter. The BC5 encoding discards the length, so this only attenuates the slopes.
 		pack.append_mipmaps(&e.color,  images.color,  N, .BC3)
 		pack.append_mipmaps(&e.normal, images.normal, N, .BC5)
 	})
 
 	b := pack.builder_create()
 	defer pack.builder_destroy(&b)
-	// The models of the game are in there too, and they stay.
+	// Other entries, such as models, are preserved.
 	if os.exists(MATERIALS_FILE) {
 		old, err := pack.open(MATERIALS_FILE)
 		if err == nil { err = pack.builder_add_pack(&b, old) }
@@ -117,7 +117,7 @@ generate_materials :: proc() -> (ok: bool) {
 		return nil
 	}
 	for m, i in MATERIALS {
-		if len(encoded[i].normal) == 0 { return } // it already said why
+		if len(encoded[i].normal) == 0 { return } // the error has already been reported
 		if err := add(&b, m, encoded[i]); err != nil {
 			fmt.eprintfln("cannot add %s: %v", m.name, err)
 			return
@@ -159,14 +159,14 @@ load_material :: proc(name: string, images: ^Images) -> (ok: bool) {
 
 	even_out(images.color)
 
-	// Use the whole range of heights.
+	// Normalizes the height range.
 	low, high := f32(1), f32(0)
 	for c in images.color { low, high = min(low, c.a), max(high, c.a) }
 	for &c in images.color { c.a = (c.a - low) / max(high - low, 0.001) }
 	return true
 }
 
-// Makes large areas equally bright. Otherwise a darker corner becomes a grid from far away, as the image repeats.
+// Removes low-frequency luminance variation, which would make the tiling visible at a distance.
 @(private="file")
 even_out :: proc(colors: [][4]f32) {
 	blurry := blur(colors, N / 10)
@@ -176,10 +176,11 @@ even_out :: proc(colors: [][4]f32) {
 	for &c, i in colors { c.rgb *= middle / linalg.max(blurry[i], [3]f32{0.001, 0.001, 0.001}) }
 }
 
-// The same for the grain of asphalt: slopes that are larger than its stones would be stripes towards a low Sun. Then makes all as steep as `bumps`.
+// Likewise for asphalt normals: slopes at a scale above the aggregate size cause visible stripes at low sun elevations. Then normalizes the RMS
+// slope to `bumps`.
 @(private="file")
 even_out_bumps :: proc(normals: [][4]f32, bumps: f32) {
-	for &n in normals { n.xyz /= max(n.z, 0.1) } // now x and y are slopes
+	for &n in normals { n.xyz /= max(n.z, 0.1) } // x and y are now slopes
 	blurry := blur(normals, N / 50)
 	defer delete(blurry)
 	sum: f64
@@ -191,7 +192,7 @@ even_out_bumps :: proc(normals: [][4]f32, bumps: f32) {
 	for &n in normals { n.xyz = linalg.normalize([3]f32{n.x * stronger, n.y * stronger, 1}) }
 }
 
-// The average of a square around each pixel, twice, first along rows and then along columns.
+// Box filter, applied twice per axis.
 @(private="file")
 blur :: proc(image: [][4]f32, radius: int) -> (blurry: [][3]f32) {
 	blurry = make([][3]f32, N * N)

@@ -1,53 +1,50 @@
 /*
-A flight model that calculates how a plane flies from its shape, which is called "blade element theory".
+Flight dynamics model based on blade element theory.
 
-A Design (design.odin) describes the shape. Its wings are cut into strips, and every strip gets its own force from the
-air that it meets: when the plane rolls, the wing that goes down meets it from below, and one can stall before the
-other. A force far from the center of mass also turns the plane. Nothing says how fast it rolls or how stable it is.
+A Design (design.odin) defines the geometry. Its wings are divided into strips, and each strip generates forces from its local airflow. Roll damping,
+asymmetric stall and stability therefore emerge from the geometry, without prescribed stability derivatives.
 
-Units are SI, angles are radians. The plane's own ("body") axes are x = right, y = forward, z = up.
-Aviation literature uses x = forward, y = right, z = down: convert when copying data from it.
+SI units and radians. Body axes are x = right, y = forward, z = up. Aviation literature uses x = forward, y = right, z = down, so data must be converted.
 
-This package knows nothing about windows, graphics, or which plane and planet it is simulating.
+This package is independent of windowing, rendering, and any specific aircraft or planet.
 */
 package flight
 
 import "core:math"
 import "core:math/linalg"
 
-// Changes during flight. Copying it is enough to save, restore or blend it.
+// Dynamic state. Plain data, so it can be copied to save, restore or interpolate.
 State :: struct {
-	position:         [3]f64, // m, world. Any axes will do, as long as they are the same everywhere.
-	velocity:         [3]f64, // m/s, world. Relative to the ground, not to the air.
-	orientation:      quaternion256, // takes body axes to world axes
-	angular_velocity: [3]f64, // rad/s, around the body axes
-	circulation:      [MAX_STRIPS]f64, // m²/s, of every strip. See vortices.odin.
+	position:         [3]f64, // m, world, in any inertial or rotating frame that is used consistently
+	velocity:         [3]f64, // m/s, world, relative to the ground
+	orientation:      quaternion256, // body to world rotation
+	angular_velocity: [3]f64, // rad/s, in body axes
+	circulation:      [MAX_STRIPS]f64, // m²/s, bound circulation per strip, see vortices.odin
 	propeller_speed:  f64, // rad/s
-	surfaces:         Controls, // where the control surfaces are, which follow the pilot with some delay
+	surfaces:         Controls, // actual control surface positions, which lag behind the inputs
 }
 
-// What the pilot does. A keyboard, joystick, autopilot or network player: the plane can't tell.
+// Control inputs, independent of their source.
 Controls :: struct {
-	pitch:    f64, // -1 to 1, positive is nose up (stick back)
-	roll:     f64, // -1 to 1, positive is right
-	yaw:      f64, // -1 to 1, positive is right
+	pitch:    f64, // -1 to 1, positive is nose up
+	roll:     f64, // -1 to 1, positive is right wing down
+	yaw:      f64, // -1 to 1, positive is nose right
 	throttle: f64, //  0 to 1
-	trim:     f64, // -1 to 1, added to pitch: where the stick stays when nobody holds it
+	trim:     f64, // -1 to 1, added to pitch
 	brake:    f64, //  0 to 1
 	flaps:    f64, //  0 to 1
 }
 
-// Numbers that are useful to the pilot, and to the simulation itself.
+// Derived quantities for instruments and for the simulation.
 Readings :: struct {
-	airspeed:        f64, // m/s, relative to the air
-	angle_of_attack: f64, // between where the nose points and where the air comes from, seen from the side
-	sideslip:        f64, // the same seen from above. Positive when the air comes from the right.
+	airspeed:        f64, // m/s, true airspeed
+	angle_of_attack: f64, // between the longitudinal axis and the relative wind, in the plane of symmetry
+	sideslip:        f64, // lateral angle of the relative wind, positive from the right
 	velocity:        [3]f64, // relative to the air, in body axes
 }
 
 /*
-Flying straight ahead. `orientation` takes the plane's axes to world axes, so (0, 1, 0) turned by it is where
-the nose points to.
+Initial state in straight flight. `orientation` rotates body axes to world axes, so the image of (0, 1, 0) is the direction of the nose.
 */
 state_make :: proc(position: [3]f64, orientation: quaternion256, airspeed: f64) -> State {
 	return {
@@ -57,18 +54,17 @@ state_make :: proc(position: [3]f64, orientation: quaternion256, airspeed: f64) 
 	}
 }
 
-// Turns a direction from the plane's axes to world axes.
+// Rotates a vector from body to world axes.
 to_world :: proc(state: State, v: [3]f64) -> [3]f64 { return linalg.quaternion256_mul_vector3(state.orientation, v) }
 
-// And back.
+// Inverse of the above.
 to_body :: proc(state: State, v: [3]f64) -> [3]f64 { return linalg.quaternion256_mul_vector3(conj(state.orientation), v) }
 
-// Where the nose points to, in world axes.
+// Longitudinal axis in world coordinates.
 nose :: proc(state: State) -> [3]f64 { return to_world(state, {0, 1, 0}) }
 
 readings :: proc(state: State, air: Air) -> (r: Readings) {
-	// A plane only feels its movement through the air. In a 20 m/s tailwind it goes 20 m/s faster over
-	// the ground, but flies exactly the same.
+	// Velocity relative to the air mass, which determines all aerodynamic forces.
 	r.velocity = to_body(state, state.velocity - air.velocity)
 	r.airspeed = linalg.length(r.velocity)
 	if r.airspeed > 0.001 {
@@ -78,18 +74,18 @@ readings :: proc(state: State, air: Air) -> (r: Readings) {
 	return
 }
 
-// Everything that pushes the plane.
+// All forces acting on the aircraft.
 Forces :: struct {
-	lift, drag, thrust, weight: [3]f64, // N, in world axes. Lift and drag are those of all strips together.
-	ground:                     [3]f64, // N, in world axes, of all wheels together
-	torque:                     [3]f64, // Nm, in body axes, around the center of mass
-	strips:                     [MAX_STRIPS]Strip_Force, // the same order as in the model
-	stall:                      f64, // how much of the main wing is stalled, 0 to 1
+	lift, drag, thrust, weight: [3]f64, // N, in world axes. Lift and drag are totals of all strips.
+	ground:                     [3]f64, // N, in world axes, total of all wheels
+	torque:                     [3]f64, // Nm, in body axes, about the center of mass
+	strips:                     [MAX_STRIPS]Strip_Force, // in the strip order of the model
+	stall:                      f64, // stalled fraction of the main wing, 0 to 1
 	wheels:                     [MAX_WHEELS]Contact,
 	propeller:                  Propeller_State,
 }
 
-// `controls` is where the surfaces are, so usually `state.surfaces`. `influence` is only for `step`.
+// `controls` are actual surface positions, normally `state.surfaces`. `influence` is only required by `step`.
 forces :: proc(state: State, model: ^Model, controls: Controls, environment: Environment, influence: ^Influence = nil) -> (f: Forces) {
 	f.wheels = wheel_contacts(state, model, controls, environment)
 	ground: [3]f64
@@ -103,20 +99,20 @@ forces :: proc(state: State, model: ^Model, controls: Controls, environment: Env
 	controls.roll += model.roll_tab
 	controls.yaw  += model.yaw_tab
 
-	// The propeller comes first, as the rest of the plane flies in its air.
+	// The propeller is evaluated first, as its slipstream affects the other components.
 	velocity, air := velocity_through_air(state, model.engine.position, environment)
 	if model.engine.propeller.blades > 0 {
 		f.propeller = propeller_make(model.engine.propeller, velocity, state.propeller_speed, air.density)
 		f.torque   += f.propeller.torque
 		f.torque.y -= engine_torque(model.engine, controls.throttle, air.density)
-		// What spins resists turning its axis, and answers at a right angle to it.
+		// Gyroscopic torque of the propeller.
 		f.torque   -= linalg.cross(state.angular_velocity, [3]f64{0, model.engine.propeller.inertia * state.propeller_speed, 0})
 		f.torque   += linalg.cross(model.engine.position, f.propeller.force)
 	}
 
 	lift, drag: [3]f64
 	induced := induced_velocities(state, model, environment, influence)
-	// The propeller can blow over the tail from the front while the wind comes from behind. All wakes follow the wind, so both count.
+	// With a tailwind on the ground, slipstream and relative wind at the tail can be opposed. Wakes follow the relative wind, so both are considered.
 	plane_formed := vortex_formed(-wake_direction(state, environment).y)
 	for strip, i in model.strips[:model.strip_count] {
 		velocity, air = velocity_through_air(state, strip.position, environment)
@@ -146,9 +142,8 @@ forces :: proc(state: State, model: ^Model, controls: Controls, environment: Env
 	drag     += body
 	f.torque += linalg.cross(model.body.position, body)
 
-	// A long body wants to fly sideways. Air pushes on one side of its nose, and on the other side of its tail: together no
-	// force, but a torque, proportional to how much air it moves out of the way. Found by Munk, for airships.
-	LONG_BODY :: 0.85 // 1 if it's infinitely thin, and 0 for a ball
+	// Munk moment: a slender body in inviscid flow experiences no net force, but a destabilizing moment proportional to its volume.
+	LONG_BODY :: 0.85 // apparent mass factor: 1 for infinite slenderness, 0 for a sphere
 	across   := [3]f64{velocity.x, 0, velocity.z}
 	f.torque += LONG_BODY * air.density * model.body_volume * velocity.y * linalg.cross([3]f64{0, 1, 0}, -across)
 
@@ -159,7 +154,7 @@ forces :: proc(state: State, model: ^Model, controls: Controls, environment: Env
 	return
 }
 
-// How a part of the plane moves through the air around it, in body axes. Turning adds to it: wing tips move the most.
+// Velocity of a point on the aircraft relative to the local air, in body axes, including the rotational contribution.
 @(private)
 velocity_through_air :: proc(state: State, part: [3]f64, environment: Environment) -> (velocity: [3]f64, air: Air) {
 	air = air_at(environment, to_world(state, part))
@@ -168,14 +163,14 @@ velocity_through_air :: proc(state: State, part: [3]f64, environment: Environmen
 	return
 }
 
-// Positive if its back goes down. `side` is 1 for the right wing, and -1 for the left one.
+// Deflection, positive for trailing edge down. `side` is 1 for the right wing, and -1 for the left one.
 surface_angle :: proc(surface: Control_Surface, side: f64, controls: Controls) -> f64 {
 	amount: f64
 	switch surface.control {
 	case .None:     return 0
 	case .Elevator: amount = -(controls.pitch + controls.trim)
 	case .Aileron:  amount = -controls.roll * side
-	case .Rudder:   amount = controls.yaw // "down" is right for a vertical wing
+	case .Rudder:   amount = controls.yaw // trailing edge right for a vertical surface
 	case .Flaps:    amount = controls.flaps
 	}
 	amount = clamp(amount, -1, 1)
@@ -183,16 +178,15 @@ surface_angle :: proc(surface: Control_Surface, side: f64, controls: Controls) -
 }
 
 /*
-A thumb can move a small stick all the way at once. A pilot moves a yoke, which takes a moment, and is connected to the
-surfaces with cables. The faster it flies, the harder the air pushes them back, by the square of the speed. That is
-good: it's what stops people from breaking their planes.
+Control system dynamics. Input rates are limited to those of a pilot with a yoke. Aerodynamic hinge moments increase with the square of the
+airspeed, and limit the maximum deflection at high speed, which protects the structure.
 */
 @(private)
 move_surfaces :: proc(state: ^State, model: ^Model, controls: Controls, environment: Environment, dt: f64) {
-	ARM_TIME :: 0.3 // s, to move them from the middle all the way
+	ARM_TIME :: 0.3 // s, from neutral to full deflection
 
 	now := state.surfaces
-	state.surfaces = controls // what isn't mentioned below, follows at once
+	state.surfaces = controls // inputs not handled below are applied without lag
 	step := dt / max(model.flaps_time, dt)
 	state.surfaces.flaps = now.flaps + clamp(controls.flaps - now.flaps, -step, step)
 
@@ -207,9 +201,8 @@ move_surfaces :: proc(state: ^State, model: ^Model, controls: Controls, environm
 }
 
 /*
-Air from the side has to go around the body. If the wing is on top, it goes up on that side and down on the other, so
-the plane rolls away from the wind, as if its wings pointed up more. With a low wing it's the opposite, which is why
-those do point up more. This is the flow around a cylinder.
+Wing-fuselage interference in sideslip: crossflow around the fuselage induces upwash on one side and downwash on the other. For a high wing this
+adds an effective dihedral, and for a low wing an effective anhedral. Modeled as potential flow around a cylinder.
 */
 @(private)
 air_around_body :: proc(strip: Strip, velocity: [3]f64) -> [3]f64 {
@@ -217,17 +210,17 @@ air_around_body :: proc(strip: Strip, velocity: [3]f64) -> [3]f64 {
 	r        := strip.from_body
 	square   := strip.body_radius * strip.body_radius
 	distance := max(linalg.dot(r, r), square)
-	wind     := [3]f64{-velocity.x, 0, 0} // only the part from the side: the wing goes through the body, and lifts there too
+	wind     := [3]f64{-velocity.x, 0, 0} // lateral component only. The wing carries lift through the fuselage.
 	return square * (wind / distance - 2 * linalg.dot(wind, r) * r / (distance * distance))
 }
 
-// Advances the simulation by `dt`. Always use the same small `dt`, or planes fly differently on every computer.
+// Advances the simulation by `dt`. Requires a small, constant `dt` for reproducible results.
 step :: proc(state: ^State, model: ^Model, controls: Controls, environment: Environment, dt: f64) {
 	move_surfaces(state, model, controls, environment, dt)
 	influence: Influence = ---
 	f := forces(state^, model, state.surfaces, environment, &influence)
 
-	WAKE_LENGTH :: 2 // chords to fly until most of the change is there
+	WAKE_LENGTH :: 2 // chords traveled until circulation has mostly adapted
 	chord    := model.wing_area / model.wing_span
 	airspeed := linalg.length(state.velocity - environment.air.velocity)
 	circulation_advance(state, model, &f, &influence, dt * max(airspeed, 5) / (WAKE_LENGTH * chord))
@@ -241,14 +234,13 @@ step :: proc(state: ^State, model: ^Model, controls: Controls, environment: Envi
 		state.propeller_speed  = max(state.propeller_speed, 0)
 	}
 
-	// "Semi-implicit Euler": first the velocity, and then the position with the *new* velocity. The other
-	// way around slowly adds energy out of nowhere, for the same amount of work.
+	// Semi-implicit Euler: the position is integrated with the updated velocity. Explicit Euler would add energy at the same cost.
 	state.velocity += acceleration * dt
 	state.position += state.velocity * dt
 
 	/*
-	The same for turning. The cross product is there because the body axes turn together with the plane: something
-	that spins freely wobbles, as it keeps its angular momentum and not its rotation speed.
+	Euler's rotation equations. The cross product accounts for the rotating body frame, in which angular momentum rather than angular velocity is
+	conserved.
 	*/
 	spin := state.angular_velocity
 	state.angular_velocity += model.inverse_inertia * (f.torque - linalg.cross(spin, model.inertia * spin)) * dt

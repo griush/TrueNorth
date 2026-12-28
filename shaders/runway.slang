@@ -1,9 +1,8 @@
 /*
-A runway with its markings, as the ICAO wants them. There is no image: every pixel calculates which lines and numbers it's
-on, so they are sharp from any distance.
+Runway surface with ICAO markings, evaluated analytically per pixel instead of using textures.
 
-The hard part is that a pixel far away covers many meters of runway, a lot more along it than across. Only checking its
-middle would make lines flicker. So we calculate which part of the pixel is painted: for rectangles that is exact.
+At a distance the pixel footprint is strongly anisotropic, and covers many meters along the runway. To prevent aliasing, the paint coverage of the
+footprint is computed, which is exact for rectangles.
 */
 import frame;
 import exposure;
@@ -34,10 +33,10 @@ struct Runway_Constants {
 	uint2            names;
 	uint             surface;
 	uint             layer;
-	float2           other_start;     // x is along, and y across
+	float2           other_start;     // x is longitudinal, and y lateral
 	float2           other_direction;
 	float2           other_size;
-	Road_Tile       *pavement; // what is next to it, or null. See pavement_for_runway.
+	Road_Tile       *pavement; // adjacent pavement, or null. See pavement_for_runway.
 };
 [[vk::push_constant]] ConstantBuffer<Runway_Constants> constants;
 
@@ -48,11 +47,11 @@ static const uint  ASPHALT = 0, CONCRETE = 1, GRASS = 2, GRAVEL = 3;
 
 struct Varyings {
 	float4 position : SV_Position;
-	float3 relative : RELATIVE; // to the camera
-	float2 at       : AT;       // meters: x is across, y is along from end 0
+	float3 relative : RELATIVE; // camera-relative
+	float2 at       : AT;       // m: x is lateral, y is longitudinal from end 0
 };
 
-// Between every two points are 3 rectangles: the slope on the left, the runway, and the slope on the right.
+// Three quads per segment: left slope, runway, and right slope.
 [shader("vertex")]
 Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	uint2 corner = square_corner(index);
@@ -66,20 +65,20 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	Varyings output;
 	output.relative = constants.center + point.position + constants.across * across - constants.up * (outside ? SLOPE_DROP : 0);
 	output.position = mul(constants.frame->camera, float4(output.relative, 1));
-	// Closer to the camera, but only for the depth test. Far away the terrain is coarse, and would stick through.
+	// Depth bias, as coarse distant terrain would intersect the runway.
 	output.position.z *= 1.003;
 	output.at = float2(across, point.along);
 	return output;
 }
 
-// The markings for whoever lands or starts at one end. `at.y` is from there, and `at.x` to the right.
+// Markings for one runway direction. `at.y` is the distance from its end, and `at.x` is positive to the right.
 float end_markings(float2 at, float2 size, float displaced, uint name) {
 	float width = constants.half_width * 2, long = constants.length;
 	float x = abs(at.x);
 	float paint = 0;
 
 	if (displaced > 0) {
-		// Arrows up to where landing is allowed, and a line there.
+		// Displaced threshold: arrows, and the threshold line.
 		paint = box(at, size, float2(-constants.half_width, displaced - 1.8), float2(constants.half_width, displaced));
 		float from_line = displaced - 10 - at.y; // 0 at the tip of the last arrow
 		if (at.y > 0 && from_line > 0 && at.y > fmod(displaced - 10, 60)) {
@@ -88,15 +87,15 @@ float end_markings(float2 at, float2 size, float displaced, uint name) {
 			paint = max(paint, head);
 		}
 	}
-	float y = at.y - displaced; // from here on, from the threshold
+	float y = at.y - displaced; // relative to the threshold
 
-	// Stripes for the threshold: more of them on wide runways, so that you know how wide it is.
-	int   count  = width >= 60 ? 8 : width >= 45 ? 6 : width >= 30 ? 4 : width >= 23 ? 3 : 2; // on each side
+	// Threshold stripes. Their number depends on the runway width.
+	int   count  = width >= 60 ? 8 : width >= 45 ? 6 : width >= 30 ? 4 : width >= 23 ? 3 : 2; // per side
 	float period = min(3.6, (constants.half_width - 1.5) / count);
 	float keys   = stripes(x - period / 4, size.x, period / 2, period) * between(x, size.x, 0, period * count);
 	paint = max(paint, keys * between(y, size.y, 6, 36));
 
-	// The number, and closer to the threshold the letter for airports with parallel runways.
+	// Runway number, preceded by the letter for parallel runways.
 	float scale = clamp(width / 30, 0.6, 1.5);
 	uint3 c     = uint3(name, name >> 8, name >> 16) & 0xFF;
 	bool  two   = c.y >= '0' && c.y <= '9';
@@ -113,14 +112,14 @@ float end_markings(float2 at, float2 size, float displaced, uint name) {
 		paint = max(paint, letter(p - float2(-1.5, 0), s, letter_index(c.x)));
 	}
 
-	// Where to aim for when landing, and how far you are when you touch the ground.
+	// Aiming point and touchdown zone markings.
 	float landing = long - displaced;
 	if (landing > 800 && width >= 20) {
 		float aim   = landing >= 2400 ? 400 : landing >= 1200 ? 300 : 250;
 		float inner = width * 0.2, thick = clamp(width * 0.2, 4, 10);
 		paint = max(paint, between(x, size.x, inner, inner + thick) * between(y, size.y, aim, aim + (landing >= 1200 ? 50 : 35)));
 		if (landing >= 1500 && width >= 40) {
-			// 3 stripes at 150 m, then 2, then 1.
+			// 3 stripes at 150 m, followed by 2, and 1.
 			for (int i = 1; i <= (landing >= 2400 ? 6 : 4); i++) {
 				float start = i * 150;
 				if (abs(start - aim) < 60 || y < start - size.y || y > start + 23 + size.y) { continue; }
@@ -136,11 +135,11 @@ float end_markings(float2 at, float2 size, float displaced, uint name) {
 float4 fragment_main(Varyings input) : SV_Target {
 	Frame_Constants *f = constants.frame;
 	float2 at   = input.at;
-	float2 size = max(abs(ddx(at)) + abs(ddy(at)), 0.005); // of this pixel on the runway, in meters
+	float2 size = max(abs(ddx(at)) + abs(ddy(at)), 0.005); // m, pixel footprint on the runway
 	float  half_width = constants.half_width, long = constants.length;
 	bool   paved = constants.surface <= CONCRETE;
 
-	// See Runway_Layer in runways.odin. The slopes continue a bit below the surface, so that there is no gap.
+	// See Runway_Layer in runways.odin. The slopes extend below the surface, to prevent gaps.
 	float outside = max(max(-at.y, at.y - long), abs(at.x) - half_width);
 	if (constants.layer == SLOPES ? outside < -1 - size.x : outside > 0) { discard; }
 	if (constants.layer == CROSSING) {
@@ -159,7 +158,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 	switch (constants.surface) {
 	case ASPHALT:  color = asphalt_color(age);          break;
 	case CONCRETE: color = float3(0.23, 0.22, 0.2);     break;
-	case GRASS:    color = float3(0.085, 0.12, 0.034);  break; // mowed, so brighter than what is around it
+	case GRASS:    color = float3(0.085, 0.12, 0.034);  break; // mowed, therefore brighter than the surroundings
 	case GRAVEL:   color = float3(0.2, 0.18, 0.15);     break;
 	default:       color = float3(0.17, 0.125, 0.08);   break;
 	}
@@ -167,20 +166,20 @@ float4 fragment_main(Varyings input) : SV_Target {
 
 	float from_start = at.y - constants.displaced.x, from_end = long - constants.displaced.y - at.y;
 	if (paved) {
-		// Tires leave rubber where planes touch the ground, mostly on long runways.
+		// Rubber deposits in the touchdown zone, mostly on long runways.
 		float busy   = smoothstep(1000, 2500, long);
 		float middle = exp(-at.x * at.x / 40);
 		float touch  = smoothstep(100, 300, from_start) * smoothstep(900, 500, from_start) + smoothstep(100, 300, from_end) * smoothstep(900, 500, from_end);
 		color *= 1 - 0.5 * busy * middle * saturate(touch);
 
 		float paint = 0;
-		// Center line: 30 m, and 20 m nothing, from after the numbers.
+		// Centerline: 30 m stripes with 20 m gaps, after the numbers.
 		float first = 90;
 		float line  = half_width >= 20 ? 0.9 : 0.45;
 		if (from_start > first && from_end > first) {
 			paint = between(at.x, size.x, -line / 2, line / 2) * stripes(from_start - first, size.y, 30, 50);
 		}
-		// Lines at the edges, on runways that are wide enough to need them.
+		// Side stripes, on wide runways only.
 		if (half_width >= 11 && constants.layer != CROSSING) {
 			paint = max(paint, between(abs(at.x), size.x, half_width - 0.5 - line, half_width - 0.5) * between(at.y, size.y, 0, long));
 		}
@@ -190,12 +189,12 @@ float4 fragment_main(Varyings input) : SV_Target {
 		float worn = 0.85 + 0.15 * spots;
 		color = lerp(color, float3(0.62, 0.62, 0.6), saturate(paint * worn));
 	} else {
-		// White boards along the edges, every 60 m.
+		// White edge markers, every 60 m.
 		float board = between(abs(at.x), size.x, half_width - 1, half_width - 0.2) * stripes(at.y, size.y, 3, 60);
 		color = lerp(color, float3(0.6, 0.6, 0.58), board);
 	}
 
-	// The slope next to it is grass, like most of what is around it.
+	// Grass on the slopes, similar to the surroundings.
 	bool slope = constants.layer == SLOPES;
 	if (slope) { color = float3(0.072, 0.078, 0.039) * (1 + patches * 0.1); }
 
@@ -210,7 +209,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 	} else {
 		s = sample_material(f, slope ? GRASSES : MATERIALS[min(constants.surface, 4)], 0, at / QUAD, ddx(at) / QUAD, ddy(at) / QUAD);
 	}
-	// From the middle of the slope on, the terrain is higher. There our grass ends, a bit more ragged than a straight line.
+	// Beyond the center of the slope the terrain is on top. The transition is irregular.
 	if (slope && outside > SLOPE_WIDTH / 2 * (0.55 + 0.45 * saturate(s.height + spots * 0.5))) discard;
 	float3 along  = cross(constants.up, constants.across);
 	float3 normal = normalize(constants.up - constants.across * s.slope.x - along * s.slope.y);

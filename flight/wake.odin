@@ -4,19 +4,18 @@ import "core:math"
 import "core:math/linalg"
 
 /*
-The air that a plane leaves behind, as lines that follow the legs of its vortices.
+Free wake of an aircraft: trailing vortex filaments advected by their mutual induction.
 
-The flight model itself uses straight legs, which is good enough close to the plane. In reality the legs also move each
-other. So the sheet of air behind a wing sinks and curls up at its edges, until only two large vortices are left: the
-ones that small planes must keep away from behind a large one.
+The flight model itself uses straight trailing legs, which is sufficient near the aircraft. In reality the vortex sheet descends and rolls up into two
+counter-rotating wing tip vortices, the cause of wake turbulence.
 
-This is only to look at, for now. It's also what other planes would have to fly through.
+Currently for visualization only. It could provide wake turbulence for other aircraft.
 
-Every row is a slice through the wake, left behind at one moment. A slice only moves within itself, as if the wake
-went on in the same way before and after it, which makes this a lot less work.
+Each row is a cross-section of the wake, shed at one time. Induction is computed in 2D per cross-section, assuming slow longitudinal variation, which
+reduces the cost significantly.
 */
 Wake :: struct {
-	rows:  [MAX_WAKE_ROWS]Wake_Row, // a ring: the oldest gets replaced
+	rows:  [MAX_WAKE_ROWS]Wake_Row, // ring buffer
 	count: int,
 	next:  int,
 	since: f64, // s, since the last row
@@ -30,24 +29,24 @@ Wake_Row :: struct {
 	count:   int,
 	behind:  [3]f64, // world
 	age:     f64, // s
-	waiting: f64, // s, not moved yet
+	waiting: f64, // s, accumulated time step
 }
 
 MAX_WAKE_POINTS :: MAX_STRIPS + 2 * MAX_WINGS
 
 Wake_Point :: struct {
 	position:    [3]f64, // world
-	circulation: f64,    // m²/s, around `behind`
-	starts:      bool,   // not connected to the one before it
+	circulation: f64,    // m²/s, about `behind`
+	starts:      bool,   // not connected to the previous point
 }
 
-// The row at the plane itself.
+// The row at the trailing edge of the wing.
 wake_row :: proc(state: State, model: ^Model, environment: Environment) -> (row: Wake_Row) {
 	row.behind = to_world(state, wake_direction(state, environment))
 	strips := model.strips[:model.strip_count]
 	for strip, i in strips {
 		half := strip.along * strip.width / 2
-		// Strips go from the root to the tip, so a wing starts where the wing or the side changes.
+		// Strips are ordered from root to tip, so a new wing starts where the wing index or the side changes.
 		if i == 0 || strips[i - 1].wing != strip.wing || strips[i - 1].side != strip.side {
 			row.points[row.count] = {position = state.position + to_world(state, strip.position - half), starts = true}
 			row.count += 1
@@ -56,7 +55,7 @@ wake_row :: proc(state: State, model: ^Model, environment: Environment) -> (row:
 		row.points[row.count] = {position = state.position + to_world(state, strip.position + half), circulation = state.circulation[i] * strip.side}
 		row.count += 1
 	}
-	// Both sides of a wing start at the same place, where most of their circulation cancels out.
+	// Both sides share the root position, where their circulation mostly cancels.
 	points := row.points[:row.count]
 	for &p, i in points {
 		if !p.starts { continue }
@@ -84,7 +83,7 @@ wake_update :: proc(wake: ^Wake, state: State, model: ^Model, environment: Envir
 	for &row in wake.rows[:wake.count] {
 		row.age     += dt
 		row.waiting += dt
-		// They were made at different times, so they also don't all move in the same frame.
+		// Staggered update, as rows have different ages.
 		if row.waiting < MOVE_STEP { continue }
 		wake_row_move(&row, environment.air.velocity, row.waiting)
 		row.waiting = 0
@@ -93,7 +92,7 @@ wake_update :: proc(wake: ^Wake, state: State, model: ^Model, environment: Envir
 
 @(private="file")
 wake_row_move :: proc(row: ^Wake_Row, wind: [3]f64, dt: f64) {
-	CORE_SIZE :: 0.5 // m
+	CORE_SIZE :: 0.5 // m, vortex core radius
 	velocities: [MAX_WAKE_POINTS][3]f64
 	#no_bounds_check {
 		for i in 0..<row.count {

@@ -1,12 +1,12 @@
 /*
-Mountain shadows, for a square of land. We have an image of it from above, with the height of every point. From each
-point we go towards the Sun, one pixel at a time. If the land there is high, you can only see the Sun over it from high
-enough: from its height, minus how much the sunlight goes down on the way here. The highest of all of those counts.
+Terrain shadows for one cascade. The input is a top-view height map. From each texel a ray is marched towards the Sun, one texel per step. Each terrain
+sample along it requires a minimum height at the origin for a line of sight to the Sun: the sample height minus the descent of the light over that
+distance. The result is the maximum over all samples.
 
-We do this for the top and the bottom edge of the Sun. In between, you see a part of it.
+This is computed for the upper and the lower limb of the Sun, which define the penumbra.
 
-Following the light over 100 km in steps of 8 m would be too slow. But the next level, with larger pixels, already knows
-the answer from a place further on. So every level only goes a short way, and takes the rest from the next one.
+Marching 100 km in steps of 8 m would be too expensive, so each cascade only covers a short distance, and continues with the result of the next coarser
+cascade.
 */
 import frame;
 import bindless;
@@ -20,7 +20,7 @@ struct Shadow_Constants {
 
 struct Varyings {
 	float4 position : SV_Position;
-	float2 at       : AT; // meters east and north from the center
+	float2 at       : AT; // m, east and north of the center
 };
 
 [shader("vertex")]
@@ -32,7 +32,7 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	return output;
 }
 
-// How far below the ground to start. Any height will do that is lower than everything.
+// Initial value below any terrain.
 static const float NOTHING = -1e7;
 
 [shader("fragment")]
@@ -44,16 +44,16 @@ float2 fragment_main(Varyings input) : SV_Target {
 
 	const int STEPS = last ? 110 : 64;
 	float2 highest = NOTHING;
-	float  t       = 1.5 * pixel; // not at 0, as the ground would cover itself
+	float  t       = 1.5 * pixel; // offset against self-shadowing
 	for (int i = 0; i < STEPS; i++) {
 		float2 at = input.at + s->sun_across * t;
 		if (max(abs(at.x), abs(at.y)) > level.size / 2) { break; }
 		float height = sample_texture_mipmap(level.heights, Sampler.Linear_Clamp, level_uv(at / level.size), 0).x;
 		highest = max(highest, height - t * s->sun_slopes);
-		t += last ? pixel * (1 + i / 64.0) : pixel; // the last one has to go on for longer
+		t += last ? pixel * (1 + i / 64.0) : pixel; // the last cascade covers a longer distance
 	}
 	if (!last) {
-		// It also starts 1.5 of its own pixels further, so this overlaps a bit.
+		// The next cascade starts at an offset of 1.5 of its own texels, so the ranges overlap.
 		Shadow_Level next = s->levels[constants.level + 1];
 		float  further = 54 * pixel;
 		float3 from    = level.center - next.center;

@@ -7,25 +7,23 @@ import "flight"
 import "forge:platform"
 
 /*
-World space is in meters and Earth-fixed, as described in package earth. So "up" is not simply z: it depends
-on where you are, and the camera's heading and pitch are relative to it.
+World space is Earth-fixed (ECEF), in meters, see package earth. The up vector therefore depends on the position, and camera heading and pitch
+are relative to the local tangent frame.
 
-Positions are f64. An f32 has about 7 digits, so at Earth-radius distances it can only move in steps
-of half a meter, and everything would shake. GPUs are slow with f64, but they never need it: we subtract
-the camera's position on the CPU in f64, and what is left is small wherever precision is visible.
-On the GPU, the camera is always at (0, 0, 0).
+Positions are f64: at one Earth radius, f32 has a resolution of 0.5 m. To avoid f64 on the GPU, rendering is camera-relative: the camera position is
+subtracted on the CPU in f64, and the difference is converted to f32. In shaders the camera is always at the origin.
 */
 Camera :: struct {
 	position:     [3]f64,
-	heading:      f64, // radians, like a compass: 0 = north, pi/2 = east
-	pitch:        f64, // radians, positive looks up
-	fov_y:        f64, // radians, vertical field of view
-	near:         f64, // meters, anything closer is not drawn. There is no far limit.
+	heading:      f64, // radians, clockwise from north
+	pitch:        f64, // radians, positive is up
+	fov_y:        f64, // radians, vertical
+	near:         f64, // m, near plane. The far plane is at infinity.
 }
 
 aspect_ratio :: proc(size: [2]int) -> f64 { return f64(size.x) / f64(size.y) }
 
-// Directions the camera points to, all of length 1 and at right angles to each other.
+// Orthonormal camera basis.
 Camera_Axes :: struct {
 	right, up, forward: [3]f64,
 }
@@ -34,24 +32,24 @@ camera_axes :: proc(camera: Camera) -> (axes: Camera_Axes) {
 	sin_h, cos_h := math.sincos(camera.heading)
 	sin_p, cos_p := math.sincos(camera.pitch)
 	here := earth.axes(camera.position)
-	ahead := here.north * cos_h + here.east * sin_h // level
+	ahead := here.north * cos_h + here.east * sin_h // horizontal
 	axes.right   = here.east * cos_h - here.north * sin_h
 	axes.forward = ahead * cos_p + here.up * sin_p
 	axes.up      = here.up * cos_p - ahead * sin_p
 	return
 }
 
-// How much of the world is visible to the right and up, at 1 meter from the camera.
+// Half extents of the view frustum at a distance of 1 m.
 camera_extent :: proc(camera: Camera, aspect: f64) -> [2]f64 {
 	y := math.tan(camera.fov_y / 2)
 	return {y * aspect, y}
 }
 
-// Which directions are on the screen, as an angle from north to east and how far that goes to both sides.
+// Azimuth range covered by the frustum, as a center heading and a half angle.
 visible_directions :: proc(camera: Camera, axes: earth.Axes, aspect: f64) -> (middle, width: f32) {
 	look   := camera_axes(camera)
 	extent := camera_extent(camera, aspect)
-	// If we see the point above or below us, or nearly, it's all directions.
+	// If the zenith or nadir is in view, or close to it, the range is the full circle.
 	MARGIN :: 0.1
 	for pole in ([2][3]f64{axes.up, -axes.up}) {
 		ahead := linalg.dot(pole, look.forward)
@@ -67,16 +65,14 @@ visible_directions :: proc(camera: Camera, axes: earth.Axes, aspect: f64) -> (mi
 			furthest = max(furthest, abs(math.remainder(angle, math.TAU)))
 		}
 	}
-	return f32(camera.heading), f32(min(furthest + 0.05, math.PI)) // a bit more, as waves also move sideways
+	return f32(camera.heading), f32(min(furthest + 0.05, math.PI)) // with a margin for the horizontal displacement of waves
 }
 
 /*
-Takes a position relative to the camera to the screen. The GPU divides x, y and z by w, which we set to
-the distance along `forward`: that is what makes far things small.
+View-projection matrix for camera-relative positions. w is the distance along `forward`.
 
-Depth becomes near / distance: 1 at the near plane, and 0 infinitely far away. This is "reversed-Z",
-as it used to be the other way around. Dividing by distance crowds everything far away into a tiny range,
-but floats happen to be most precise around 0, so the two cancel out. Cockpit and horizon fit in one buffer.
+Reversed-Z with an infinite far plane: depth is near / distance, 1 at the near plane and 0 at infinity. The hyperbolic distribution of depth and the
+floating-point distribution around 0 compensate each other, so a single buffer covers both the cockpit and the horizon.
 */
 camera_matrix :: proc(camera: Camera, aspect: f64) -> matrix[4, 4]f32 {
 	axes   := camera_axes(camera)
@@ -95,24 +91,22 @@ camera_matrix :: proc(camera: Camera, aspect: f64) -> matrix[4, 4]f32 {
 
 CAMERA_SPEED :: 5.0 // m/s
 CAMERA_SPRINT_BOOST :: 15.0 // m/s
-CAMERA_WALK_HEIGHT :: 20.0 // m, below this the speed is as above, and at twice the height it doubles
-CAMERA_SENSITIVITY :: 0.0025 // radians per unit of mouse movement, with a field of view of 60 degrees
+CAMERA_WALK_HEIGHT :: 20.0 // m AGL. Below this the speed is constant, and above it proportional to height.
+CAMERA_SENSITIVITY :: 0.0025 // radians per unit of mouse movement, at a field of view of 60 degrees
 
 /*
-Free camera for looking around the scene. Call once per frame; `dt` is the time since the last one.
+Free camera. Call once per frame, with `dt` as the frame time.
 
-Hold the right mouse button to turn. W A S D and Q E move along the camera's own axes, so W goes
-where it looks, and Left Shift goes faster.
+The right mouse button enables rotation. WASD and QE translate along the camera axes, and Left Shift increases the speed.
 
-Only movement is multiplied by `dt`: speed is a rate, but `mouse_delta` is already the distance
-moved during this frame.
+Only translation is scaled by `dt`, as `mouse_delta` is already a displacement.
 */
 camera_fly :: proc(camera: ^Camera, window: ^platform.Window, above_ground, dt: f64) {
 	rmb := platform.mouse_down(window, .Right)
 	platform.mouse_set_captured(window, rmb)
 
 	if rmb {
-		// Slower when zoomed in, so that the image always moves equally far across the screen.
+		// Scaled with the field of view, for a constant angular rate on the screen.
 		turn := CAMERA_SENSITIVITY * math.tan(camera.fov_y / 2) / math.tan(f64(math.PI) / 6)
 		camera.heading += window.mouse_delta.x * turn
 		camera.pitch   -= window.mouse_delta.y * turn
@@ -126,7 +120,7 @@ camera_fly :: proc(camera: ^Camera, window: ^platform.Window, above_ground, dt: 
 	if platform.key_down(window, .Left_Shift) {
 		speed += CAMERA_SPRINT_BOOST
 	}
-	// Faster when higher, so that crossing what you see takes about as long at any height.
+	// Scaled with height, for a constant apparent speed.
 	speed *= max(above_ground / CAMERA_WALK_HEIGHT, 1)
 
 	if platform.key_down(window, .W) {
@@ -153,24 +147,22 @@ camera_fly :: proc(camera: ^Camera, window: ^platform.Window, above_ground, dt: 
 
 CHASE_DISTANCE :: 15.0 // m, behind the plane
 CHASE_HEIGHT   :: 3.0  // m, above it
-CHASE_LAG      :: 0.4  // s, roughly how far it stays behind when the plane turns
+CHASE_LAG      :: 0.4  // s, time constant of the heading lag
 
 /*
-Follows a plane from behind. `direction` is where the camera flies towards, and must be kept between frames.
+Chase camera. `direction` is the filtered direction of flight, and must persist between frames.
 
-It turns towards the nose with a delay, so that you see the plane rotate instead of the world. The horizon
-always stays level. The plane's position is followed exactly: any delay there would look like shaking.
+The direction follows the nose through a first-order low-pass filter, so that aircraft rotation is visible. Roll is not followed. The position is not
+filtered, as any lag would appear as jitter.
 
-`look` turns the view around the plane, for looking to the sides or behind: radians, right and up. It's added to the direction of the
-plane, so when the plane turns, you still see the same side of it.
+`look` is an angular offset around the aircraft in radians, right and up, relative to the aircraft heading.
 
-This only moves the camera. After it, `camera_stay_above` may move it too, and then `camera_aim` turns it.
+This only sets the position. `camera_stay_above` may correct it, and `camera_aim` then sets the orientation.
 */
 camera_chase :: proc(camera: ^Camera, direction: ^[3]f64, plane: flight.State, look: [2]f64, dt: f64) {
 	nose := flight.nose(plane)
 
-	// Covers the same fraction of what is left in the same time, for any frame rate. A plain
-	// `(nose - direction) * dt / CHASE_LAG` would not.
+	// Exponential smoothing, independent of the frame rate. A plain `(nose - direction) * dt / CHASE_LAG` would not be.
 	direction^ += (nose - direction^) * (1 - math.exp(-dt / CHASE_LAG))
 	direction^  = linalg.normalize(direction^)
 
@@ -179,7 +171,7 @@ camera_chase :: proc(camera: ^Camera, direction: ^[3]f64, plane: flight.State, l
 	camera.position = plane.position - view_direction * CHASE_DISTANCE + up * CHASE_HEIGHT
 }
 
-// Looks at a point a bit above the plane, which leaves it just below the center of the screen.
+// Aims at a point slightly above the aircraft, which places it below the center of the screen.
 camera_aim :: proc(camera: ^Camera, plane: flight.State) {
 	target := plane.position + earth.axes(plane.position).up * CHASE_HEIGHT / 2
 	view   := linalg.normalize(target - camera.position)
@@ -189,17 +181,16 @@ camera_aim :: proc(camera: ^Camera, plane: flight.State) {
 }
 
 /*
-Turns the view around the plane for as long as a stick or key is held: `turn` is from -1 to 1, right and up. Letting go leaves it there,
-because the stick is a speed and not an angle.
+Integrates the look input: `turn` is a rate from -1 to 1, right and up. The angle persists after release.
 */
 camera_turn :: proc(look: ^[2]f64, turn: [2]f64, dt: f64) {
 	SPEED  :: 2.0 // radians/s
-	LOOK_Y :: 1.4 // radians: almost straight up or down
-	look.x = math.remainder(look.x + turn.x * SPEED * dt, math.TAU) // round and round, without growing forever
+	LOOK_Y :: 1.4 // radians, elevation limit
+	look.x = math.remainder(look.x + turn.x * SPEED * dt, math.TAU) // wrapped to avoid unbounded growth
 	look.y = clamp(look.y + turn.y * SPEED * dt, -LOOK_Y, LOOK_Y)
 }
 
-// Only the elevation is limited, so that it never goes over the top.
+// Elevation is clamped, to avoid passing over the pole.
 @(private="file")
 look_around :: proc(direction, up: [3]f64, look: [2]f64) -> [3]f64 {
 	if look == 0 { return direction }
@@ -211,7 +202,7 @@ look_around :: proc(direction, up: [3]f64, look: [2]f64) -> [3]f64 {
 	return flat * math.cos(elevation) + up * math.sin(elevation)
 }
 
-// Moves the camera up if it's in the ground, or in a wave.
+// Keeps the camera above the terrain and the sea surface, waves included.
 camera_stay_above :: proc(camera: ^Camera, ground: ^Ground, sea: Sea_State) {
 	MARGIN :: 1.5 // m
 	height := ground_height(ground, camera.position)

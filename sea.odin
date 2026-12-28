@@ -8,18 +8,18 @@ import "earth"
 import "forge:gpu"
 import "weather"
 
-// How the sea is now, for the whole world.
+// Global sea state.
 Sea_State :: struct {
-	wind:       f64, // m/s, at 10 m above the water, that made the waves
-	wind_from:  f64, // degrees, like a compass: 0 comes from the north
-	swell:      f64, // m, height of the waves from storms far away
-	swell_from: f64, // degrees
+	wind:       f64, // m/s, 10 m wind that generated the wind sea
+	wind_from:  f64, // degrees, direction of origin, 0 is north
+	swell:      f64, // m, significant height of the swell
+	swell_from: f64, // degrees, direction of origin
 }
 
 /*
-We don't follow storms over the ocean. But when it's windy here, it probably is there too, only from another direction.
+There is no wave propagation model. Strong local wind is assumed to imply distant swell from a different direction.
 
-The sea takes many hours to calm down, so without wind there are still small waves of an earlier one. This hardly changes winds of more than 5 m/s.
+Wave decay takes many hours, so a minimum equivalent wind is added for residual waves. Its effect is negligible above 5 m/s.
 */
 sea_state :: proc(w: weather.Weather) -> Sea_State {
 	EARLIER :: 2.5 // m/s
@@ -27,9 +27,9 @@ sea_state :: proc(w: weather.Weather) -> Sea_State {
 	return {wind = wind, wind_from = w.wind_from, swell = 0.25 + 0.025 * w.wind, swell_from = w.wind_from - 40}
 }
 
-// Height of the waves in m, from trough to crest, on average for the highest third. Sailors call it the "significant wave height".
+// Significant wave height (Hs) in m: mean of the highest third, trough to crest.
 sea_wave_height :: proc(s: Sea_State) -> f64 {
-	wind := 0.24 * s.wind * s.wind / 9.81 // after blowing for a day or so
+	wind := 0.24 * s.wind * s.wind / 9.81 // fully developed sea
 	return math.sqrt(wind * wind + s.swell * s.swell)
 }
 
@@ -37,14 +37,14 @@ sea_wave_height :: proc(s: Sea_State) -> f64 {
 @(private="file") WAVE_PIXELS  :: 256
 @(private="file") WAVE_MIPMAPS :: 9
 @(private="file") MIRROR_SIZE  :: [2]int{128, 64}
-@(private="file") WAVE_SIZES := [WAVE_SQUARES]f64{1021, 131, 17} // m
+@(private="file") WAVE_SIZES := [WAVE_SQUARES]f64{1021, 131, 17} // m, patch sizes of the FFT cascades
 @(private="file") RINGS  :: 640
 @(private="file") SPOKES :: 448
 
-// Drawn with waves until this far, in m. Seen from high up they are too small for that, so it gets less.
+// m, maximum distance with displaced geometry. Decreases with altitude, as waves become subpixel.
 @(private="file") SEA_REACH :: 15_000.0
 
-// From here on: must match shaders/common/frame.slang and waves.slang.
+// From here on, must match shaders/common/frame.slang and waves.slang.
 @(private="file")
 Wave_Square :: struct {
 	start:   [2]f32,
@@ -80,7 +80,7 @@ Waves_Constants :: struct {
 @(private="file")
 Sea_Data :: struct {
 	sea:    Sea,
-	mirror: Frame_Constants, // of a camera just above the water
+	mirror: Frame_Constants, // camera of the reflection probe, just above the surface
 }
 
 Sea_Renderer :: struct {
@@ -93,16 +93,15 @@ Sea_Renderer :: struct {
 	cells:            gpu.Buffer,
 	indices:          gpu.Buffer,
 	offsets:          [WAVE_SQUARES]gpu.Texture,
-	slopes:           [2][WAVE_SQUARES]gpu.Texture, // this frame and the last one, in turns
+	slopes:           [2][WAVE_SQUARES]gpu.Texture, // ping-pong: current and history
 	mirror:           gpu.Texture,
 	buffers:          [gpu.FRAMES_IN_FLIGHT]gpu.Buffer, // Sea_Data
 	current:          int,
 	started:          bool,
 
-	// Where the camera is on the water, in m. Not measured from any point on Earth: we only add up how much it moves. A map of the
-	// whole Earth would be stretched somewhere, or have a place where the waves don't fit together.
+	// Camera position in wave space, in m. Integrated from relative motion, as any global parametrization of the sphere has distortion or seams.
 	place:            [2]f64,
-	camera:           [3]f64, // in the last frame
+	camera:           [3]f64, // previous frame
 	reach:            f64,
 }
 
@@ -139,7 +138,7 @@ sea_create :: proc(s: ^Sea_Renderer, device: ^gpu.Device) -> gpu.Error {
 	s.cells  = gpu.buffer_create(device, WAVE_SQUARES * 2 * WAVE_PIXELS * WAVE_PIXELS * size_of([4]f32), gpu_only = true) or_return
 	for &buffer in s.buffers { buffer = gpu.buffer_create(device, size_of(Sea_Data)) or_return }
 
-	// The nearest rings first, so that the GPU can skip what is behind a wave.
+	// Rings are drawn front to back, for early depth rejection.
 	indices := make([dynamic]u32, 0, RINGS * SPOKES * 6)
 	defer delete(indices)
 	BAND :: 8
@@ -148,7 +147,7 @@ sea_create :: proc(s: ^Sea_Renderer, device: ^gpu.Device) -> gpu.Error {
 	return nil
 }
 
-// Makes the waves of this frame. Before drawing anything that uses them. Returns where the shaders find a `Sea`.
+// Computes the wave spectra and FFTs of this frame. Call before any pass that samples them. Returns the GPU address of a `Sea`.
 sea_update :: proc(
 	s: ^Sea_Renderer, frame: gpu.Frame, frame_constants: Frame_Constants,
 	camera: Camera, now: astronomy.Time, state: Sea_State, dt: f64,
@@ -163,7 +162,7 @@ sea_update :: proc(
 	s.current = 1 - before
 
 	if !s.started {
-		// The shader reads the last ones, so they have to exist.
+		// The shader samples the history, so it must be initialized.
 		for t in s.slopes[before] {
 			gpu.cmd_begin_rendering(cmd, WAVE_PIXELS, {{texture = t, load_op = .Clear}})
 			gpu.cmd_end_rendering(cmd)
@@ -175,7 +174,7 @@ sea_update :: proc(
 		sin, cos := math.sincos(math.to_radians(from))
 		return {f32(-sin * length), f32(-cos * length)}
 	}
-	PERIOD    :: 2048 // s, as in waves.slang
+	PERIOD    :: 2048 // s, must match waves.slang
 	FOAM_LIFE :: 3.5  // s
 	constants := Waves_Constants{
 		cells     = gpu.buffer_address(s.device, s.cells),
@@ -216,14 +215,14 @@ sea_update :: proc(
 	s.reach = SEA_REACH * (1 - math.smoothstep(2500.0, 5000.0, height))
 	sea.time        = constants.time
 	sea.wave_height = f32(sea_wave_height(state))
-	sea.roughness   = f32(0.0008 + 0.0006 * state.wind) // Cox and Munk measured 0.003 + 0.005 * wind for all waves together
+	sea.roughness   = f32(0.0008 + 0.0006 * state.wind) // mean square slope of unresolved waves. Cox and Munk: 0.003 + 0.005 * wind for the full spectrum.
 	sea.reach       = f32(s.reach)
 	sea.mirror      = gpu.texture_index(s.device, s.mirror)
-	FOAM_PERIOD :: 1024 // m, as in shaders/common/sea.slang
+	FOAM_PERIOD :: 1024 // m, must match shaders/common/sea.slang
 	sea.foam_start  = {f32(s.place.x - math.floor(s.place.x / FOAM_PERIOD) * FOAM_PERIOD), f32(s.place.y - math.floor(s.place.y / FOAM_PERIOD) * FOAM_PERIOD)}
 	sea.use_mirror  = f32(1 - math.smoothstep(15_000.0, 40_000.0, height))
 
-	// The sky as seen from the water.
+	// Reflection probe of the sky at the water surface.
 	low := camera
 	low.position += axes.up * (min(height, 5) - height)
 	data.mirror = frame_constants_make(low, now, frame.size)
@@ -244,7 +243,7 @@ sea_update :: proc(
 	return address
 }
 
-// The surface with waves. After the terrain, which is what is below the water.
+// Displaced surface. Call after the terrain, which provides the seabed.
 sea_draw :: proc(s: ^Sea_Renderer, cmd: ^gpu.Command_Buffer, frame: gpu.Address) {
 	if s.reach <= 0 { return }
 	constants := Only_Frame{frame = frame}

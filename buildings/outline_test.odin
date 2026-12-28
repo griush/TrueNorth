@@ -23,7 +23,7 @@ sizes_and_places :: proc(t: ^testing.T) {
 
 @(test)
 far_from_zero :: proc(t: ^testing.T) {
-	// As on a map of the whole Earth, in meters.
+	// Large coordinates, as in a global projection in meters.
 	moved := make([]Point, len(U_SHAPE), context.temp_allocator)
 	for &p, i in moved { p = U_SHAPE[i] + {239_000, 5_070_000} }
 	testing.expect(t, abs(area(moved) - 450) < 1e-6)
@@ -32,13 +32,13 @@ far_from_zero :: proc(t: ^testing.T) {
 
 @(test)
 simple_outlines :: proc(t: ^testing.T) {
-	// Points along the walls, and a wall that isn't quite straight.
+	// Collinear vertices, and one slightly displaced wall.
 	ring := []Point{{0, 0}, {5, 0.1}, {10, 0}, {10, 4}, {10, 10}, {0, 10}, {0.05, 3}}
 	result := simplify(ring, 0.3, context.temp_allocator)
 	testing.expect_value(t, len(result), 4)
 	testing.expect(t, area(result) == 100)
 
-	// A round tower stays round, however many points it has.
+	// Circular outlines remain round, independently of the vertex count.
 	circle: [200]Point
 	for &p, i in circle { p = {math.cos(math.TAU * f64(i) / 200), math.sin(math.TAU * f64(i) / 200)} * 20 }
 	result = simplify(circle[:], 0.3, context.temp_allocator)

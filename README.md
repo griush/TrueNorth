@@ -1,80 +1,121 @@
 # fsim
 
-An open source flight simulator, written in Odin. For Linux and Windows.
+An open source flight simulator for Linux and Windows, written in Odin.
 
-Needs [Odin](https://odin-lang.org), [slangc](https://github.com/shader-slang/slang), [Git LFS](https://git-lfs.com) (for large files), GLFW (on Windows it comes with Odin) and a GPU with Vulkan 1.3.
+Requirements: [Odin](https://odin-lang.org), [slangc](https://github.com/shader-slang/slang), [Git LFS](https://git-lfs.com), GLFW (included with Odin on Windows), and a GPU with Vulkan 1.3. On Windows, Odin also requires the Microsoft C++ build tools.
 
-The engine, [Forge](https://github.com/griush/forge), is a git submodule in `forge/`. The Earth, the sky and the 3D models are another one, [fsim-assets](https://github.com/griush/fsim-assets), in `assets/`. Get them with:
+The engine, [Forge](https://github.com/griush/forge), is a git submodule in `forge/`. Global terrain, celestial data and 3D models are in a second one, [fsim-assets](https://github.com/griush/fsim-assets), in `assets/`:
 
 ```sh
 git lfs install               # once
-git submodule update --init   # after cloning, and whenever `git pull` brings newer ones
+git submodule update --init   # after cloning, and after pulling submodule updates
 ```
 
-The game also builds and runs without the assets, but then the planet is only sea and the sky has no stars. For that, only get the engine: `git submodule update --init forge`.
+The assets are optional. Without them, the planet is rendered as sea only, and without stars. To fetch only the engine: `git submodule update --init forge`.
 
-Then:
+## Building
 
 ```sh
-./build.sh run           # build and run
-./build.sh release run   # the same, optimized
+./build.sh run           # debug build, and run
+./build.sh release run   # optimized build
 ./build.sh test          # run the tests
 ```
 
-To play it, or to give it to somebody, make a bundle. It's a folder with all of it:
+To create a self-contained distribution:
 
 ```sh
-./build.sh bundle            # in build/fsim
-./build.sh bundle --tools    # with the terrain generator
+./build.sh bundle    # in build/fsim
 ```
 
-On Linux, install it. That goes in `~/.local`, or in another `PREFIX` (`/usr/local` or `/usr`, as the game doesn't look for its data in others), and puts the game in the menu of your desktop. The generator is called `fsim-terrain` there. To play a bundle without installing it, set `FSIM_DATA` to its folder.
+Installation on Linux includes a desktop entry. The default `PREFIX` is `~/.local`. `/usr/local` and `/usr` are also supported, and other prefixes require `FSIM_DATA`. To run a bundle without installation, set `FSIM_DATA` to its directory.
 
 ```sh
-./build.sh install --tools
-./build.sh uninstall         # your terrain and settings stay
+./build.sh install
+./build.sh uninstall    # preserves generated terrain and settings
 ```
 
-On Windows, use `build.bat` instead of `./build.sh`, with the same words after it. There is no install: put the bundle where you like, and it keeps everything in its folder. For a new version, copy `data\terrain` and `data\settings` to it. Odin also needs Microsoft's C++ build tools there.
+On Windows, `build.bat` accepts the same arguments, except for `install` and `uninstall`: the bundle is portable, and stores all data in its own directory. To upgrade, copy `data\terrain` and `data\settings` to the new bundle.
 
-## The data folder
+## Command line
 
-`data/` is not in the repository. The game uses the first of these, and doesn't start without it:
+```sh
+fsim                  # start the simulator
+fsim terrain ...      # generate detailed terrain, see below
+fsim assets ...       # manage assets, see below
+fsim help
+```
 
-1. `$FSIM_DATA/data`. If `FSIM_DATA` is set, it looks nowhere else. `./build.sh run` sets it to the folder of the source code.
-2. On Windows, `data` next to the executable. On Linux, `~/.local/share/fsim/data`, `/usr/local/share/fsim/data` and then `/usr/share/fsim/data`.
+The development executable is `build/fsim-dev`.
 
-What is in it:
+## Data directory
 
-- `data/devices`: what the keyboard, joysticks and gamepads control. The build copies them from `devices/`, so change them there. What you save in the game goes to `~/.config/fsim/devices` (on Windows `data/settings/devices`) and wins.
-- `data/packs`: the materials of the ground, and 3D models such as trees, with their textures. `default.pack` is the one of the game, and the build copies it from `assets/packs`. The game loads every `.pack` file there, so put your own models in a pack of your own, as a new version of the game replaces its pack. With F7 you can look at them, add models from glTF files, and change or remove what is there. While developing, that also changes `assets/packs`.
-- `data/earth` and `data/sky`: the coarse Earth, all airports, what grows where, the stars and the Moon. Also from `assets/`.
-- `data/terrain`: detailed terrain, see below. On Linux the game also looks in `~/.local/share/fsim/terrain`, which is where an installed generator puts it.
-- `data/cache`: downloads of the terrain generator (`~/.cache/fsim` when it's installed). Safe to delete.
+`data/` is not part of the repository. It is required, and resolved in this order:
+
+1. `$FSIM_DATA/data`. If `FSIM_DATA` is set, no other location is searched. `./build.sh run` sets it to the source directory.
+2. On Windows, `data` next to the executable. On Linux, `~/.local/share/fsim/data`, `/usr/local/share/fsim/data` and `/usr/share/fsim/data`.
+
+Contents:
+
+- `data/devices`: input bindings for keyboard, joysticks and gamepads, copied from `devices/` by the build. Bindings saved in the simulator are written to `~/.config/fsim/devices` (`data/settings/devices` on Windows), and take precedence.
+- `data/packs`: ground materials and 3D models with their textures. All `.pack` files are loaded. `default.pack` is copied from `assets/packs` and overwritten by updates, so custom models should use a separate pack. Packs can be inspected and edited with F7, including glTF import. In development builds, changes are also written to `assets/packs`.
+- `data/earth` and `data/sky`: global terrain, airport database, vegetation zones, star catalogue and lunar map, copied from `assets/`.
+- `data/index.txt`: installed asset versions, used by the Asset Manager.
+- `data/terrain`: detailed terrain regions, see below. On Linux, `~/.local/share/fsim/terrain` is also searched, and is the output directory of installed builds.
+- `data/cache`: download cache of the terrain generator (`~/.cache/fsim` for installed builds). It can be deleted safely.
+
+## Assets
+
+The Asset Manager (F8) installs and updates the files of [fsim-assets](https://github.com/griush/fsim-assets) without git. It requires `curl`. "Fetch" retrieves the index and compares it to the installed files, which can then be installed, updated or removed individually or in bulk. Changes are applied at runtime. Locally modified files are never overwritten by updates, only by an explicit replacement. If the data directory is not writable, authentication is requested through polkit on Linux.
+
+The same functionality is available on the command line:
+
+```sh
+fsim assets                       # list assets and their status
+fsim assets install stars.bin     # or: install all
+fsim assets update
+fsim assets remove stars.bin
+```
+
+`FSIM_ASSETS_URL` overrides the source, for example with a local mirror (`file:///...`).
 
 ## Terrain
 
-Detailed terrain is not in the repository: you generate the parts of the world you want. This needs `curl`. For Catalonia:
+Detailed terrain is generated per region, and requires `curl`. In the simulator, use "Terrain generation" in the World panel (F2). It runs in the background, and the result is loaded on completion. On the command line, for Catalonia:
 
 ```sh
-./build.sh terrain       # build the generator
-export FSIM_DATA="$PWD"  # so that it uses the data folder here. On Windows: set FSIM_DATA=%cd%
-build/terrain 40.5 0.15 42.9 3.35 catalonia.terrain   # south west north east, in degrees
-build/terrain info catalonia.terrain
-build/terrain check catalonia.terrain    # did anybody change OpenStreetMap there since then?
-build/terrain update catalonia.terrain   # if so, make it again. Also for files of an older version of the game.
+export FSIM_DATA="$PWD"  # use the data directory of the repository. On Windows: set FSIM_DATA=%cd%
+fsim terrain 40.5 0.15 42.9 3.35 catalonia.terrain   # south west north east, in degrees
+fsim terrain info catalonia.terrain
+fsim terrain check catalonia.terrain    # check for OpenStreetMap changes since generation
+fsim terrain update catalonia.terrain   # regenerate if there are changes, or if the format version is outdated
 ```
 
-All of the area that you ask for gets full detail. The file has 10 km more on each side, where the game gradually changes to the coarse Earth. Airports there have no detail, and the game says which ones in its log. Files from before this don't have that margin, and `update` keeps their area, so make those again with the first command.
+The requested area is covered entirely at full detail. An additional margin of 10 km on each side is used for the transition to the global terrain. Airports within the margin are not detailed, and are listed in the log. Files generated before the margin was introduced don't include it, and `update` preserves their extent, so they must be generated again with the first command.
 
-Heights come from [Copernicus](https://registry.opendata.aws/copernicus-dem/) (the generator takes the buildings out of them), and what is on the ground (forest, fields, towns, water...) from [ESA WorldCover](https://esa-worldcover.org), as do the colors, which are [Sentinel-2 satellite images](https://registry.opendata.aws/esa-worldcover-vito-composites/). Coastlines, runways, roads and buildings come from [OpenStreetMap](https://www.openstreetmap.org/copyright), © OpenStreetMap contributors, under the Open Database License (roads and buildings through the files of [Geofabrik](https://download.geofabrik.de)). If you share a `.terrain` file, that license also applies to the coastlines, airports, roads and buildings in it. The downloads are about 3 GB for Catalonia, of which 1.2 GB for the colors and 1.2 GB for the roads and buildings, and making it needs 12 GB of memory.
+Generating Catalonia requires about 3 GB of downloads, of which 1.2 GB are satellite imagery and 1.2 GB road and building data, and 12 GB of memory.
 
-The whole Earth comes with the game, with little detail (`build/terrain world` makes it again, and needs `unzip`). Its colors come from [NASA's Blue Marble](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/), and the lights of its cities from [NASA's Black Marble](https://science.nasa.gov/earth/earth-observatory/earth-at-night/maps) (`build/terrain lights`). For real detail, it loads every `.terrain` file in `data/terrain/`.
+### Data sources
 
-Up close, the ground is made of materials from [Poly Haven](https://polyhaven.com) (CC0), in `data/packs/default.pack`. The satellite only changes their colors a little, except in towns. `build/terrain materials` makes them again.
+| Data | Source |
+| ---- | ------ |
+| Elevation | [Copernicus GLO-30](https://registry.opendata.aws/copernicus-dem/), with buildings removed by the generator |
+| Land cover | [ESA WorldCover](https://esa-worldcover.org) |
+| Surface albedo | [Sentinel-2 composites](https://registry.opendata.aws/esa-worldcover-vito-composites/) |
+| Coastlines, runways, roads, buildings | [OpenStreetMap](https://www.openstreetmap.org/copyright), roads and buildings through [Geofabrik](https://download.geofabrik.de) |
+| Global elevation | [ETOPO 2022](https://www.ncei.noaa.gov/products/etopo-global-relief-model) by NOAA, with coastlines from [Natural Earth](https://www.naturalearthdata.com) |
+| Global albedo | [NASA Blue Marble](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/) |
+| Global night lights | [NASA Black Marble](https://science.nasa.gov/earth/earth-observatory/earth-at-night/maps) |
+| Airport database | [OurAirports](https://ourairports.com/data/) |
+| Lunar map | [NASA CGI Moon Kit](https://svs.gsfc.nasa.gov/4720), by NASA's Scientific Visualization Studio |
 
-Trees stand where WorldCover says that there is forest. Which ones depends on the place: `assets/earth/plants.txt` has areas of the Earth with tags, and trees have tags in their pack. How far away you see them is in the graphics panel (F5).
+OpenStreetMap data is © OpenStreetMap contributors, under the Open Database License. The license also applies to the coastlines, airports, roads and buildings in distributed `.terrain` files.
 
-The map of the Moon is from [NASA's CGI Moon Kit](https://svs.gsfc.nasa.gov/4720), by NASA's Scientific Visualization Studio.
+The global data sets are included in the assets. They are regenerated with `fsim terrain world` (requires `unzip`), `lights` and `airports`, and the ground materials in `default.pack` with `fsim terrain materials`.
 
-The list of all airports comes from [OurAirports](https://ourairports.com/data/), and `build/terrain airports` makes it again. Runways are only visible where there is detailed terrain. There, the outlines of airports, taxiways, aprons, stands, holding positions, windsocks, hangars, radio beacons and many runway lights come from OpenStreetMap, and the other lights are where the rules of the FAA (AC 150/5340-30) and the ICAO want them.
+### Vegetation
+
+Forests are placed according to the WorldCover land cover. Species are selected by matching the tags of each model against the vegetation zones in `assets/earth/plants.txt`. The draw distance is set in the Graphics panel (F5).
+
+### Airports
+
+Runways are only rendered in regions with detailed terrain. Boundaries, taxiways, aprons, stands, holding positions, windsocks, hangars, radio beacons and many runway lights are from OpenStreetMap. Missing lights are generated according to FAA AC 150/5340-30 and ICAO standards.

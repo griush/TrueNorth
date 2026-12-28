@@ -1,8 +1,8 @@
 /*
-A windsock: a tube of cloth on a mast, open at both ends. A ring keeps the first end open, and turns with the wind. See windsocks.odin.
+Windsock: a fabric cone on a mast, with a rigid ring that rotates with the wind. See windsocks.odin.
 
-The cloth is a chain of short pieces. The wind lifts the first ones first, so how much of it is straight tells how fast the wind is: each of the
-five colored bands stands for 3 knots.
+The fabric is modeled as a chain of segments that are lifted progressively from the ring, so the extended length indicates the wind speed: 3 knots for
+each of the five bands.
 */
 import frame;
 import exposure;
@@ -15,21 +15,21 @@ import numbers;
 // Must match windsocks.odin.
 struct Windsock_Constants {
 	Frame_Constants *frame;
-	float3 base; // relative to the camera
+	float3 base; // camera-relative
 	float3 up;
 	float3 along;
 	float  lift;
 	float  phase;
 	uint   shadow;
-	uint   lit;    // has lamps, for the night
+	uint   lit;    // illuminated at night
 };
 [[vk::push_constant]] ConstantBuffer<Windsock_Constants> constants;
 
-static const int   PIECES = 28, SIDES = 20;      // of the cloth
+static const int   PIECES = 28, SIDES = 20;      // segments of the fabric
 static const int   RING_PIECES = 20, RING_SIDES = 6;
 static const int   MAST_SIDES = 12;
-static const float LENGTH = 3.7, WIDE = 0.45, NARROW = 0.24; // m. The last two are half of its width, at the start and at the end.
-static const float HEIGHT = 6, FROM_MAST = 0.62; // m, where the middle of the ring is
+static const float LENGTH = 3.7, WIDE = 0.45, NARROW = 0.24; // m. The last two are the radii at both ends.
+static const float HEIGHT = 6, FROM_MAST = 0.62; // m, position of the ring center
 static const float TURN = 6.2831853;
 static const uint  CLOTH = 0, METAL = 1, PAINTED = 2, CONCRETE = 3;
 
@@ -37,20 +37,20 @@ struct Varyings {
 	float4 position : SV_Position;
 	float3 relative : RELATIVE;
 	float3 normal   : NORMAL;
-	float2 at       : AT; // along the cloth, from 0 to 1, and around it
+	float2 at       : AT; // normalized length along the fabric, and angle around it
 	nointerpolation uint kind : KIND;
 };
 
 struct Place { float3 at, normal; };
 
-// How straight the cloth is `s` along it: 1 full of wind, 0 empty.
+// Extension of the fabric at `s`: 1 is fully extended, 0 is limp.
 float full(float s) { return 1 - smoothstep(-0.14, 0.14, s - constants.lift * 1.1); }
 
-// On the cloth, `s` along it and at `angle` around it.
+// Surface point at the length `s` and the given `angle`.
 Place cloth(float s, float angle, float3 start, float3 along, float3 up) {
 	float3 side = cross(along, up);
 	float  t    = constants.phase, lift = min(constants.lift, 1.6);
-	// The end moves the most, and strong wind makes fast and short waves in it.
+	// Flutter, with an amplitude increasing towards the end, and with frequency and wave number increasing with wind speed.
 	float  wild = 0.03 + 0.09 * lift;
 
 	float3 middle = start, direction = along;
@@ -65,7 +65,7 @@ Place cloth(float s, float angle, float3 start, float3 along, float3 up) {
 
 	float3 right = side * cos(turned) - along * sin(turned);
 	float3 top   = cross(right, direction);
-	// Without wind it's flat, with folds.
+	// Collapsed cross-section with folds at low wind speed.
 	float  open  = lerp(1, full(s), smoothstep(0, 0.12, s));
 	float2 shape = float2(lerp(0.8, 1, open), lerp(0.3, 1, open)) * lerp(WIDE, NARROW, s);
 	float  fold  = 1 + (1 - open) * 0.16 * sin(3 * angle + 5 * s) + 0.025 * smoothstep(0, 0.2, s) * sin(4 * angle + 9 * s - t * 1.7);
@@ -76,7 +76,7 @@ Place cloth(float s, float angle, float3 start, float3 along, float3 up) {
 	return place;
 }
 
-// On a ring with this radius, made of a thin tube.
+// Point on a torus with this radius.
 Place ring(float2 turn, float radius, float thick, float3 center, float3 right, float3 up) {
 	float3 out_ = right * cos(turn.x) + up * sin(turn.x);
 	Place place;
@@ -101,7 +101,7 @@ Varyings place(uint index) {
 		output.at   = at;
 		output.kind = CLOTH;
 	} else if ((square -= PIECES * SIDES) < 2 * RING_PIECES * RING_SIDES) {
-		// The ring in the opening, and a smaller one that turns around the mast.
+		// The ring at the opening, and the smaller bearing ring around the mast.
 		bool   first = square < RING_PIECES * RING_SIDES;
 		square      %= RING_PIECES * RING_SIDES;
 		float2 at    = float2(square / RING_SIDES + corner.x, square % RING_SIDES + corner.y) / float2(RING_PIECES, RING_SIDES) * TURN;
@@ -110,7 +110,7 @@ Varyings place(uint index) {
 		output.kind  = METAL;
 	} else {
 		square -= 2 * RING_PIECES * RING_SIDES;
-		// Its foot, the top of that, the mast, and the two arms that hold the ring.
+		// Base, base cap, mast, and the two arms of the ring.
 		int    part  = square / MAST_SIDES;
 		float  angle = (square % MAST_SIDES + corner.y) * TURN / MAST_SIDES;
 		if (part < 3) {
@@ -122,7 +122,7 @@ Varyings place(uint index) {
 			output.at   = float2(high, 0);
 			output.kind = part < 2 ? CONCRETE : PAINTED;
 		} else {
-			int    which = square % MAST_SIDES / 6; // six sides each
+			int    which = square % MAST_SIDES / 6; // six sides per part
 			float  turn  = (square % 6 + corner.y) * TURN / 6;
 			float3 from  = constants.base + up * (HEIGHT + 0.02), to = start + up * (which == 0 ? WIDE : -WIDE);
 			float3 way   = normalize(to - from);
@@ -156,7 +156,7 @@ void shadow_fragment() {}
 float4 fragment_main(Varyings input) : SV_Target {
 	Frame_Constants *f = constants.frame;
 	float3 normal = normalize(input.normal);
-	bool   inside = dot(normal, input.relative) > 0; // we look into it
+	bool   inside = dot(normal, input.relative) > 0; // inner surface
 	if (inside) normal = -normal;
 
 	const float3 RED = float3(0.62, 0.035, 0.02), WHITE = float3(0.72, 0.71, 0.68);
@@ -164,23 +164,23 @@ float4 fragment_main(Varyings input) : SV_Target {
 	switch (input.kind) {
 	case CLOTH: {
 		float band = input.at.x * 5, size = max(fwidth(band), 1e-4);
-		// Red at both ends. Smooth over a pixel at the seams, which are a bit darker as the cloth is double there.
+		// Bands in alternating colors, red at both ends, with antialiased seams that are darker due to the overlap.
 		float red  = 0;
 		for (int i = 0; i < 5; i += 2) red += saturate((min(band + size / 2, i + 1) - max(band - size / 2, i)) / size);
 		color      = lerp(WHITE, RED, saturate(red));
 		float seam = abs(band - round(band)) * LENGTH / 5; // m
 		color     *= 1 - 0.25 * smoothstep(0.03, 0.015, seam) * saturate(0.06 / (size * LENGTH / 5));
-		// The Sun bleaches it, and rain leaves dirt at the bottom.
+		// Bleaching by sunlight, and dirt at the bottom.
 		color      = lerp(color, dot(color, 1.0 / 3), 0.08) * (1 - 0.12 * saturate(-sin(input.at.y * TURN)));
 		through    = color * 0.45;
-		// Small wrinkles, mostly along it, and more where it hangs down.
+		// Wrinkles, mostly longitudinal, and stronger where the fabric is limp.
 		float  near_  = saturate(1.5 - length(input.relative) / 40);
 		float  empty  = 1 - full(input.at.x);
 		float  turn   = input.at.y * TURN;
 		float  bumps  = cos(7 * turn + 9 * sin(5 * input.at.x + turn)) * 0.5 + cos(13 * turn - 21 * input.at.x + 2 * sin(3 * turn)) * 0.35
 			+ cos(60 * input.at.x + 3 * sin(4 * turn)) * 0.4 * smoothstep(0.12, 0.02, seam);
 		normal = normalize(normal + cross(normal, constants.up + constants.along * 0.5) * bumps * (0.1 + 0.2 * empty) * near_);
-		if (inside) color *= 0.6; // less light gets in there
+		if (inside) color *= 0.6; // less light in the interior
 		break;
 	}
 	case METAL:    color = float3(0.33, 0.34, 0.35); break;
@@ -195,7 +195,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 		light = surface_light(f, surface, input.relative);
 	}
 	if (constants.lit != 0) {
-		// Four small lamps around the ring shine on it, so the end gets less. As these are always the same, we add what the cloth reflects.
+		// Four lamps at the ring, with intensity decreasing towards the end. As they are static, the reflected light is added directly.
 		float lux = 30 * lamps_on(f, constants.up, 0.3);
 		if (input.kind == CLOTH)        light.rgb += color * lux / (1 + 6 * input.at.x) * CANDELA / PI;
 		else if (input.kind == PAINTED) light.rgb += color * lux * 0.3 * smoothstep(3, HEIGHT, input.at.x) * CANDELA / PI;

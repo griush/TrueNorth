@@ -6,14 +6,14 @@ import "core:math/rand"
 import "core:slice"
 
 /*
-Fewer triangles for the same shape, as nobody sees the details of something that is far away.
+Mesh simplification with quadric error metrics (Garland and Heckbert, 1997).
 
-This removes one point at a time: it moves to one of its neighbors, and the triangles between those two disappear. What matters is the order. Each
-point remembers the planes of all triangles that it was a part of. How far it would end up from those, squared, says how much the shape changes, and
-the cheapest one goes first. A sum of squared distances to any number of planes fits in 10 numbers, a "quadric". By Garland and Heckbert, 1997.
+Half-edge collapses are applied in order of increasing cost: a vertex is merged into one of its neighbors, which removes the triangles between them.
+Each vertex accumulates the planes of its original triangles, and the cost is the sum of squared distances to them. This sum is a quadric with 10
+coefficients.
 
-Points only move to where another one was, so the images on the triangles stay right without calculating anything new. Scans of real things are
-different: there, nearly each triangle has its own piece of the image. When only such borders are left, we allow that they no longer match exactly.
+Vertices only move to existing positions, so attributes remain valid without interpolation. Photogrammetry scans have a UV seam at nearly every edge.
+When only seams remain, UV distortion is permitted.
 */
 @(private)
 _simplify :: proc(piece: Piece, triangles: int) -> Piece {
@@ -26,13 +26,13 @@ _simplify :: proc(piece: Piece, triangles: int) -> Piece {
 	if count <= triangles { return piece }
 
 	starts  := make([]u32, len(points) + 1)
-	around  := make([]u32, count * 3) // the triangles around each point, from `starts` of that point
+	around  := make([]u32, count * 3) // adjacent triangles per vertex, indexed by `starts`
 	planes  := make([]Quadric, len(points))
 	locked  := make([]bool, len(points))
 	costs   := make([dynamic]Candidate, 0, count * 3)
 	defer { delete(starts); delete(around); delete(planes); delete(locked); delete(costs) }
 
-	// How many triangles have both of these points.
+	// Number of triangles that share this edge.
 	shared :: proc(all: []Triangle, around: []u32, from, to: u32) -> (n: int) {
 		for t in around {
 			for c in all[t] { if c.point == to { n += 1 } }
@@ -40,10 +40,10 @@ _simplify :: proc(piece: Piece, triangles: int) -> Piece {
 		return
 	}
 
-	patience := f32(1.5) // how much worse than expected the last one of a pass can be
+	patience := f32(1.5) // cost threshold of a pass, relative to the estimate
 	stretch  := false    // see `_collapse`
 	for pass := 0; count > triangles; pass += 1 {
-		// Which triangles are around each point.
+		// Vertex to triangle adjacency.
 		slice.zero(starts)
 		for t in all[:count] { for c in t { starts[c.point + 1] += 1 } }
 		for i in 1..<len(starts) { starts[i] += starts[i - 1] }
@@ -58,14 +58,14 @@ _simplify :: proc(piece: Piece, triangles: int) -> Piece {
 		if pass == 0 {
 			for t in all[:count] {
 				a, b, c := points[t[0].point], points[t[1].point], points[t[2].point]
-				normal  := linalg.cross(b - a, c - a) // as long as twice the area, so large triangles count more
+				normal  := linalg.cross(b - a, c - a) // the length is twice the area, for area weighting
 				area    := linalg.length(normal)
 				if area < 1e-12 { continue }
 				normal /= area
 				q := plane_quadric(normal, a, area)
 				for corner, k in t {
 					planes[corner.point] += q
-					// At an open edge, such as that of a leaf, nothing else holds the outline.
+					// Boundary edges get an additional perpendicular plane, to preserve the outline.
 					next := t[(k + 1) % 3].point
 					if shared(all[:count], around[starts[corner.point]:starts[corner.point + 1]], corner.point, next) == 1 {
 						edge := points[next] - points[corner.point]
@@ -85,7 +85,7 @@ _simplify :: proc(piece: Piece, triangles: int) -> Piece {
 				a, b := corner.point, t[(k + 1) % 3].point
 				n    := shared(all[:count], around[starts[a]:starts[a + 1]], a, b)
 				if n > 2 { continue }
-				if n == 2 && a > b { continue } // the other triangle does this one
+				if n == 2 && a > b { continue } // already handled by the other triangle
 				q := planes[a] + planes[b]
 				append(&costs, Candidate{f32(quadric_at(q, points[b])), a, b}, Candidate{f32(quadric_at(q, points[a])), b, a})
 			}
@@ -95,7 +95,8 @@ _simplify :: proc(piece: Piece, triangles: int) -> Piece {
 		})
 		if len(costs) == 0 { break }
 
-		// Each point only once per pass, so towards the end of the list there are bad ones. Leave those for the next pass, with new costs.
+		// Each vertex is modified at most once per pass, so the end of the list contains expensive collapses. These are deferred to the next pass, with
+		// updated costs.
 		wanted  := (count - triangles + 1) / 2
 		highest := costs[min(wanted, len(costs) - 1)].cost * patience
 		slice.zero(locked)
@@ -117,7 +118,7 @@ _simplify :: proc(piece: Piece, triangles: int) -> Piece {
 
 		kept := 0
 		for t in all[:count] {
-			if t[0].point == t[1].point { continue } // how `_collapse` marks them
+			if t[0].point == t[1].point { continue } // degenerate, marked by `_collapse`
 			all[kept] = t
 			kept += 1
 		}
@@ -126,8 +127,8 @@ _simplify :: proc(piece: Piece, triangles: int) -> Piece {
 	return {piece.material, points, slice.reinterpret([]Corner, all[:count])}
 }
 
-// A thin branch ends up flat: two triangles with the same points, one for each side. Without those, it gets shorter and disappears into the
-// thicker one that it grows from. If they stayed, a tree would be only those at the end. Returns how many triangles are left, at the start of `all`.
+// Thin branches degenerate into two coincident triangles with opposite orientation. If removed, branches shorten and vanish into their parent. If
+// kept, they exhaust the triangle budget. Returns the number of remaining triangles, compacted to the start of `all`.
 @(private="file")
 _drop_flat :: proc(all: [][3]Corner) -> (count: int) {
 	key :: proc(t: [3]Corner) -> [3]u32 {
@@ -135,7 +136,7 @@ _drop_flat :: proc(all: [][3]Corner) -> (count: int) {
 		slice.sort(k[:])
 		return k
 	}
-	// Which way around: whether the points are in the same order as in the key.
+	// Orientation parity relative to the sorted key.
 	forward :: proc(t: [3]Corner, k: [3]u32) -> int {
 		for c, i in t { if c.point == k[0] { return 1 if t[(i + 1) % 3].point == k[1] else -1 } }
 		return 0
@@ -150,7 +151,7 @@ _drop_flat :: proc(all: [][3]Corner) -> (count: int) {
 		k    := key(t)
 		left := &sides[k]
 		side := forward(t, k)
-		if left^ * side <= 0 { continue } // it has another side
+		if left^ * side <= 0 { continue } // different orientation
 		left^ -= side
 		all[count] = t
 		count += 1
@@ -158,15 +159,15 @@ _drop_flat :: proc(all: [][3]Corner) -> (count: int) {
 	return
 }
 
-// Moves the point `from` to `to`, unless that would break something. `ring` are the triangles around it. With `stretch`, a triangle can use the
-// part of the image that is next to its own.
+// Collapses the vertex `from` into `to`, if the result is valid. `ring` are the adjacent triangles. With `stretch`, triangles may cross UV seams,
+// at the expense of texture distortion.
 @(private="file")
 _collapse :: proc(all: [][3]Corner, points: [][3]f32, ring: []u32, from, to: u32, stretch: bool) -> (removed: int, ok: bool) {
 	find :: proc(t: [3]Corner, point: u32) -> int {
 		for c, k in t { if c.point == point { return k } }
 		return -1
 	}
-	// What a corner at `from` becomes. Where the image has a seam, points have several places in it, and each must go along its own side.
+	// Attribute mapping for the corners at `from`. Vertices on a UV seam have several, and each must collapse along its own side of the seam.
 	Move :: struct { from, to: Corner }
 	moves: [dynamic; 8]Move
 	others, open := 0, 0
@@ -188,8 +189,8 @@ _collapse :: proc(all: [][3]Corner, points: [][3]f32, ring: []u32, from, to: u32
 			if count == 1 { open += 1 }
 		}
 	}
-	if open > 0 && len(moves) != 1 { return } // it's on an open edge, but wouldn't move along it, so the outline would shrink
-	if others <= len(moves) && open == 0 { return } // nothing would be left of it
+	if open > 0 && len(moves) != 1 { return } // boundary vertices may only move along the boundary, to preserve the outline
+	if others <= len(moves) && open == 0 { return } // would remove the entire component
 
 	changed: [dynamic; 64][3]Corner
 	for t in ring {
@@ -212,7 +213,7 @@ _collapse :: proc(all: [][3]Corner, points: [][3]f32, ring: []u32, from, to: u32
 			return linalg.cross(points[t[1].point] - points[t[0].point], points[t[2].point] - points[t[0].point])
 		}
 		before, after := normal(points, triangle), normal(points, moved)
-		if linalg.dot(before, after) <= 0.2 * linalg.length(before) * linalg.length(after) { return } // it would turn over
+		if linalg.dot(before, after) <= 0.2 * linalg.length(before) * linalg.length(after) { return } // would flip the triangle
 		append(&changed, moved)
 	}
 	n := 0
@@ -230,7 +231,7 @@ _collapse :: proc(all: [][3]Corner, points: [][3]f32, ring: []u32, from, to: u32
 	return removed, true
 }
 
-// What a corner of this triangle would be if the point was a part of it: the same image goes on.
+// Extrapolates the attributes of this triangle to the target position.
 @(private="file")
 _corner_at :: proc(points: [][3]f32, t: [3]Corner, point: u32) -> Corner {
 	a := points[t[0].point]
@@ -239,7 +240,7 @@ _corner_at :: proc(points: [][3]f32, t: [3]Corner, point: u32) -> Corner {
 	pu, pv     := linalg.dot(p, u), linalg.dot(p, v)
 	area := uu * vv - uv * uv
 	if area <= 1e-12 * uu * vv { return {point, t[0].normal, t[0].uv} }
-	// Thin triangles would go very far.
+	// Limits extrapolation for sliver triangles.
 	x, y := clamp((pu * vv - pv * uv) / area, -2, 3), clamp((pv * uu - pu * uv) / area, -2, 3)
 	return {
 		point  = point,
@@ -248,7 +249,7 @@ _corner_at :: proc(points: [][3]f32, t: [3]Corner, point: u32) -> Corner {
 	}
 }
 
-// Sums of a², ab, ac, ad, b², bc, bd, c², cd and d² of planes ax + by + cz + d = 0.
+// Coefficients a², ab, ac, ad, b², bc, bd, c², cd, d², summed over the planes ax + by + cz + d = 0.
 @(private="file") Quadric :: [10]f64
 
 @(private="file")
@@ -267,12 +268,12 @@ quadric_at :: proc(q: Quadric, p: [3]f32) -> f64 {
 
 @(private="file")
 Island :: struct {
-	first, count: int, // triangles
+	first, count: int, // range of triangles
 	area:         f32,
-	order:        f32, // for `_simplify_leaves`
+	order:        f32, // sort key for `_simplify_leaves`
 }
 
-// Sorts the triangles so that those that are connected come after each other: one branch, or one leaf.
+// Groups triangles by connected component: one per branch or leaf card.
 @(private="file")
 _islands :: proc(piece: Piece) -> (sorted: Piece, islands: []Island) {
 	root :: proc(parents: []u32, i: u32) -> u32 {
@@ -320,7 +321,7 @@ _islands :: proc(piece: Piece) -> (sorted: Piece, islands: []Island) {
 	return {piece.material, piece.points, corners}, list[:]
 }
 
-// Of the triangle that starts at `corner`.
+// Component of the triangle that starts at `corner`.
 @(private)
 _area :: proc(piece: Piece, corner: int) -> f32 {
 	a, b, c := piece.points[piece.corners[corner].point], piece.points[piece.corners[corner + 1].point], piece.points[piece.corners[corner + 2].point]
@@ -334,32 +335,32 @@ _pick :: proc(piece: Piece, islands: []Island) -> Piece {
 	return {piece.material, piece.points, corners[:]}
 }
 
-// Trunks and branches: without the smallest branches, as each needs some triangles, and then with simpler shapes.
+// Trunks and branches: removes the smallest components first, as each has a minimum cost, and then simplifies the rest.
 @(private)
 _simplify_solid :: proc(piece: Piece, triangles: int) -> Piece {
-	LEAST :: 16 // for a branch
+	LEAST :: 16 // triangles per branch
 	if len(piece.corners) / 3 <= triangles { return piece }
 	sorted, islands := _islands(piece)
 	slice.sort_by(islands, proc(a, b: Island) -> bool { return a.area > b.area if a.area != b.area else a.first < b.first })
 	return _simplify(_pick(sorted, islands[:min(max(triangles / LEAST, 1), len(islands))]), triangles)
 }
 
-// Leaves: flat cards with an image of many needles or leaves. Leave some out, and make the others larger, so that the tree looks as full as before.
+// Leaf cards: removes a random subset and enlarges the rest, to preserve total leaf area.
 @(private)
 _simplify_leaves :: proc(piece: Piece, triangles: int) -> Piece {
-	LEAST   :: 4 // for a card
-	LARGEST :: 4 // times
+	LEAST   :: 4 // triangles per card
+	LARGEST :: 4 // maximum scale
 	if len(piece.corners) / 3 <= triangles { return piece }
 	sorted, islands := _islands(piece)
 
-	// Thin stems have many triangles, and nobody sees them.
+	// Thin stems have a high triangle count at negligible visual contribution.
 	density :: proc(i: Island) -> f32 { return i.area / f32(i.count) }
 	slice.sort_by(islands, proc(a, b: Island) -> bool { return density(a) > density(b) if density(a) != density(b) else a.first < b.first })
 	least := density(islands[len(islands) / 2]) * 0.1
 	for density(islands[len(islands) - 1]) < least { islands = islands[:len(islands) - 1] }
 
-	// Which ones stay is random, but one with twice the area is twice as likely to. Then they still are where most of the leaves were.
-	state := rand.create(1) // always the same tree
+	// Random selection weighted by area, which preserves the spatial distribution of foliage.
+	state := rand.create(1) // fixed seed, for deterministic results
 	context.random_generator = rand.default_random_generator(&state)
 	for &i in islands { i.order = math.ln(max(rand.float32(), 1e-9)) / max(i.area, 1e-9) }
 	slice.sort_by(islands, proc(a, b: Island) -> bool { return a.order > b.order if a.order != b.order else a.first < b.first })
@@ -369,7 +370,7 @@ _simplify_leaves :: proc(piece: Piece, triangles: int) -> Piece {
 	for t := 0; t < len(simple.corners); t += 3 { after += _area(simple, t) }
 	larger := min(math.sqrt(before / max(after, 1e-9)), LARGEST)
 
-	// From the middle of each.
+	// Scaled about its center.
 	parts: []Island
 	simple, parts = _islands(simple)
 	points := slice.clone(simple.points)

@@ -8,22 +8,22 @@ import "roads"
 import "terrain"
 
 /*
-The lights of an airport that aren't on a runway: those come from runways.odin. They stand on the ground, so they are in the tiles of the terrain,
-together with street lamps, see lights.odin. Nobody drew these on the map, so they are where they usually are:
+Airport lights that don't belong to a runway (for those, see runways.odin). They are placed on the terrain and stored in its tiles, together with
+street lamps, see lights.odin. OpenStreetMap rarely maps them, so they are placed procedurally according to common practice:
 
-- blue ones along the edges of taxiways and aprons
-- green ones on the center line of taxiways, at large airports
-- yellow ones that flash in pairs where a taxiway comes to a runway ("runway guard lights")
-- floodlights on high masts around aprons, which light them up
-- the beacon, that turns and shows white and green to pilots who look for the airport
-- the approach lights, which the generator puts in the rows of each runway
+- blue edge lights along taxiways and aprons
+- green taxiway centerline lights, at large airports
+- runway guard lights: pairs of alternately flashing yellow lights at runway holding positions
+- apron floodlights on high masts
+- the aerodrome beacon: rotating, alternating white and green
+- approach lights, from the light rows that the generator stores for each runway
 */
 Airport_Light :: struct {
-	location: earth.Location, // the height is at least that of the light, or 0 if only the ground counts
+	location: earth.Location, // the height is a lower bound for that of the light, or 0 to use terrain height only
 	kind:     Light_Kind,
-	heading:  f64, // radians, for those that don't shine to all sides
+	heading:  f64, // radians, for directional lights
 	candela:  f64, // only for .Flood
-	phase:    f64, // from 0 to 1, for those that flash
+	phase:    f64, // 0 to 1, for flashing lights
 }
 
 airport_is_lit :: proc(airport: airports.Airport) -> bool {
@@ -31,23 +31,23 @@ airport_is_lit :: proc(airport: airports.Airport) -> bool {
 	return false
 }
 
-// A flat map with everything that is paved, and squares that say which taxiways are close.
+// A 2D projection of all paved surfaces, with a spatial hash of the taxiway segments.
 @(private="file")
 Lit_Map :: struct {
 	center:  [3]f64,
 	axes:    earth.Axes,
 	arcs:    [dynamic]Lit_Arc,
-	squares: map[[2]int][dynamic]int, // in `arcs`
+	squares: map[[2]int][dynamic]int, // indices into `arcs`
 	aprons:  []Lit_Apron,
 	runways: [dynamic]airports.Shape,
 }
 @(private="file")
-Lit_Arc :: struct { using arc: roads.Arc, half: f64 } // half of the width
+Lit_Arc :: struct { using arc: roads.Arc, half: f64 } // half width
 @(private="file")
 Lit_Apron :: struct { borders: []Flat_Border, low, high: [2]f64 }
 
 @(private="file") SQUARE :: 100.0 // m
-@(private="file") FAR    :: 60.0  // m. We don't need to know more about what is further away.
+@(private="file") FAR    :: 60.0  // m. The distance is clamped to this.
 
 @(private="file")
 flat_place :: proc(m: ^Lit_Map, l: earth.Location) -> [2]f64 {
@@ -55,7 +55,7 @@ flat_place :: proc(m: ^Lit_Map, l: earth.Location) -> [2]f64 {
 	return {linalg.dot(from, m.axes.east), linalg.dot(from, m.axes.north)}
 }
 
-// m to the edge of the closest taxiway, negative on it, and how wide that is.
+// Signed distance in m to the edge of the nearest taxiway, negative inside, and the width of that taxiway.
 @(private="file")
 to_taxiway :: proc(m: ^Lit_Map, at: [2]f64) -> (away, width: f64) {
 	away = FAR
@@ -140,7 +140,7 @@ airport_lights_make :: proc(airport: airports.Airport, aprons: []Apron_Borders) 
 		l.location.height = 0
 		append(list, l)
 	}
-	// Where an edge is next to more pavement, there is nothing to warn about. What is close enough together is paved in between, see `paved_at`.
+	// No edge lights where the edge adjoins other pavement. Small gaps count as paved, see `paved_at`.
 	is_edge :: proc(m: ^Lit_Map, at: [2]f64) -> bool {
 		if to_runway(m, at) < 4 { return false }
 		away, width := to_taxiway(m, at)
@@ -148,18 +148,18 @@ airport_lights_make :: proc(airport: airports.Airport, aprons: []Apron_Borders) 
 		return away > 1.2 && apron > 1.2 && max(away, 0) + apron > 1.5 * width
 	}
 
-	BESIDE :: 1.5 // m, from the edge
+	BESIDE :: 1.5 // m, offset from the edge
 	for t in airport.taxiways {
 		if len(t.points) < 2 { continue }
-		// Every 60 m, but closer together in curves, or they would not show where it goes.
+		// 60 m spacing, reduced in curves to keep their shape recognizable.
 		for side in ([3]f64{-1, 0, 1}) {
 			if side == 0 && (!large || t.is_lane) || side != 0 && t.width == 0 { continue }
-			left := 7.0 // m until the next one
+			left := 7.0 // m to the next light
 			for p, i in t.points[:len(t.points) - 1] {
 				arc    := roads.Arc{flat_place(&m, p.location), flat_place(&m, t.points[i + 1].location), p.bend}
 				length := roads.arc_length(arc)
 				if length < 0.1 { continue }
-				turned  := 4 * math.atan(abs(arc.bend)) / length // radians per m
+				turned  := 4 * math.atan(abs(arc.bend)) / length // curvature, radians per m
 				spacing := clamp(0.25 / max(turned, 1e-6), 8, 30 if side == 0 else 45)
 				left     = min(left, spacing)
 				for ; left < length; left += spacing {
@@ -210,14 +210,14 @@ airport_lights_make :: proc(airport: airports.Airport, aprons: []Apron_Borders) 
 		if h.kind != .Runway { continue }
 		sine, cosine := math.sincos(h.heading)
 		for side in ([2]f64{-1, 1}) {
-			for lamp in 0..<2 { // the two take turns
+			for lamp in 0..<2 { // the pair flashes alternately
 				at := flat_place(&m, h.location) + [2]f64{cosine, -sine} * side * (h.width / 2 + 2 + 0.5 * f64(lamp))
 				add(&list, &m, at, {kind = .Guard, heading = h.heading, phase = f64(lamp) / 2})
 			}
 		}
 	}
 
-	// Next to the apron that is closest to the middle of the airport.
+	// Next to the apron nearest to the center of the airport.
 	beacon := [2]f64{}
 	nearest := math.inf_f64(1)
 	for at in masts { if d := linalg.length(at); d < nearest { beacon, nearest = at, d } }
@@ -228,18 +228,18 @@ airport_lights_make :: proc(airport: airports.Airport, aprons: []Apron_Borders) 
 		s := airports.shape_make(r)
 		for row in r.lights {
 			if row.kind != .Approach && row.kind != .Flash { continue }
-			first := row.seen[0] != .None // seen by who flies from end 0 to end 1
+			first := row.seen[0] != .None // visible when approaching from end 0
 			color := row.seen[0] if first else row.seen[1]
 			way   := s.along if first else -s.along
 			l     := Airport_Light{kind = .Flash if row.kind == .Flash else .Approach_Red if color == .Red else .Approach}
 			l.heading = math.atan2(linalg.dot(way, m.axes.east), linalg.dot(way, m.axes.north))
 			if row.kind == .Flash {
 				index, count := airports.flash_order(r.lights, row)
-				l.phase = f64(index) / f64(count + 3) // and a short pause
+				l.phase = f64(index) / f64(count + 3) // plus a pause between sequences
 			}
 			for i in 0..<row.count {
 				at := airports.light_at(row, i)
-				// On poles, so that all are as high as the runway. Where the ground is higher, they are on that.
+				// Mounted on poles, to keep the row level with the runway. Terrain above that level takes precedence.
 				l.location = airports.from_runway(s, at)
 				l.location.height = airports.height_along(s, clamp(at.x, 0, s.length)) + 0.5
 				append(&list, l)
@@ -250,8 +250,8 @@ airport_lights_make :: proc(airport: airports.Airport, aprons: []Apron_Borders) 
 }
 
 /*
-Adds those that are in this tile to its lamps. In `Light_Point.kind`, after the first 16 bits, there are 14 for the heading, or how strong it is.
-Taxiways have many, so far tiles only have some of them, as with street lamps.
+Appends the lights inside this tile to its lamps. `Light_Point.kind` stores the heading or the intensity in 14 bits, from bit 16.
+Taxiway lights are dense, so distant tiles only keep a subset, as with street lamps.
 */
 airport_lights_in_tile :: proc(pavements: []Pavement, tile: terrain.Tile, header: terrain.Header, heights: ^terrain.Heights, lamps: []Block_Light) -> []Block_Light {
 	if tile.level < terrain.ROADS_MIN_LEVEL || tile.level > terrain.ROADS_LEVEL { return lamps }

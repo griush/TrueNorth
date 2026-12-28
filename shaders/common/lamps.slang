@@ -3,37 +3,37 @@ module lamps;
 import frame;
 import bindless;
 
-// Sunlight in space is about 128,000 lux, and in our units that is 20 (SUNLIGHT in atmosphere.slang). So this is one candela per m².
+// cd/m² in render units: solar illuminance outside of the atmosphere is about 128,000 lux, or 20 units (SUNLIGHT in atmosphere.slang).
 public static const float CANDELA = 20.0 / 128000;
 
-// From 0 to 1: lamps turn on when it gets dark, but not all at the same moment.
+// Switch-on state of lamps at dusk, 0 to 1, with random variation.
 public float lamps_on(Frame_Constants *f, float3 up, float random) {
-	float late = lerp(0.02, -0.035, random); // from 1 degree above the horizon to 2 below it
+	float late = lerp(0.02, -0.035, random); // solar elevation from 1 to -2 degrees
 	return smoothstep(late + 0.004, late - 0.004, dot(up, f->sun_direction));
 }
 
 /*
-How much of a lamp is left at this distance. Only detailed tiles have all of them, and each level after it has half as many. Tiles are replaced
-at `lamp_reach`, 2 times that, and so on, so a lamp that the next level doesn't have must be gone before that. The others take over its light.
+Distance fade of a lamp. The finest tiles contain all lamps, and each coarser level half as many. Levels switch at `lamp_reach`, 2 times that, and so
+on, so lamps missing from the next level are faded out before. The remaining lamps compensate for the lost light.
 */
 public float lamp_part(Frame_Constants *f, float distance, uint until) {
 	float4 left = 1 - smoothstep(0.5, 0.95, distance / (f->lamp_reach * float4(1, 2, 4, 8)));
 	return left[until] / max(dot(left, float4(0.5, 0.25, 0.125, 0.125)), 0.125);
 }
 
-// Where there are no lamps anymore, and the photo from space takes over.
+// Transition from individual lamps to the night lights map.
 public float lamps_end(Frame_Constants *f, float distance) { return smoothstep(0.5, 0.95, distance / (f->lamp_reach * 8)); }
 
 public static const float LAMP_HEIGHTS = 0.01;
 
-// The two kinds of street lamps: LEDs, and the older ones with sodium. Both are as bright for our eyes.
+// The two types of street lamps: LED and high-pressure sodium, with equal luminance.
 public static const float3 WHITE_LAMP  = float3(1.35, 0.95, 0.5);
 public static const float3 ORANGE_LAMP = float3(2.1, 0.76, 0.06);
 
-// The usual mix of both, which is the color of a city from far away.
+// Average mix, for the color of distant cities.
 public static const float3 CITY_COLOR = WHITE_LAMP * 0.7 + ORANGE_LAMP * 0.3;
 
-// What street lamps give to a place: straight from them, for a surface that faces up, and what the ground reflects, for one that faces down.
+// Street lamp irradiance: direct for upward surfaces, and reflected by the ground for downward surfaces.
 public struct Lamp_Light {
 	public float3 direct, reflected;
 };
@@ -56,9 +56,9 @@ public Lamp_Light lamp_light(Frame_Constants *f, float3 relative) {
 	}
 	float all = sum.x + sum.y;
 	if (all < 1e-4) return light;
-	float  above = (up - sum.z / LAMP_HEIGHTS) / all; // m, over the ground that they light up
-	float3 color = (WHITE_LAMP * sum.x + ORANGE_LAMP * sum.y) * CANDELA; // a lux is what one candela gives at 1 m
-	// Lamps only shine down. Above them there is only what the street reflects.
+	float  above = (up - sum.z / LAMP_HEIGHTS) / all; // m above the lit surface
+	float3 color = (WHITE_LAMP * sum.x + ORANGE_LAMP * sum.y) * CANDELA; // 1 cd at a distance of 1 m results in 1 lux
+	// Lamps have a downward distribution, so above them only the reflected component remains.
 	light.direct    = color * smoothstep(10, 5, above);
 	light.reflected = color * 0.2 * exp(-max(above, 0) / 20);
 	return light;

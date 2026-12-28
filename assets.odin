@@ -6,9 +6,10 @@ import "core:strings"
 import "folders"
 
 /*
-What comes from the repository fsim-assets: the coarse Earth, the stars and so on. The build copies it to the data folder.
+Loads files of the fsim-assets repository: the global terrain, the star catalogue and others. The build copies them to the data directory,
+and asset_manager.odin downloads them.
 
-The game must work without any of it, or with a broken file. So whoever reads something here also has a simple replacement for it.
+All of them are optional and may be corrupt, so every caller must provide a fallback.
 */
 asset_path :: proc(name: string, allocator := context.temp_allocator) -> (path: string, found: bool) {
 	folder := folders.data() or_return
@@ -16,11 +17,11 @@ asset_path :: proc(name: string, allocator := context.temp_allocator) -> (path: 
 	return path, os.is_file(path)
 }
 
-// `without` says what the player will notice if it's not there. The result must be deleted.
+// `without` describes the fallback for the log. The caller owns the result.
 asset_read :: proc(name, without: string, allocator := context.allocator) -> (bytes: []u8, ok: bool) {
 	path, found := asset_path(name)
 	if !found {
-		log.warnf("There is no data/%s: %s", name, without)
+		log.warnf("data/%s not found: %s", name, without)
 		return
 	}
 	err: os.Error

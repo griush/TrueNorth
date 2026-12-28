@@ -5,10 +5,10 @@ import "core:math"
 @(private="file") DEG :: math.RAD_PER_DEG
 
 /*
-Cessna 172S Skyhawk, the most produced airplane ever.
+Cessna 172S Skyhawk.
 
-Areas, angles of the control surfaces, power and the total mass are published. Positions are measured roughly from
-drawings, and the masses are estimates that add up to about the published inertia.
+Areas, control deflections, power and total mass are published values. Positions are measured from drawings, and individual masses are estimates that
+approximately reproduce the published moments of inertia.
 */
 @(rodata)
 CESSNA_172 := Design{
@@ -25,7 +25,7 @@ CESSNA_172 := Design{
 			tip_chord  = 1.31,
 			dihedral   = 1.73 * DEG,
 			root_angle = 1.5 * DEG,
-			tip_angle  = -1.5 * DEG, // the tips stall last, so the ailerons keep working
+			tip_angle  = -1.5 * DEG, // washout, so that the ailerons remain effective in a stall
 			profile    = NACA_2412,
 			surfaces   = {
 				0 = {control = .Aileron, from = 0.55, to = 0.97, chord = 0.22, up = 20 * DEG, down = 15 * DEG},
@@ -104,6 +104,6 @@ CESSNA_172 := Design{
 	},
 }
 
-// Shapes that were measured in wind tunnels long ago, and that many planes still use.
+// Airfoils with published wind tunnel data.
 NACA_2412 :: Profile{lift_slope = 6.0, zero_lift_angle = -2.1 * DEG, max_lift = 1.6, drag = 0.0085, lift_drag = 0.006, pitching_moment = -0.047}
-NACA_0012 :: Profile{lift_slope = 6.0, zero_lift_angle = 0,          max_lift = 1.4, drag = 0.0085, lift_drag = 0.006, pitching_moment = 0} // the same on both sides
+NACA_0012 :: Profile{lift_slope = 6.0, zero_lift_angle = 0,          max_lift = 1.4, drag = 0.0085, lift_drag = 0.006, pitching_moment = 0} // symmetric

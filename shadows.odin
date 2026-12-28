@@ -7,52 +7,51 @@ import "earth"
 import "forge:gpu"
 
 /*
-Shadows of the terrain and of the plane, explained in shaders/common/shadow.slang and shaders/shadow.slang.
+Shadows of the terrain and the aircraft, see shaders/common/shadow.slang and shaders/shadow.slang.
 
-For the terrain, we need its height at every point of some squares around the camera. There are 4, each 4 times as large
-as the one before, with the same number of pixels. To make those, we draw the terrain as seen from straight above, and
-write heights instead of colors. That way it has the same shape as what is on the screen.
+Terrain shadows are ray-marched on height maps: 4 nested squares around the camera (a clipmap), each 4 times larger at the same resolution. They are
+rendered from the terrain mesh with an orthographic view from above, so they match the visible geometry.
 
-It would be too much to do all of them in every frame, but the Sun is slow. So we do one in every two frames, in turns: first its
-heights, and then its shadows. In between, everything still uses the last version of both.
+Updates are amortized, as the light direction changes slowly: one level every two frames, in rotation. Heights are rendered in the first frame and
+shadows computed in the second. Meanwhile the previous version of both remains in use.
 */
 Shadow_Maps :: struct {
 	device:           ^gpu.Device,
 	heights_pipeline: gpu.Pipeline,
 	shadow_pipeline:  gpu.Pipeline,
 	plane_pipeline:   gpu.Pipeline,
-	depth:            gpu.Texture, // for drawing `heights`
+	depth:            gpu.Texture, // depth buffer for `heights`
 	levels:           [SHADOW_LEVELS]Shadow_Map,
 	plane:            gpu.Texture,
 
-	// The squares are on a flat plane through this point. When we are too far from it, we take another one.
+	// Origin of the tangent plane of the maps. Relocated when the camera is too far from it.
 	anchor:           [3]f64,
 	axes:             earth.Axes,
-	pixel:            f64, // m, of the smallest square
-	next:             int,        // the level whose turn it is
-	unfinished:       Shadow_Map, // its new version. Only the heights.
-	has_heights:      bool,       // `unfinished` is ready for the second half
+	pixel:            f64, // m, texel size of the finest level
+	next:             int,        // next level to update
+	unfinished:       Shadow_Map, // the level being updated, heights only
+	has_heights:      bool,       // `unfinished` is ready for the shadow pass
 	buffers:          [gpu.FRAMES_IN_FLIGHT]gpu.Buffer, // Shadow_Data
 }
 
 Shadow_Map :: struct {
 	heights: gpu.Texture,
 	shadow:  gpu.Texture,
-	center:  [3]f64, // when it was drawn
-	size:    f64,    // m, of a side
+	center:  [3]f64, // at the time of rendering
+	size:    f64,    // m, side length
 }
 
 SHADOW_LEVELS :: 4
 SHADOW_PIXELS :: 1024
-PLANE_SHADOW_PIXELS :: 2048 // about 6 mm each
+PLANE_SHADOW_PIXELS :: 2048 // about 6 mm per texel
 SHADOW_ANCHOR_DISTANCE :: 50_000 // m
-@(private="file") LOWEST  :: -300_000.0 // m. Seen from a flat plane, the Earth bends down.
+@(private="file") LOWEST  :: -300_000.0 // m. The Earth curves away below the tangent plane.
 @(private="file") HIGHEST :: 20_000.0
-@(private="file") SUN_RADIUS :: 0.00465 // radians
+@(private="file") SUN_RADIUS :: 0.00465 // radians, angular radius
 
-// From here on: must match shaders/common/frame.slang.
+// From here on, must match shaders/common/frame.slang.
 Shadow_Level :: struct {
-	center:  [3]f32, // relative to the camera
+	center:  [3]f32, // camera-relative
 	size:    f32,
 	heights: u32,
 	shadow:  u32,
@@ -81,7 +80,7 @@ Shadow_Constants :: struct {
 @(private="file")
 Shadow_Data :: struct {
 	shadows: Shadows,
-	// Views from above and from the Sun. The shaders think that these are normal cameras.
+	// Orthographic views from above and from the light, in the same format as regular cameras.
 	views:   [SHADOW_LEVELS + 1]Frame_Constants,
 }
 
@@ -91,7 +90,7 @@ shadows_create :: proc(s: ^Shadow_Maps, device: ^gpu.Device) -> gpu.Error {
 		shader         = #load("build/shaders/terrain.spv", []u32),
 		vertex_entry   = "height_vertex",
 		fragment_entry = "height_fragment",
-		color_formats  = {.RG32_Float}, // height, and how far the coast is
+		color_formats  = {.RG32_Float}, // height, and distance to the coastline
 		depth_format   = .D32_Float,
 		depth_compare  = .Greater,
 		depth_write    = true,
@@ -121,7 +120,7 @@ shadows_create :: proc(s: ^Shadow_Maps, device: ^gpu.Device) -> gpu.Error {
 	return nil
 }
 
-// Before drawing anything that uses them. `plane` has its position relative to the camera. Returns where the shaders find a `Shadows`.
+// Call before any pass that samples the shadows. `plane` has a camera-relative position. Returns the GPU address of a `Shadows`.
 shadows_draw :: proc(
 	s: ^Shadow_Maps, ground: ^Ground, frame: gpu.Frame, camera: Camera,
 	sun: [3]f64, plane: Plane_Constants, plane_mesh: ^Plane_Mesh, graphics: Graphics,
@@ -131,17 +130,17 @@ shadows_draw :: proc(
 	address := gpu.buffer_address(s.device, buffer)
 	data: Shadow_Data
 
-	// Higher up we see further, and less detail.
+	// The extent grows with height, at decreasing resolution.
 	above := earth.height(camera.position) - ground_height(ground, camera.position)
 	pixel := max(s.pixel, 8)
 	for pixel < 32 && above > 300 * pixel       { pixel *= 2 }
 	for pixel > 8  && above < 300 * pixel * 0.4 { pixel /= 2 }
 
-	// The square of a level, with the camera in the middle.
+	// Extent of a level, centered on the camera.
 	place :: proc(s: ^Shadow_Maps, level: ^Shadow_Map, index: int, camera: [3]f64) {
 		width := s.pixel * f64(int(1) << uint(2 * index))
 		level.size = width * SHADOW_PIXELS
-		// Only in whole pixels, or shadows would shimmer when we move.
+		// Snapped to texels, to prevent shimmering.
 		from := camera - s.anchor
 		east, north := math.round(linalg.dot(from, s.axes.east) / width) * width, math.round(linalg.dot(from, s.axes.north) / width) * width
 		level.center = s.anchor + s.axes.east * east + s.axes.north * north
@@ -168,7 +167,7 @@ shadows_draw :: proc(
 	across := [2]f64{linalg.dot(sun, s.axes.east), linalg.dot(sun, s.axes.north)}
 	height := math.asin(clamp(linalg.dot(sun, s.axes.up), -1, 1))
 	sh.sun_across = {f32(across.x), f32(across.y)} / f32(max(linalg.length(across), 1e-6))
-	// How much the light goes down for each meter: from the top and from the bottom of the Sun.
+	// Slope of the light rays in m per m, for the upper and lower limb of the Sun.
 	STEEPEST :: 1.5
 	sh.sun_slopes = {f32(math.tan(clamp(height + SUN_RADIUS, -STEEPEST, STEEPEST))), f32(math.tan(clamp(height - SUN_RADIUS, -STEEPEST, STEEPEST)))}
 	for level, i in s.levels {
@@ -220,7 +219,7 @@ shadows_draw :: proc(
 	}
 
 	if everything {
-		#reverse for level, i in s.levels { // each needs the shadows of the next larger one
+		#reverse for level, i in s.levels { // each level depends on the shadows of the next coarser one
 			draw_heights(s, ground, cmd, level, view(address, i))
 			draw_shadow(s, cmd, i, address)
 		}
@@ -243,7 +242,7 @@ shadows_draw :: proc(
 	return address
 }
 
-// Without perspective: everything keeps its size. What is `highest` in the direction of `toward` gets depth 1, so it's nearest.
+// Orthographic projection. The plane at `highest` in the direction `toward` has depth 1, the nearest.
 @(private="file")
 view_from :: proc(right, up, toward: [3]f64, center: [3]f32, half_size, lowest, highest: f64) -> (c: Frame_Constants) {
 	r, u, t := right / half_size, up / half_size, toward / (highest - lowest)

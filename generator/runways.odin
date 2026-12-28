@@ -1,34 +1,33 @@
-package terrain_tool
+package generator
 
-import "../../airports"
-import "../../earth"
-import "../../terrain"
+import "../airports"
+import "../earth"
+import "../terrain"
 import "core:math"
 import "core:math/linalg"
 
 /*
-The satellite saw runways as bumpy ground: it's off by a meter here and there, and saw trees and buildings next to
-them. This calculates how high a runway really could be, and then makes the terrain follow it.
+Runway profiles. The elevation model has errors of about a meter, and includes adjacent trees and buildings. A plausible profile is estimated for each
+runway, and the terrain is adjusted to it.
 */
 
-@(private="file") STEP       :: 25.0  // m between heights
-@(private="file") SMOOTH     :: 800.0 // m. Bumps shorter than this disappear, and longer ones stay, as real runways have those too.
-@(private="file") OUTLIER    :: 1.0   // m. What is further off than this counts less: a tree, not a hill.
-@(private="file") LOWEST     :: 1.0   // m above the sea
+@(private="file") STEP       :: 25.0  // m, sample spacing
+@(private="file") SMOOTH     :: 800.0 // m, cutoff wavelength. Longer undulations are preserved, as real runways have them.
+@(private="file") OUTLIER    :: 1.0   // m, residuals above this are downweighted
+@(private="file") LOWEST     :: 1.0   // m MSL
 
 /*
-Fills in the heights of all runways, and returns their shapes.
+Computes the profiles of all runways, and returns their geometry.
 
-All runways of an airport are calculated together, as they must be at the same height where they cross. We look for the
-heights where the sum of three things is as small as possible: how far they are from the terrain, how much the runway bends,
-and how different two runways are where they cross. All of those squared, which leaves a system of linear equations.
+All runways of an airport are solved together, as they must match at intersections. The solution minimizes a sum of squares: deviation from the terrain,
+curvature of the profile, and height differences at intersections. This results in a linear system.
 */
 runways_fit :: proc(source: Source, list: []airports.Airport) -> []airports.Shape {
 	shapes: [dynamic]airports.Shape
 	for &airport in list {
 		first := len(shapes)
 		total := 0
-		starts := make([]int, len(airport.runways), context.temp_allocator) // of each runway in the unknowns
+		starts := make([]int, len(airport.runways), context.temp_allocator) // offset of each runway in the vector of unknowns
 		for &r, i in airport.runways {
 			count := clamp(int(math.round(airports.runway_length(r) / STEP)) + 1, 4, airports.MAX_HEIGHTS)
 			r.heights = make([]f64, count)
@@ -38,7 +37,7 @@ runways_fit :: proc(source: Source, list: []airports.Airport) -> []airports.Shap
 		}
 		own := shapes[first:]
 
-		// What the terrain says. NaN in the sea.
+		// Terrain heights. NaN in the sea.
 		measured := make([]f64, total, context.temp_allocator)
 		for s, i in own {
 			for k in 0..<len(s.heights) {
@@ -51,13 +50,13 @@ runways_fit :: proc(source: Source, list: []airports.Airport) -> []airports.Shap
 		matrix_ := make([]f64, total * total, context.temp_allocator)
 		right   := make([]f64, total, context.temp_allocator)
 		result  := make([]f64, total, context.temp_allocator)
-		ROUNDS  :: 4 // each knows better which measurements are wrong
+		ROUNDS  :: 4 // iterations of robust reweighting
 		for round in 0..<ROUNDS {
 			for &m in matrix_ { m = 0 }
 			for &v in right { v = 0 }
 			for m, i in measured {
 				if math.is_nan(m) {
-					add(matrix_, right, total, {i}, {1}, LOWEST * 2, 1e-4) // on a pier, for example
+					add(matrix_, right, total, {i}, {1}, LOWEST * 2, 1e-4) // weak prior, for runways without terrain data, such as on a pier
 					continue
 				}
 				weight := 1.0
@@ -78,7 +77,7 @@ runways_fit :: proc(source: Source, list: []airports.Airport) -> []airports.Shap
 					b_index += starts[j]
 					add(matrix_, right, total, {a_index, a_index + 1, b_index, b_index + 1}, {1 - a_part, a_part, b_part - 1, -b_part}, 0, 1e5)
 
-					// Both are level where they overlap, or there would be a step at the edges.
+					// Zero cross slope requires equal heights over the whole intersection.
 					sin := abs(linalg.dot(s.along, other.across))
 					cos := abs(linalg.dot(s.along, other.along))
 					level :: proc(m, right: []f64, n: int, s: airports.Shape, first: int, along, reach: f64, index: int, part: f64) {
@@ -95,7 +94,7 @@ runways_fit :: proc(source: Source, list: []airports.Airport) -> []airports.Shap
 			solve(matrix_, right, result)
 		}
 		for s, i in own {
-			// Like max(height, LOWEST), but without a sudden bend.
+			// Smooth maximum of height and LOWEST.
 			for &h, k in s.heights {
 				above := result[starts[i] + k] - LOWEST
 				h = LOWEST + (above + math.sqrt(above * above + 1)) / 2
@@ -106,7 +105,7 @@ runways_fit :: proc(source: Source, list: []airports.Airport) -> []airports.Shap
 	return shapes[:]
 }
 
-// Adds weight * (sum of factors * unknowns - value)² to what must be as small as possible.
+// Adds the term weight * (sum of factors * unknowns - value)² to the normal equations.
 @(private="file")
 add :: proc(m, right: []f64, n: int, indices: []int, factors: []f64, value, weight: f64) {
 	for i, a in indices {
@@ -115,7 +114,7 @@ add :: proc(m, right: []f64, n: int, indices: []int, factors: []f64, value, weig
 	}
 }
 
-// Which two heights are around this place, and how close it is to the second.
+// Index of the profile sample before this position, and the interpolation weight of the next one.
 @(private="file")
 place_in :: proc(s: airports.Shape, along: f64) -> (index: int, part: f64) {
 	x := clamp(along / s.length, 0, 1) * f64(len(s.heights) - 1)
@@ -123,7 +122,7 @@ place_in :: proc(s: airports.Shape, along: f64) -> (index: int, part: f64) {
 	return index, x - f64(index)
 }
 
-// Where two center lines cross, along each. Also if they nearly do, as their edges can touch.
+// Intersection of two centerlines, as positions along each. Includes near misses, where only the edges touch.
 @(private="file")
 crossing :: proc(a, b: airports.Shape) -> (along_a, along_b: f64, ok: bool) {
 	start := airports.to_runway(a, b.start)
@@ -136,11 +135,11 @@ crossing :: proc(a, b: airports.Shape) -> (along_a, along_b: f64, ok: bool) {
 	return clamp(along_a, 0, a.length), clamp(along_b, 0, b.length), ok
 }
 
-// Solves m * result = right, for a symmetric matrix ("Cholesky"). Most of it is 0 far from the diagonal, which it skips.
+// Solves m * result = right for a symmetric positive definite band matrix, by Cholesky decomposition with skyline storage.
 @(private="file")
 solve :: proc(m, right, result: []f64) {
 	n := len(right)
-	first := make([]int, n, context.temp_allocator) // column in each row that isn't 0
+	first := make([]int, n, context.temp_allocator) // first nonzero column per row
 	for i in 0..<n {
 		for m[i * n + first[i]] == 0 && first[i] < i { first[i] += 1 }
 		for j in first[i]..=i {
@@ -160,20 +159,20 @@ solve :: proc(m, right, result: []f64) {
 	}
 }
 
-// Tiles with less detail are only used from so far away that nobody sees runways.
+// Coarser tiles are only visible at distances where runways are not discernible.
 @(private="file") FIRST_LEVEL :: 8
 
 /*
-Puts the terrain of a tile at the height of the runways in it, and grass around them.
+Adjusts the terrain of a tile to its runways, and sets the surroundings to grass.
 
-A height counts for everything until the next one, so what is close to a runway must be level too: further on coarse tiles.
-Beyond that it changes gradually to the real terrain, over a longer distance if the difference is large.
+As heights are interpolated between samples, a margin around the runway must be level too, proportional to the sample spacing. Beyond it the adjustment
+fades out, over a distance proportional to the height difference.
 */
 runways_into_tile :: proc(runways: []airports.Shape, header: terrain.Header, tile: terrain.Tile, out: ^Tile_Layers) {
 	if tile.level < FIRST_LEVEL { return }
 	spacing := terrain.level_spacing(tile.level)
-	level   := spacing * 1.5 + airports.SLOPE_WIDTH // around the runway
-	SLOPE   :: 12.0  // m for every meter of difference
+	level   := spacing * 1.5 + airports.SLOPE_WIDTH // margin around the runway
+	SLOPE   :: 12.0  // m per meter of height difference
 	NEAREST :: 60.0  // m
 	FURTHEST:: 400.0
 
@@ -199,8 +198,8 @@ runways_into_tile :: proc(runways: []airports.Shape, header: terrain.Header, til
 				height  := airports.height_along(s, place.x) - airports.ABOVE_TERRAIN
 				fade    := clamp(abs(height - before) * SLOPE, NEAREST, FURTHEST)
 				amount  := 1 - math.smoothstep(level, level + fade, outside)
-				if before == 0 && outside > level { amount = 0 } // the sea stays
-				// Between two runways, the closest counts most.
+				if before == 0 && outside > level { amount = 0 } // preserve the sea
+				// Weighted by distance between adjacent runways.
 				weight  := amount / math.pow(outside + 1, 2)
 				sum     += weight * height
 				weights += weight
@@ -211,7 +210,7 @@ runways_into_tile :: proc(runways: []airports.Shape, header: terrain.Header, til
 	}
 
 	if !out.has_cover { return }
-	GRASS :: 40.0 // m, on both sides
+	GRASS :: 40.0 // m, per side
 	for y in -terrain.COVER_BORDER..=terrain.COVER_QUADS + terrain.COVER_BORDER {
 		for x in -terrain.COVER_BORDER..=terrain.COVER_QUADS + terrain.COVER_BORDER {
 			position := earth.position(terrain.tile_location(tile, [2]f64{f64(x), f64(y)} / 2))

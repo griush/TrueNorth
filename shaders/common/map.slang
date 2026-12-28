@@ -2,9 +2,9 @@ module map;
 
 import frame;
 
-// Longitude and latitude of a point on the sea, in degrees relative to the camera.
+// Longitude and latitude of a point at sea level, in degrees relative to the camera.
 public float2 map_offset(Frame_Constants *f, float3 relative) {
-	float3 p     = relative + f->local_up * f->height; // from the point at sea level below the camera
+	float3 p     = relative + f->local_up * f->height; // relative to the point at sea level below the camera
 	float  east  = dot(p, f->east);
 	float  away  = dot(p, f->from_axis);
 	float  start = f->axis_distance;

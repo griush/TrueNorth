@@ -8,10 +8,10 @@ import "earth"
 import "forge:debug_draw"
 import "terrain"
 
-// Shows the buildings in the region files as lines, to check them.
+// Draws the building footprints and heights of the region files as lines, for verification.
 Building_View :: struct {
 	show:  bool,
-	tiles: map[terrain.Tile][]terrain.Building, // that we read until now, also those without any
+	tiles: map[terrain.Tile][]terrain.Building, // cache of the tiles read so far, including empty ones
 }
 
 @(private="file", rodata)
@@ -30,7 +30,7 @@ building_view_destroy :: proc(view: ^Building_View) {
 draw_building_outlines :: proc(lines: ^debug_draw.State, view: ^Building_View, ground: ^Ground, camera: [3]f64) {
 	if !view.show { return }
 	DISTANCE :: 2000   // m
-	MOST     :: 14_000 // lines. There is only room for 16384 in a frame.
+	MOST     :: 14_000 // lines. The capacity of debug_draw is 16384 per frame.
 
 	Near :: struct {
 		tile:     terrain.Tile,
@@ -55,13 +55,13 @@ draw_building_outlines :: proc(lines: ^debug_draw.State, view: ^Building_View, g
 		}
 	}
 
-	// A city has more than we can draw, so start with the closest.
+	// Limited by the line budget, so nearest first.
 	slice.sort_by(near[:], proc(a, b: Near) -> bool { return a.distance < b.distance })
 	left := MOST
 	for n in near {
 		left -= 2 * len(n.building.corners)
 		if left < 0 { break }
-		// The roof is flat, at its height above the lowest corner.
+		// Flat roof outline, at the building height above the lowest corner.
 		places := make([]earth.Location, len(n.building.corners), context.temp_allocator)
 		lowest := math.inf_f64(1)
 		for &place, i in places {

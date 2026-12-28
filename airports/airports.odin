@@ -1,7 +1,7 @@
 /*
-Airports and their runways. Used by the game, and by the generator in tools/terrain.
+Airports and runways. Shared by the game and the generator (generator/, `fsim terrain`).
 
-They are stored as lines of text, with a tab between values. An airport comes before its area and runways, and a runway before its lights:
+Text format, one record per line with tab-separated values. Records belong to the preceding airport or runway:
 
 	A  code  name  latitude  longitude
 	B  latitude  longitude  latitude  longitude  ...
@@ -15,9 +15,9 @@ They are stored as lines of text, with a tab between values. An airport comes be
 	V  latitude  longitude
 	N  kind  code  name  frequency  latitude  longitude
 
-Places are in degrees, and everything else is in meters. Only detailed terrain has more than A and R, and heights of runways. For lights, see
-`Light_Row`. T are taxiways, P aprons, and H holes in the last apron. S are stands, where planes park, Q holding positions, and V windsocks. N are
-radio beacons, which belong to no airport.
+A: airport, B: aerodrome boundary, R: runway, L: light row (see `Light_Row`), T: taxiway, P: apron, H: hole in the preceding apron, S: aircraft stand,
+Q: holding position, V: windsock, N: radio beacon, independent of any airport. Coordinates are in degrees, and all other values in meters. Records other
+than A and R, and runway heights, only exist in detailed terrain.
 */
 package airports
 
@@ -31,11 +31,11 @@ import "core:strings"
 import "core:unicode"
 
 Airport :: struct {
-	code:     string, // from ICAO, such as LEBL, or something else for small ones. Can be empty.
+	code:     string, // ICAO code such as LEBL, or a local identifier. Can be empty.
 	name:     string,
 	location: earth.Location, // the height is 0
 	runways:  []Runway,
-	areas:    [][]earth.Location, // outlines of the ground that belongs to it. Can be empty.
+	areas:    [][]earth.Location, // aerodrome boundaries. Can be empty.
 	taxiways: []Taxiway,
 	aprons:   []Apron,
 	stands:   []Stand,
@@ -47,15 +47,15 @@ Runway :: struct {
 	ends:    [2]Runway_End,
 	width:   f64,
 	surface: Surface,
-	// Of its center line, from end 0 to end 1, at equal distances. Empty if there is no detailed terrain for it.
+	// Centerline elevations from end 0 to end 1, equally spaced. Empty without detailed terrain.
 	heights: []f64,
 	lights:  []Light_Row,
 }
 
 Runway_End :: struct {
-	name:      string, // the direction you fly to when you start here, in tens of degrees: 06L is about 60 degrees
+	name:      string, // runway designator: magnetic heading in tens of degrees, 06L is about 60 degrees
 	location:  earth.Location, // the height is 0
-	displaced: f64, // how much of this end is only for taking off. Landing planes would come too low over something.
+	displaced: f64, // m, displaced threshold: not available for landing
 }
 
 Surface :: enum u8 {
@@ -66,18 +66,18 @@ Surface :: enum u8 {
 	Dirt,
 }
 
-MAX_LENGTH  :: 10_000 // m. The longest one is 5.5 km.
+MAX_LENGTH  :: 10_000 // m. The longest runway is 5.5 km.
 MAX_HEIGHTS :: 1000
 
-// The strings point into `text`. Lines that make no sense are skipped, as other people make these files too.
+// The strings are views into `text`. Invalid lines are skipped, as the input is untrusted.
 parse :: proc(text: string, allocator := context.allocator) -> []Airport {
 	airports := make([dynamic]Airport, allocator)
-	Parts :: struct { // of the last airport
+	Parts :: struct { // state for the current airport
 		runways:   [dynamic]Runway,
 		areas:     [dynamic][]earth.Location,
-		lights:    [dynamic]Light_Row, // of the last runway
+		lights:    [dynamic]Light_Row, // of the current runway
 		taxiways:  [dynamic]Taxiway,
-		rings:     [dynamic]Ring, // of aprons
+		rings:     [dynamic]Ring, // of the aprons
 		stands:    [dynamic]Stand,
 		holds:     [dynamic]Hold,
 		windsocks: [dynamic]earth.Location,
@@ -162,7 +162,7 @@ parse :: proc(text: string, allocator := context.allocator) -> []Airport {
 	return airports[:]
 }
 
-// For what `parse` returns.
+// Frees the result of `parse`.
 destroy :: proc(airports: []Airport, allocator := context.allocator) {
 	for a in airports {
 		for r in a.runways {
@@ -247,13 +247,13 @@ parse_location :: proc(rest: ^string) -> (location: earth.Location, ok: bool) {
 	return earth.location_degrees(latitude, longitude, 0), true
 }
 
-// 6 decimals are 11 cm, and 7 are 1 cm.
+// 6 decimals correspond to 11 cm, and 7 to 1 cm.
 @(private)
 degrees :: proc(b: ^strings.Builder, l: earth.Location) {
 	fmt.sbprintf(b, "\t%.6f\t%.6f", math.to_degrees(l.latitude), math.to_degrees(l.longitude))
 }
 
-// 1 cm, or lines would have visible corners where two arcs meet.
+// 1 cm precision, to avoid visible kinks between arcs.
 @(private)
 degrees_exact :: proc(b: ^strings.Builder, l: earth.Location) {
 	fmt.sbprintf(b, "\t%.7f\t%.7f", math.to_degrees(l.latitude), math.to_degrees(l.longitude))
@@ -281,31 +281,30 @@ write :: proc(b: ^strings.Builder, airport: Airport) {
 	write_stands(b, airport)
 }
 
-// ---- Shape
+// ---- Geometry
 
 runway_length :: proc(r: Runway) -> f64 {
 	return linalg.distance(earth.position(r.ends[0].location), earth.position(r.ends[1].location))
 }
 
 /*
-Where a runway is in the world, to calculate with. A place on it is `along` meters from end 0, and `across` meters to
-the right of the center line, as seen from there.
+Precomputed runway frame in world space. A position on it has the coordinates `along`, in meters from end 0, and `across`, in meters to the right of
+the centerline in that direction.
 */
 Shape :: struct {
 	start:         [3]f64, // end 0, at sea level
-	along, across: [3]f64, // directions
+	along, across: [3]f64, // unit vectors
 	length:        f64,
 	half_width:    f64,
 	heights:       []f64,
 }
 
 /*
-The terrain below a runway is this much lower, so that it never sticks through. Next to the runway a slope goes down into
-the terrain, for wheels that miss it.
+Terrain below a runway is lowered by this offset, to prevent intersection. A graded shoulder connects the runway to the terrain.
 */
 ABOVE_TERRAIN :: 0.3 // m
-SLOPE_WIDTH   :: 12.0 // m. Taxiways also go up here, so it can't be steep.
-SLOPE_DROP    :: 0.6 // m, at the end of the slope
+SLOPE_WIDTH   :: 12.0 // m. Taxiways cross it, which limits the gradient.
+SLOPE_DROP    :: 0.6 // m, at the outer edge of the shoulder
 
 shape_make :: proc(r: Runway) -> (s: Shape) {
 	s.start = earth.position(r.ends[0].location)
@@ -318,25 +317,25 @@ shape_make :: proc(r: Runway) -> (s: Shape) {
 	return
 }
 
-// `x` is along, and `y` across. Works for any height.
+// `x` is along, and `y` across. Independent of height.
 to_runway :: proc(s: Shape, position: [3]f64) -> [2]f64 {
 	from := position - s.start
 	return {linalg.dot(from, s.along), linalg.dot(from, s.across)}
 }
 
-// The place at this distance along and across, at sea level.
+// Surface position for the coordinates along and across, at sea level.
 from_runway :: proc(s: Shape, place: [2]f64) -> earth.Location {
 	location := earth.location(s.start + s.along * place.x + s.across * place.y)
 	location.height = 0
 	return location
 }
 
-// How far from its edge. 0 on the runway.
+// Distance to the edge, 0 on the runway.
 distance_outside :: proc(s: Shape, place: [2]f64) -> f64 {
 	return linalg.length([2]f64{max(-place.x, place.x - s.length, 0), max(abs(place.y) - s.half_width, 0)})
 }
 
-// Of the center line. Beyond the ends it goes on in the same direction for a while.
+// Centerline elevation, extrapolated linearly beyond the ends.
 height_along :: proc(s: Shape, along: f64) -> f64 {
 	last := len(s.heights) - 1
 	x    := clamp(along, -100, s.length + 100) / s.length * f64(last)
@@ -344,7 +343,7 @@ height_along :: proc(s: Shape, along: f64) -> f64 {
 	return math.lerp(s.heights[i], s.heights[i + 1], x - f64(i))
 }
 
-// Height of the runway, or of the slope next to it. Not ok if it's further away, or if it has no heights.
+// Height of the runway or its shoulder. Not ok outside of both, or without elevation data.
 surface_height :: proc(s: Shape, position: [3]f64) -> (height: f64, outside: f64, ok: bool) {
 	if len(s.heights) < 2 { return }
 	place  := to_runway(s, position)
@@ -353,7 +352,7 @@ surface_height :: proc(s: Shape, position: [3]f64) -> (height: f64, outside: f64
 	return height_along(s, place.x) - outside / SLOPE_WIDTH * SLOPE_DROP, outside, true
 }
 
-// Is any part of one on top of the other? Two rectangles are apart if one of their sides separates them.
+// Whether two runways overlap, by the separating axis theorem.
 overlap :: proc(a, b: Shape) -> bool {
 	middle_a, middle_b := a.start + a.along * a.length / 2, b.start + b.along * b.length / 2
 	if linalg.distance(middle_a, middle_b) > (a.length + b.length) / 2 + a.half_width + b.half_width { return false }
@@ -366,7 +365,7 @@ overlap :: proc(a, b: Shape) -> bool {
 	return true
 }
 
-// Clockwise from north, in radians, for someone who starts at this end.
+// True heading in radians, for takeoff from this end.
 heading :: proc(r: Runway, end: int) -> f64 {
 	from, to := earth.position(r.ends[end].location), earth.position(r.ends[1 - end].location)
 	return math.mod(earth.heading(earth.axes(from), to - from) + math.TAU, math.TAU)
@@ -374,17 +373,17 @@ heading :: proc(r: Runway, end: int) -> f64 {
 
 // ---- Search
 
-// Without accents and capitals, so that people can type "la seu d'urgell" on any keyboard.
+// Case folding and removal of diacritics, for keyboard-independent search.
 simplify :: proc(text: string, allocator := context.allocator) -> string {
 	return strings.to_lower(plain(text, context.temp_allocator), allocator)
 }
 
-// Only simple letters, for fonts without accents.
+// Reduces to ASCII, for fonts with limited glyph coverage.
 plain :: proc(text: string, allocator := context.allocator) -> string {
-	latin := "aaaaaaaceeeeiiiidnooooo*ouuuuypsaaaaaaaceeeeiiiidnooooo/ouuuuypy" // for U+00C0 to U+00FF
-	// The same for U+0100 to U+017F.
+	latin := "aaaaaaaceeeeiiiidnooooo*ouuuuypsaaaaaaaceeeeiiiidnooooo/ouuuuypy" // U+00C0 to U+00FF
+	// Likewise for U+0100 to U+017F.
 	more := "aaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiiiiijjkkkllllllllllnnnnnnnnnoooooooorrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzzs"
-	// The letter without its accent, as a capital if it was one.
+	// Base letter, preserving the case.
 	write_like :: proc(b: ^strings.Builder, c: rune, letter: u8) {
 		strings.write_byte(b, letter - 32 if unicode.is_upper(c) && letter >= 'a' else letter)
 	}

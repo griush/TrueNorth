@@ -1,7 +1,7 @@
-package terrain_tool
+package generator
 
-import "../../earth"
-import "../../terrain"
+import "../earth"
+import "../terrain"
 import "core:fmt"
 import "core:math"
 import "core:os"
@@ -9,14 +9,14 @@ import "core:strings"
 import "core:sync"
 
 /*
-Ground cover from ESA WorldCover: what was at each place in 2021, every 10 m, worked out from satellite images.
+Land cover from ESA WorldCover 2021, classified from satellite imagery at a resolution of 10 m.
 
-There is a file for every square of 3 by 3 degrees with land in it. Rows go from north to south.
+One GeoTIFF per 3 x 3 degree cell with land. Rows are ordered from north to south.
 */
 COVER_SERVER :: "https://esa-worldcover.s3.eu-central-1.amazonaws.com"
 COVER_CACHE  :: "worldcover"
 
-// The licence, CC BY 4.0, requires saying who made it.
+// Attribution required by the license, CC BY 4.0.
 COVER_NOTICE :: `© ESA WorldCover project / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium.`
 
 COVER_PER_DEGREE :: 12_000
@@ -24,12 +24,12 @@ COVER_SQUARE     :: 3 * COVER_PER_DEGREE // pixels per side
 COVER_BLOCK      :: 1024
 COVER_ACROSS     :: (COVER_SQUARE + COVER_BLOCK - 1) / COVER_BLOCK
 
-// A whole square is 1.3 GB, so we only read the blocks that we need. The others are nil.
+// A full cell takes 1.3 GB, so only the required tiles are read. The others are nil.
 Cover_Square :: struct {
 	blocks: [][]u8,
 }
 
-// By 3 degrees from the north pole and from longitude -180.
+// Indexed by 3 degrees from the north pole and from longitude -180.
 Cover_Source :: struct {
 	squares: ^[60][120]Cover_Square,
 }
@@ -39,7 +39,7 @@ cover_square_name :: proc(row, column: int) -> string {
 	return fmt.tprintf("%s%02d%s%03d", "N" if south >= 0 else "S", abs(south), "E" if west >= 0 else "W", abs(west))
 }
 
-// Their numbers for each type.
+// Class IDs of the data set.
 cover_from_code :: proc(code: u8) -> terrain.Cover {
 	switch code {
 	case 10:  return .Trees
@@ -57,7 +57,7 @@ cover_from_code :: proc(code: u8) -> terrain.Cover {
 	return .Unknown
 }
 
-// Downloads all squares of the area, and reads the part of them that is in it.
+// Downloads all cells of the area, and reads the tiles that intersect it.
 cover_load :: proc(source: Cover_Source, area: terrain.Area, level: u8) -> (ok: bool) {
 	list_path := cached(COVER_CACHE + "/list.geojson")
 	download(COVER_SERVER + "/esa_worldcover_grid.geojson", list_path) or_return
@@ -96,10 +96,10 @@ cover_load :: proc(source: Cover_Source, area: terrain.Area, level: u8) -> (ok: 
 		for c in floor_div(needed.first.x, COVER_SQUARE)..=floor_div(needed.last.x, COVER_SQUARE) {
 			column := c %% 120
 			name   := cover_square_name(row, column)
-			if !strings.contains(string(list), fmt.tprintf("\"%s\"", name)) { continue } // only sea
+			if !strings.contains(string(list), fmt.tprintf("\"%s\"", name)) { continue } // sea
 			square := &source.squares[row][column]
 			index  := -1
-			for w, i in job.wanted { if w.square == square { index = i } } // twice, when going around the whole Earth
+			for w, i in job.wanted { if w.square == square { index = i } } // duplicate, for areas that span all longitudes
 			if index < 0 {
 				index = len(job.wanted)
 				square.blocks = make([][]u8, COVER_ACROSS * COVER_ACROSS)
@@ -115,7 +115,7 @@ cover_load :: proc(source: Cover_Source, area: terrain.Area, level: u8) -> (ok: 
 		}
 	}
 
-	fmt.printfln("Getting %d squares of ground cover, up to 120 MB each and %.1f GB in memory...", len(job.wanted), f64(len(job.blocks)) * COVER_BLOCK * COVER_BLOCK / 1e9)
+	fmt.printfln("Fetching %d land cover cells, up to 120 MB each and %.1f GB in memory...", len(job.wanted), f64(len(job.blocks)) * COVER_BLOCK * COVER_BLOCK / 1e9)
 	parallel(len(job.wanted), 4, &job, proc(job: ^Job, index: int) {
 		w    := &job.wanted[index]
 		path := cached(fmt.tprintf(COVER_CACHE + "/%s.tif", w.name))
@@ -156,8 +156,7 @@ source_cover :: proc(source: Cover_Source, latitude, longitude: f64) -> terrain.
 	return cover_from_code(block[y % COVER_BLOCK * COVER_BLOCK + x % COVER_BLOCK])
 }
 
-// Types can't be averaged like heights: halfway between forest and water is not a town. So where a point covers
-// several pixels of the source, it gets the most common type.
+// Class labels can't be averaged, so downsampling uses the majority class.
 tile_cover :: proc(source: Cover_Source, tile: terrain.Tile, cover: ^terrain.Cover_Map) -> (has_data: bool) {
 	SOURCE_SPACING :: f64(earth.METERS_PER_DEGREE) / COVER_PER_DEGREE
 	spacing := terrain.level_spacing(tile.level) / 2

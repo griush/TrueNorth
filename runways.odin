@@ -13,31 +13,31 @@ import "terrain"
 import "weather"
 
 /*
-All airports of the world, to start from. Those in detailed terrain also have runways that you can see and land on: the
-generator put them in the region files, together with terrain that fits.
+Global airport list, for start positions. Airports inside detailed terrain also have runways with geometry and collision, stored by the
+generator in the region files together with matching terrain.
 
-A runway is a mesh of its own, as the terrain only has a height every 20 m. All its lines and numbers come from
-shaders/runway.slang.
+Runways are separate meshes, as the terrain sample spacing of 20 m is insufficient. Markings are procedural, see shaders/runway.slang.
 */
 Airports :: struct {
 	device:          ^gpu.Device,
 	pipeline:        gpu.Pipeline,
 	lights_pipeline: gpu.Pipeline,
 	list:            []Airport_Entry,
-	runways:         []Detailed_Runway,              // the shortest first
-	points:          gpu.Buffer,                     // Runway_Point, of all runways
-	lights:          gpu.Buffer,                     // Runway_Light, the same
+	runways:         []Detailed_Runway,              // sorted by ascending length
+	points:          gpu.Buffer,                     // Runway_Point, for all runways
+	lights:          gpu.Buffer,                     // Runway_Light, for all runways
 	beacons:         [dynamic]airports.Beacon,
-	texts:           [dynamic]string,                // what the strings in `list` are part of
+	texts:           [dynamic]string,                // backing storage of the strings in `list`
 	parsed:          [dynamic][]airports.Airport,
-	pavements:       [dynamic]Pavement,              // the loader threads read these, so they never change
-	maps:            gpu.Buffer,                     // Road_Tile, of the runways with pavement next to them
+	pavements:       [dynamic]Pavement,              // read by loader threads, so immutable
+	version:         int,                            // incremented when `list` changes, to invalidate indices into it
+	maps:            gpu.Buffer,                     // Road_Tile, for runways with adjacent pavement
 }
 
 Airport_Entry :: struct {
 	using airport: airports.Airport,
-	search:        string, // simplified code and name
-	detailed:      bool,   // has runways to see
+	search:        string, // normalized code and name
+	detailed:      bool,   // has runway geometry
 }
 
 Detailed_Runway :: struct {
@@ -47,28 +47,28 @@ Detailed_Runway :: struct {
 	up:             [3]f64,
 	first, count:   int, // points
 	first_light, light_count: int,
-	pavement:       int, // of its airport, or -1
-	pavement_map:   int, // where it is in Airports.maps, or -1
+	pavement:       int, // index of the airport pavement, or -1
+	pavement_map:   int, // index into Airports.maps, or -1
 }
 
-// These two must match shaders/runway.slang.
+// Must match shaders/runway.slang.
 Runway_Point :: struct {
-	position: [3]f32, // of the center line, relative to the center of the runway
+	position: [3]f32, // centerline, relative to the runway center
 	along:    f32,    // m from end 0
 }
 
 // Must match shaders/runway_lights.slang, with airports.Light_Kind and Light_Color.
 Runway_Light :: struct {
-	position: [3]f32, // relative to the center of the runway
-	kind:     u32,    // Light_Kind: 8 bits, and the 2 colors, 8 bits each
+	position: [3]f32, // relative to the runway center
+	kind:     u32,    // Light_Kind: 8 bits, and two colors of 8 bits each
 	candela:  f32,
-	angle:    f32,    // radians, only for PAPI
+	angle:    f32,    // radians, elevation of the PAPI transition
 }
 
 Runway_Light_Constants :: struct {
 	frame:  gpu.Address,
 	lights: gpu.Address,
-	center: [3]f32, // relative to the camera
+	center: [3]f32, // camera-relative
 	along:  [3]f32,
 	up:     [3]f32,
 }
@@ -76,32 +76,32 @@ Runway_Light_Constants :: struct {
 Runway_Constants :: struct {
 	frame:      gpu.Address,
 	points:     gpu.Address,
-	center:     [3]f32, // relative to the camera
+	center:     [3]f32, // camera-relative
 	across:     [3]f32,
 	up:         [3]f32,
 	half_width: f32,
 	length:     f32,
 	displaced:  [2]f32,
-	names:      [2]u32, // up to 3 letters in each, 8 bits per letter
+	names:      [2]u32, // designators: up to 3 characters each, 8 bits per character
 	surface:    u32,
 	layer:      Runway_Layer,
-	// Only for .Crossing: the other runway, in meters along and across this one.
+	// Only for .Crossing: the other runway in longitudinal and lateral coordinates of this one, in meters.
 	other_start:     [2]f32,
 	other_direction: [2]f32,
-	other_size:      [2]f32, // length, and half the width
-	pavement:        gpu.Address, // Road_Tile with what is next to it, or 0
+	other_size:      [2]f32, // length, and half width
+	pavement:        gpu.Address, // Road_Tile of the adjacent pavement, or 0
 }
 
-// Drawn in this order, each for all runways.
+// Render passes, each over all runways.
 Runway_Layer :: enum u32 {
-	Slopes,   // the grass around it
+	Slopes,   // grass shoulders
 	Surface,
-	Crossing, // once more where it crosses a shorter one, without the lines at its edges
+	Crossing, // redraw at intersections with shorter runways, without edge markings
 }
 
-RUNWAY_DISTANCE :: 40_000 // m. Further away, the terrain doesn't fit them anymore.
+RUNWAY_DISTANCE :: 40_000 // m. Beyond this, the terrain LOD is too coarse to match.
 
-// After `ground_create`, as they are in the same files.
+// Call after `ground_create`, as both use the same files.
 airports_create :: proc(a: ^Airports, ground: ^Ground) -> gpu.Error {
 	a.device   = ground.device
 	a.pipeline = gpu.pipeline_create(a.device, {
@@ -118,7 +118,12 @@ airports_create :: proc(a: ^Airports, ground: ^Ground) -> gpu.Error {
 		depth_compare = .Greater,
 		blend         = .Add,
 	}) or_return
+	return airports_open(a, ground)
+}
 
+// Reads the runways of the open region files.
+airports_open :: proc(a: ^Airports, ground: ^Ground) -> gpu.Error {
+	a.version += 1
 	list: [dynamic]Airport_Entry
 	runways: [dynamic]Detailed_Runway
 	by_code: map[string]int
@@ -140,7 +145,7 @@ airports_create :: proc(a: ^Airports, ground: ^Ground) -> gpu.Error {
 				append(&a.beacons, beacon)
 			}
 			for airport in parsed {
-				// Near its edge, a region changes into the coarse world, and nothing fits there.
+				// Regions are blended into the global terrain near their edge, so runways don't match there.
 				if ground_edge_distance(ground, airport.location) < terrain.BLEND_DISTANCE {
 					name := airport.code if airport.code != "" else airport.name
 					if !slice.contains(near_edge[:], name) { append(&near_edge, name) } // regions can overlap
@@ -166,28 +171,28 @@ airports_create :: proc(a: ^Airports, ground: ^Ground) -> gpu.Error {
 	detailed := len(list)
 	if len(near_edge) > 0 {
 		log.warnf(
-			"Without detail, as they are less than %d km from the edge of the detailed terrain: %s",
+			"Runways omitted, less than %d km from the edge of the detailed terrain: %s",
 			terrain.BLEND_DISTANCE / 1000, strings.join(near_edge[:], ", ", context.temp_allocator),
 		)
 	}
 
-	// All airports of the world, made by `build/terrain airports`.
-	world_text, _ := asset_read("earth/airports.txt", "only airports in detailed terrain are in the list")
+	// Global list, generated by `fsim terrain airports`.
+	world_text, _ := asset_read("earth/airports.txt", "only airports in detailed terrain are listed")
 	append(&a.texts, string(world_text))
 	parsed := airports.parse(string(world_text))
 	append(&a.parsed, parsed)
 	world: for airport in parsed {
 		if airport.code in by_code { continue }
-		for known in list[:detailed] { // the same one, under another code
+		for known in list[:detailed] { // duplicates with a different code
 			if abs(known.location.latitude - airport.location.latitude) < 0.001 &&
 			   linalg.distance(earth.position(known.location), earth.position(airport.location)) < 1500 { continue world }
 		}
 		append(&list, airport_entry(airport, false))
 	}
 	a.list = list[:]
-	log.infof("Airports: %d, of which %d with detail", len(a.list), detailed)
+	log.infof("Airports: %d, %d with detailed runways", len(a.list), detailed)
 
-	// Where two cross, the last one is on top: the longest, as in reality.
+	// At intersections the longest runway takes precedence, so it is drawn last.
 	slice.sort_by(runways[:], proc(a, b: Detailed_Runway) -> bool { return a.shape.length < b.shape.length })
 	a.runways = runways[:]
 
@@ -210,7 +215,7 @@ airports_create :: proc(a: ^Airports, ground: ^Ground) -> gpu.Error {
 
 		r.first_light = len(lights)
 		for row in r.runway.lights {
-			if row.kind == .Approach || row.kind == .Flash { continue } // these need to know the ground below them, see airport_lights.odin
+			if row.kind == .Approach || row.kind == .Flash { continue } // placed on the terrain instead, see airport_lights.odin
 			for i in 0..<row.count {
 				HEIGHTS :: [airports.Light_Kind]f64{.Edge = 0.35, .Flush = 0.05, .Papi = 0.6, .Approach = 0, .Flash = 0} // m
 				heights := HEIGHTS
@@ -239,7 +244,7 @@ airports_create :: proc(a: ^Airports, ground: ^Ground) -> gpu.Error {
 		delete(bytes)
 	}
 	if len(maps) > 0 {
-		// They have addresses, so the buffer must exist before we know what is in it.
+		// They contain GPU addresses, so the buffer is allocated before its contents are built.
 		a.maps = gpu.buffer_create(a.device, len(maps)) or_return
 		for r in a.runways {
 			if r.pavement_map >= 0 { road_tile_place(maps[r.pavement_map:], gpu.buffer_address(a.device, a.maps) + gpu.Address(r.pavement_map)) }
@@ -266,6 +271,13 @@ airports_destroy :: proc(a: ^Airports) {
 	delete(a.beacons)
 }
 
+// Releases everything loaded from files. The GPU must be idle.
+airports_close :: proc(a: ^Airports) {
+	for buffer in ([]gpu.Buffer{a.points, a.lights, a.maps}) { if buffer != {} { gpu.buffer_destroy(a.device, buffer) } }
+	airports_destroy(a)
+	a^ = {device = a.device, pipeline = a.pipeline, lights_pipeline = a.lights_pipeline, version = a.version}
+}
+
 @(private="file")
 airport_entry :: proc(airport: airports.Airport, detailed: bool) -> Airport_Entry {
 	both := strings.concatenate({airport.code, " ", airport.name}, context.temp_allocator)
@@ -283,11 +295,11 @@ detailed_runway :: proc(r: airports.Runway) -> (d: Detailed_Runway) {
 	return
 }
 
-// The height of the runway at this place, or of the slope next to it.
+// Height of the runway or its graded shoulder at this position.
 runway_height :: proc(a: ^Airports, position: [3]f64) -> (height: f64, on_it: bool, ok: bool) {
 	for r in a.runways {
 		from := position - r.center
-		from -= r.up * linalg.dot(from, r.up) // at any height
+		from -= r.up * linalg.dot(from, r.up) // project to the horizontal plane
 		far  := r.shape.length / 2 + r.shape.half_width + airports.SLOPE_WIDTH
 		if linalg.dot(from, from) > far * far { continue }
 		h, outside := airports.surface_height(r.shape, position) or_continue
@@ -298,9 +310,9 @@ runway_height :: proc(a: ^Airports, position: [3]f64) -> (height: f64, on_it: bo
 	return
 }
 
-// Standing at the start of a runway, ready to take off.
+// Lined up at the runway threshold.
 runway_place :: proc(airport: Airport_Entry, runway, end: int) -> Place {
-	NOSE :: 8 // m from the end to the middle of the plane
+	NOSE :: 8 // m, from the runway end to the aircraft origin
 	r     := airport.runways[runway]
 	shape := airports.shape_make(r)
 	where_ := airports.from_runway(shape, {f64(NOSE) if end == 0 else shape.length - NOSE, 0})
@@ -313,9 +325,9 @@ runway_place :: proc(airport: Airport_Entry, runway, end: int) -> Place {
 	}
 }
 
-// Parked, with the wheel at the nose where the line ends.
+// Parked, with the nose wheel at the stop position.
 stand_start :: proc(airport: Airport_Entry, stand: int) -> Place {
-	NOSE :: 1.6 // m from that wheel to the middle of the plane
+	NOSE :: 1.6 // m, from the nose wheel to the aircraft origin
 	at, heading := airports.stand_place(airport.stands[stand])
 	center  := earth.position(at)
 	axes    := earth.axes(center)
@@ -329,7 +341,7 @@ stand_start :: proc(airport: Airport_Entry, stand: int) -> Place {
 	}
 }
 
-// Pilots take off against the wind: that is speed for free.
+// Select the runway end with the most headwind.
 @(private="file")
 runway_into_wind :: proc(airport: Airport_Entry, runway: int) -> Place {
 	place  := runway_place(airport, runway, 0)
@@ -340,7 +352,7 @@ runway_into_wind :: proc(airport: Airport_Entry, runway: int) -> Place {
 	return place if math.cos(math.to_radians(w.wind_from - place.heading)) > 0 else runway_place(airport, runway, 1)
 }
 
-// Any runway with detail that is long enough for a small plane. Not `ok` if there is none, as nobody generated any terrain.
+// A random detailed runway of sufficient length for a light aircraft. Not `ok` if there is none.
 runway_random :: proc(a: ^Airports) -> (place: Place, ok: bool) {
 	MIN_LENGTH :: 500 // m
 	seen := 0
@@ -348,8 +360,7 @@ runway_random :: proc(a: ^Airports) -> (place: Place, ok: bool) {
 		if !airport.detailed { continue }
 		for r, i in airport.runways {
 			if len(r.heights) < 2 || airports.runway_length(r) < MIN_LENGTH { continue }
-			// The second one replaces the first one half of the time, the third one a third of the time, and so on. That
-			// gives all of them the same chance, without counting them first.
+			// Reservoir sampling: element n replaces the selection with probability 1/n, for a uniform distribution in a single pass.
 			seen += 1
 			if rand.int_max(seen) == 0 { place = runway_into_wind(airport, i) }
 		}
@@ -358,9 +369,9 @@ runway_random :: proc(a: ^Airports) -> (place: Place, ok: bool) {
 }
 
 /*
-After the terrain. They don't write depth, so whatever comes last is on top.
+Call after the terrain. No depth writes, so draw order determines precedence.
 
-Where two runways cross, there must be no grass, the markings of the longest one go on, and the lines at the edges stop.
+At runway intersections there are no shoulders, the markings of the longest runway are continuous, and edge markings are interrupted.
 */
 airports_draw :: proc(a: ^Airports, cmd: ^gpu.Command_Buffer, frame: gpu.Address, camera: Camera) {
 	visible := make([dynamic]int, context.temp_allocator)
@@ -368,7 +379,7 @@ airports_draw :: proc(a: ^Airports, cmd: ^gpu.Command_Buffer, frame: gpu.Address
 	for r, i in a.runways {
 		center := r.center - camera.position
 		if linalg.length(center) > RUNWAY_DISTANCE + r.shape.length { continue }
-		if linalg.dot(center, forward) < -r.shape.length { continue } // behind us
+		if linalg.dot(center, forward) < -r.shape.length { continue } // behind the camera
 		append(&visible, i)
 	}
 	if len(visible) == 0 { return }
@@ -400,7 +411,7 @@ airports_draw :: proc(a: ^Airports, cmd: ^gpu.Command_Buffer, frame: gpu.Address
 				continue
 			}
 			for j in visible {
-				if j >= i { break } // only the shorter ones
+				if j >= i { break } // shorter ones only
 				other := a.runways[j].shape
 				if !airports.overlap(r.shape, other) { continue }
 				start := airports.to_runway(r.shape, other.start)
@@ -419,7 +430,7 @@ pack_name :: proc(name: string) -> (packed: u32) {
 	return
 }
 
-// With the other lights, after everything that isn't transparent.
+// Call with the other lights, after opaque geometry.
 airports_draw_lights :: proc(a: ^Airports, cmd: ^gpu.Command_Buffer, frame: gpu.Address, camera: Camera, aspect: f64) {
 	gpu.cmd_set_pipeline(cmd, a.lights_pipeline)
 	planes := view_planes(camera, aspect)

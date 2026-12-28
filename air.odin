@@ -4,7 +4,7 @@ import "core:math"
 import "core:math/linalg"
 import "forge:gpu"
 
-// The light that air adds and takes away, for everything on the screen. Explained in shaders/common/atmosphere.slang.
+// Aerial perspective: in-scattering and extinction, applied as a full-screen pass. See shaders/common/atmosphere.slang.
 Air_Renderer :: struct {
 	device:  ^gpu.Device,
 	columns: gpu.Pipeline,
@@ -15,9 +15,9 @@ Air_Renderer :: struct {
 	passed:  gpu.Texture,
 	sky:     gpu.Texture,
 
-	// For the beams, which come from more than one frame.
-	lit:           [2]gpu.Buffer, // this frame and the last one, in turns
-	number:        int,           // of the frame
+	// For the crepuscular rays, which are accumulated temporally.
+	lit:           [2]gpu.Buffer, // ping-pong: current and history
+	number:        int,           // frame index
 	has_last:      bool,
 	last_camera:   matrix[4, 4]f32,
 	last_position: [3]f64,
@@ -32,7 +32,7 @@ Air_Renderer :: struct {
 // Must match shaders/air.slang.
 @(private="file")
 Air_Constants :: struct {
-	last_camera:  matrix[4, 4]f32, // first, as Odin wants it at a multiple of 16 bytes, and Slang doesn't
+	last_camera:  matrix[4, 4]f32, // first, as Odin aligns it to 16 bytes and Slang doesn't
 	frame:        gpu.Address,
 	cells:        gpu.Address,
 	lit:          gpu.Address,
@@ -57,22 +57,22 @@ air_create :: proc(a: ^Air_Renderer, device: ^gpu.Device) -> gpu.Error {
 	return nil
 }
 
-// Before drawing anything with air in front of it, and after the shadows. `address` is where the shaders will find `frame`, and `camera`
-// is the matrix of the camera at `position`.
+// Call after the shadow passes and before drawing any geometry that samples aerial perspective. `address` receives the GPU address of
+// `frame`, and `camera` is the view-projection matrix of the camera at `position`.
 air_update :: proc(
 	a: ^Air_Renderer, target: gpu.Frame, frame: ^Frame_Constants, address: gpu.Address,
 	camera: matrix[4, 4]f32, position: [3]f64, jumped: bool,
 ) {
 	HIGHEST :: 9000 // m, Mount Everest
 	height := f64(max(frame.stretched_height, 0))
-	if height > 20_000 { a.has_last = false; return } // from there, most of the air is far away, where the grid has few places
+	if height > 20_000 { a.has_last = false; return } // above this most of the path is distant, where the froxel grid has little resolution
 
 	to_horizon :: proc(height: f64) -> f64 { return math.sqrt(height * (2 * ATMOSPHERE_RADIUS + height)) }
-	frame.air_reach  = f32(to_horizon(height) + to_horizon(HIGHEST)) // to a mountain that is just behind the horizon
+	frame.air_reach  = f32(to_horizon(height) + to_horizon(HIGHEST)) // distance to a summit just beyond the horizon
 	frame.air_light  = gpu.texture_index(a.device, a.light)
 	frame.air_passed = gpu.texture_index(a.device, a.passed)
 	frame.air_sky    = gpu.texture_index(a.device, a.sky)
-	// About how much darker it is after sunset. The night sky has less than a millionth of the light of the day.
+	// Approximate illuminance ratio between day and dusk. The night sky is below 1e-6 of daylight.
 	frame.air_scale  = math.pow(10, 6 * clamp(-linalg.dot(frame.sun_direction, frame.local_up) / 0.3, 0, 1))
 
 	cmd := target.cmd

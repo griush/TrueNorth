@@ -2,12 +2,12 @@ package fsim
 
 import "forge:gpu"
 
-// Less light in corners, explained in shaders/corners.slang.
+// Screen-space ambient occlusion, see shaders/corners.slang.
 Corners :: struct {
 	device:        ^gpu.Device,
 	pipeline:      gpu.Pipeline,
 	show_pipeline: gpu.Pipeline,
-	corners:       [2]gpu.Texture, // this frame and the last one, in turns. Half as large as the image, both ways.
+	corners:       [2]gpu.Texture, // ping-pong: current and history. Half resolution.
 	current:       int,
 	size:          [2]int,
 	has_last:      bool,
@@ -17,7 +17,7 @@ Corners :: struct {
 
 @(private="file")
 Corners_Constants :: struct {
-	last_camera:    matrix[4, 4]f32, // first, as Odin wants it at a multiple of 16 bytes, and Slang doesn't
+	last_camera:    matrix[4, 4]f32, // first, as Odin aligns it to 16 bytes and Slang doesn't
 	frame:          gpu.Address,
 	image, depth:   u32,
 	corners, last:  u32,
@@ -34,7 +34,7 @@ corners_create :: proc(c: ^Corners, device: ^gpu.Device) -> gpu.Error {
 	return nil
 }
 
-// Call when the size of the window changes. The GPU must be done with the old ones.
+// Call on resize. The GPU must no longer use the previous textures.
 corners_resize :: proc(c: ^Corners, size: [2]int) -> gpu.Error {
 	c.size = {max(size.x / 2, 1), max(size.y / 2, 1)}
 	for &t in c.corners {
@@ -47,8 +47,8 @@ corners_resize :: proc(c: ^Corners, size: [2]int) -> gpu.Error {
 }
 
 /*
-Makes the corners in `image` darker. After everything solid, and before the sea, which has no corners. `camera` is the one of this frame before
-antialias.odin shifted it. When a frame doesn't call this, set `has_last` to false.
+Applies SSAO to `image`. Call after opaque geometry and before the sea, which receives none. `camera` is the unjittered matrix of this frame.
+If a frame skips this, set `has_last` to false.
 */
 corners_draw :: proc(
 	c: ^Corners, frame: gpu.Frame, address: gpu.Address, image, depth: gpu.Texture, strength: f64,
@@ -58,7 +58,7 @@ corners_draw :: proc(
 	c.current = 1 - c.current
 	now  := c.corners[c.current]
 	if !c.has_last {
-		// The shader has to know that there is something in it.
+		// Tells the shader that the history is valid.
 		gpu.cmd_begin_rendering(frame.cmd, c.size, {{texture = last, load_op = .Clear}})
 		gpu.cmd_end_rendering(frame.cmd)
 	}

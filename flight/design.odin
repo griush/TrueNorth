@@ -4,14 +4,13 @@ import "core:math"
 import "core:math/linalg"
 
 /*
-A plane, described by its shape and where its weight is. How it flies is calculated from this.
+Aircraft definition by geometry and mass distribution, from which all flight characteristics are derived.
 
-Positions are in the plane's axes, x = right, y = forward, z = up, from any point: only where the parts are relative
-to each other matters. `model_make` finds the center of mass.
+Positions are in body axes, x = right, y = forward, z = up, relative to an arbitrary origin. `model_make` computes the center of mass.
 */
 Design :: struct {
 	name:               string,
-	wings:              [MAX_WINGS]Wing, // the first is the main one. Tails are wings too.
+	wings:              [MAX_WINGS]Wing, // the first is the main wing, followed by the tail surfaces
 	wing_count:         int,
 	body:               Body,
 	engine:             Engine,
@@ -19,10 +18,10 @@ Design :: struct {
 	mass_count:         int,
 	wheels:             [MAX_WHEELS]Wheel,
 	wheel_count:        int,
-	// m/s, up to where the pilot can move the controls all the way. Beyond it, the air pushes back too hard. 0 for no limit.
+	// m/s, maximum speed for full control deflection, limited by hinge moments. 0 for no limit.
 	full_control_speed: f64,
-	flaps_time:         f64, // s, to go all the way out
-	cruise_speed:       f64, // m/s, where it should fly straight with nobody touching the ailerons and rudder. 0 to leave it as it is.
+	flaps_time:         f64, // s, for full extension
+	cruise_speed:       f64, // m/s, speed at which aileron and rudder are trimmed for straight flight. 0 for no trim.
 }
 
 MAX_WINGS    :: 8
@@ -35,95 +34,94 @@ MAX_WHEELS   :: 8
 MAX_CORNERS  :: MAX_BODY_SECTIONS + 4 * MAX_WINGS
 
 /*
-Positions along the front of a wing are where its lift acts: a quarter of the way from the front edge to the back,
-for any normal wing.
+Wing positions refer to the quarter-chord line, the approximate aerodynamic center of a conventional airfoil.
 */
 Wing :: struct {
 	name:                  string,
-	position:              [3]f64, // of the root, where it's attached
-	mirrored:              bool,   // there is another one on the left
-	length:                f64,    // m, from the root to the tip
-	root_chord, tip_chord: f64,    // m, from front to back
-	dihedral:              f64,    // how much it points up: 0 is level, and 90 degrees is a vertical tail
-	sweep:                 f64,    // how much it points back
-	root_angle, tip_angle: f64,    // how much the front points up, relative to the plane
+	position:              [3]f64, // of the root
+	mirrored:              bool,   // adds a symmetric left wing
+	length:                f64,    // m, semispan from root to tip
+	root_chord, tip_chord: f64,    // m
+	dihedral:              f64,    // 0 is horizontal, and 90 degrees is a vertical tail
+	sweep:                 f64,    // sweepback angle
+	root_angle, tip_angle: f64,    // incidence relative to the body axes
 	profile:               Profile,
 	surfaces:              [MAX_SURFACES]Control_Surface,
-	strips:                int,    // from root to tip
+	strips:                int,    // per semispan
 }
 
 /*
-The shape of a wing's cross-section, as if it were infinitely long. Later, these come from the actual shape.
+2D airfoil characteristics.
 */
 Profile :: struct {
-	lift_slope:      f64, // lift coefficient gained per radian of angle of attack. In theory 2 pi, a bit less in reality
-	zero_lift_angle: f64, // angle of attack without any lift. Negative if the top is rounder than the bottom.
-	max_lift:        f64, // lift coefficient where it stalls
-	drag:            f64, // drag coefficient without any lift: mostly friction
-	lift_drag:       f64, // what lift adds to that, multiplied by the lift coefficient squared
-	pitching_moment: f64, // how much it wants to turn its own front down, if negative
+	lift_slope:      f64, // 1/rad. The theoretical value is 2 pi.
+	zero_lift_angle: f64, // angle of attack at zero lift, negative for positive camber
+	max_lift:        f64, // CL max
+	drag:            f64, // CD0, mostly skin friction
+	lift_drag:       f64, // coefficient of CL² in the profile drag
+	pitching_moment: f64, // Cm about the quarter chord, negative is nose-down
 }
 
-// The movable back part of a wing.
+// A trailing edge control surface.
 Control_Surface :: struct {
 	control:  Control,
-	from, to: f64, // which part of the length has it: 0 is the root, and 1 the tip
-	chord:    f64, // how much of the chord moves, 0 to 1
-	up, down: f64, // how far its back edge moves at most
-	slotted:  bool, // air from below comes through a slot in front of it, which keeps the air above attached
+	from, to: f64, // spanwise extent: 0 is the root, and 1 the tip
+	chord:    f64, // fraction of the wing chord, 0 to 1
+	up, down: f64, // maximum trailing edge deflections
+	slotted:  bool, // slotted, which delays separation
 }
 
 Control :: enum { None, Elevator, Aileron, Rudder, Flaps }
 
-// The fuselage and everything else that only disturbs the air.
+// The fuselage and all other non-lifting components.
 Body :: struct {
 	position:  [3]f64,
-	// m², for wind from each side: area * drag coefficient. It's that of a plate which would have as much drag.
+	// m², equivalent flat plate area (CdA) per axis
 	drag_area: [3]f64,
 
-	// Its shape, from front to back. It changes how stable the plane is, but not the drag yet.
+	// Cross-sections, front to back. They affect stability, but not drag.
 	sections:      [MAX_BODY_SECTIONS]Body_Section,
 	section_count: int,
 }
 
-// A slice through the body. The body goes in a straight line from each to the next one.
+// A fuselage cross-section. The fuselage is interpolated linearly between sections.
 Body_Section :: struct {
-	y:                 f64, // m, forward
-	bottom, belt, top: f64, // m, up. It's widest at the belt, and windows start there.
+	y:                 f64, // m, longitudinal
+	bottom, belt, top: f64, // m, vertical. The belt is the height of maximum width, and the lower edge of the windows.
 	width:             f64, // m
-	roundness:         f64, // 2 is an ellipse, and higher is more like a box
+	roundness:         f64, // superellipse exponent: 2 is an ellipse, and higher values approach a rectangle
 	windows:           Windows, // between this section and the next
 }
 
 Windows :: enum { None, Sides, All }
 
 Engine :: struct {
-	position:  [3]f64, // of the propeller, which pulls forward
-	max_power: f64,    // W, at sea level and at `max_speed`
+	position:  [3]f64, // propeller hub. Thrust is along the longitudinal axis.
+	max_power: f64,    // W, at sea level and `max_speed`
 	max_speed: f64,    // rad/s
 	propeller: Propeller,
 }
 
-// Turns to the right, as the pilot sees it.
+// Clockwise rotation as seen by the pilot.
 Propeller :: struct {
-	blades:      int, // 0 if there is no propeller, like on a glider
+	blades:      int, // 0 for a glider
 	radius:      f64, // m
-	pitch:       f64, // m, how far it would move forward in one turn, if air was solid like wood
-	blade_chord: f64, // m, at the widest
-	inertia:     f64, // kg m², together with what turns in the engine
+	pitch:       f64, // m, geometric pitch: advance per revolution without slip
+	blade_chord: f64, // m, maximum
+	inertia:     f64, // kg m², including the rotating parts of the engine
 }
 
 Wheel :: struct {
 	name:     string,
-	position: [3]f64, // of the axle, with no weight on it
-	mirrored: bool,   // there is another one on the left
+	position: [3]f64, // of the axle, with the strut unloaded
+	mirrored: bool,   // adds a symmetric left wheel
 	radius:   f64,    // m
-	travel:   f64,    // m, how far it can move up
-	steering: f64,    // radians, how far it turns with full rudder
+	travel:   f64,    // m, suspension travel
+	steering: f64,    // radians, at full rudder
 	brake:    bool,
 }
 
-// Something heavy, spread evenly over a box.
+// A mass with uniform density in a box.
 Mass :: struct {
 	name:     string,
 	mass:     f64, // kg
@@ -132,17 +130,16 @@ Mass :: struct {
 }
 
 /*
-What the simulation needs, calculated from a Design. Positions are relative to the center of mass from here on, as
-that is what everything turns around.
+Simulation data derived from a Design. Positions are relative to the center of mass.
 */
 Model :: struct {
-	center:             [3]f64, // the center of mass, in the axes of the design
+	center:             [3]f64, // center of mass in design coordinates
 	mass:               f64,
-	inertia:            matrix[3, 3]f64, // how hard it is to turn, around every axis
+	inertia:            matrix[3, 3]f64, // inertia tensor
 	inverse_inertia:    matrix[3, 3]f64,
 	strips:             [MAX_STRIPS]Strip,
 	strip_count:        int,
-	main_strips:        int,    // how many of them are the main wing: they come first
+	main_strips:        int,    // number of strips of the main wing, which come first
 	wing_area:          f64,    // m², of the main wing
 	wing_span:          f64,    // m
 	body:               Body,
@@ -150,32 +147,32 @@ Model :: struct {
 	engine:             Engine,
 	wheels:             [MAX_WHEELS]Model_Wheel,
 	wheel_count:        int,
-	corners:            [MAX_CORNERS][3]f64, // of the body and the wings, to see if they hit something
+	corners:            [MAX_CORNERS][3]f64, // contact points of the fuselage and wings, for collision detection
 	corner_count:       int,
 	full_control_speed: f64,
 	flaps_time:         f64,
-	roll_tab:           f64,    // what is always added to the controls, see `level_flight`
+	roll_tab:           f64,    // constant trim offset of the controls, see `level_flight`
 	yaw_tab:            f64,
 }
 
-// A slice of a wing, small enough to have the same air everywhere.
+// A blade element with uniform inflow.
 Strip :: struct {
-	position:                [3]f64, // a quarter of the chord behind its front
-	// To its front, to the wing tip, and where its lift points. On a swept wing, `forward` is not that of the plane.
+	position:                [3]f64, // quarter chord point
+	// Chordwise towards the leading edge, spanwise towards the tip, and the lift direction. On a swept wing, `forward` differs from the longitudinal axis.
 	forward, along, normal:  [3]f64,
-	wing:                    int,    // the one it belongs to. Both sides are the same wing.
-	to_front:                [3]f64, // from `position` to its front edge. Only to draw it.
+	wing:                    int,    // index of the wing. Both sides share one index.
+	to_front:                [3]f64, // from `position` to the leading edge, for visualization
 	chord, width, area:      f64,
-	from_body:               [3]f64, // from the middle of the body next to it
-	body_radius:             f64, // m, of the body there, as if it was round
+	from_body:               [3]f64, // from the fuselage axis at the same station
+	body_radius:             f64, // m, equivalent radius of the fuselage there
 	section:                 Section,
 
 	surface:                 Control_Surface,
-	side:                    f64, // 1 is right or in the middle, and -1 is left
-	// What moving the control surface by one radian does, except for the last.
-	surface_lift:            f64, // as if the whole strip had turned by this much
+	side:                    f64, // 1 is right or center, and -1 is left
+	// Control surface derivatives per radian of deflection, except for the last one.
+	surface_lift:            f64, // equivalent change of the angle of attack
 	surface_moment:          f64,
-	surface_drag:            f64, // multiplied by sin² of its angle
+	surface_drag:            f64, // coefficient of sin² of the deflection
 }
 
 model_make :: proc(design: Design) -> (model: Model) {
@@ -188,12 +185,11 @@ model_make :: proc(design: Design) -> (model: Model) {
 	model.center /= model.mass
 
 	/*
-	Inertia is to turning what mass is to moving. Weight far from the center counts by the distance squared, so
-	the same plane with more fuel in its wing tips rolls much slower.
+	Parallel axis theorem: contributions grow with the square of the distance from the center of mass.
 	*/
 	for m in masses {
 		offset := m.position - model.center
-		square := offset * offset + m.size * m.size / 12 // where the box is, and its own size
+		square := offset * offset + m.size * m.size / 12 // offset term, plus the inertia of the box itself
 		for axis in 0..<3 {
 			model.inertia[axis, axis] += m.mass * (square[(axis + 1) % 3] + square[(axis + 2) % 3])
 			for other in 0..<3 {
@@ -236,8 +232,8 @@ model_make :: proc(design: Design) -> (model: Model) {
 	}
 
 	/*
-	The propeller always turns the plane a bit to the left. Mechanics bend small tabs on the ailerons and the rudder until a
-	plane flies straight at the speed where it's used the most. At other speeds the pilot has to help.
+	Trim tabs compensate propeller torque and slipstream asymmetry for straight flight at cruise speed. At other speeds the pilot must
+	compensate.
 	*/
 	if design.cruise_speed > 0 {
 		if level, ok := level_flight(&model, design.cruise_speed, standard_air(1000)); ok {
@@ -249,7 +245,7 @@ model_make :: proc(design: Design) -> (model: Model) {
 
 @(private="file")
 section_area :: proc(s: Body_Section) -> f64 {
-	// How much of the box around it is filled: 79% for an ellipse, and more if it's more like a box.
+	// Area of the superellipse relative to its bounding box: 79% for an ellipse.
 	return s.width * (s.top - s.bottom) * (1 - 0.86 / (s.roundness * s.roundness))
 }
 
@@ -282,8 +278,8 @@ add_strips :: proc(model: ^Model, wing: Wing, index: int, side: f64) {
 		strip.area     = strip.chord * strip.width
 		strip.to_front = strip.forward * strip.chord / 4
 		/*
-		Only air that goes straight across a wing makes lift. A swept wing meets it at an angle, and so has less of it, and
-		a shorter way from front to back. In a sideslip, the wing that points into the wind then has more lift.
+		Simple sweep theory: only the velocity component normal to the leading edge generates lift, with a correspondingly shorter chord. In sideslip,
+		the windward wing therefore has more lift.
 		*/
 		along := linalg.normalize(strip.along)
 		strip.forward = linalg.normalize(strip.forward - along * linalg.dot(along, strip.forward))
@@ -296,7 +292,7 @@ add_strips :: proc(model: ^Model, wing: Wing, index: int, side: f64) {
 	}
 }
 
-// What of the body is next to every strip.
+// Fuselage geometry at each strip, for interference.
 @(private="file")
 add_body :: proc(model: ^Model, body: Body) {
 	body := body
@@ -314,14 +310,14 @@ add_body :: proc(model: ^Model, body: Body) {
 	}
 }
 
-// Where a wing is, `t` of the way from its root (0) to its tip (1), a quarter of the chord behind its front.
+// Quarter chord point at the spanwise fraction `t`, from root (0) to tip (1).
 wing_point :: proc(wing: Wing, t, side: f64) -> [3]f64 {
 	return wing.position * {side if wing.mirrored else 1, 1, 1} + wing_axes(wing, t, side).along * t * wing.length
 }
 
 Wing_Axes :: struct {
-	forward, normal: [3]f64, // to its front, and where its lift points
-	along:           [3]f64, // to its tip. Longer than 1 if the wing is swept.
+	forward, normal: [3]f64, // chordwise towards the leading edge, and the lift direction
+	along:           [3]f64, // spanwise. Longer than 1 for a swept wing.
 }
 
 wing_axes :: proc(wing: Wing, t, side: f64) -> (axes: Wing_Axes) {
@@ -335,7 +331,7 @@ wing_axes :: proc(wing: Wing, t, side: f64) -> (axes: Wing_Axes) {
 	return
 }
 
-// The control surface on one of the wing's strips, if any.
+// The control surface at a strip, if there is one.
 surface_at :: proc(wing: Wing, strip: int) -> (found: Control_Surface) {
 	middle := (f64(strip) + 0.5) / f64(wing.strips)
 	for surface in wing.surfaces {
@@ -345,10 +341,10 @@ surface_at :: proc(wing: Wing, strip: int) -> (found: Control_Surface) {
 }
 
 /*
-What a control surface does, from "thin airfoil theory" for a bent plate. A small one has a surprisingly large effect,
-because it also changes the air over the part in front of it: 20% of the chord does half as much as turning all of it.
+Control surface effectiveness by thin airfoil theory. It is nonlinear in the chord fraction, as deflection also changes the pressure on the
+fixed part: a surface with 20% of the chord has half the effect of an all-moving one.
 
-Real ones do about 3/4 of that, as air leaks through the gap and doesn't follow the bend completely.
+Reduced to about 3/4 for gap leakage and viscous effects.
 */
 @(private="file")
 surface_effect :: proc(strip: ^Strip, chord: f64) {
@@ -356,5 +352,5 @@ surface_effect :: proc(strip: ^Strip, chord: f64) {
 	hinge := math.acos(2 * chord - 1)
 	strip.surface_lift   = REALITY * (1 - (hinge - math.sin(hinge)) / math.PI)
 	strip.surface_moment = -REALITY * 0.5 * math.sin(hinge) * (1 - math.cos(hinge))
-	strip.surface_drag   = 1.7 * math.pow(chord, 1.38) // measured, for simple flaps
+	strip.surface_drag   = 1.7 * math.pow(chord, 1.38) // empirical, for plain flaps
 }

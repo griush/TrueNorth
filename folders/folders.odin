@@ -1,10 +1,10 @@
 /*
-Where the files of the game are. It never matters from which folder somebody starts it.
+Directory resolution, independent of the working directory.
 
-	data folder:     what comes with the game, and the terrain that was generated for it
-	settings folder: what the player changed
+	data directory:     game assets and generated terrain
+	settings directory: user settings
 
-All results are in the temporary allocator.
+All results use the temporary allocator.
 */
 package folders
 
@@ -12,7 +12,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 
-// The folder that has data/ in it. If it's set, we look nowhere else, so that a mistake in it doesn't go unnoticed.
+// Parent directory of data/. If set, there is no fallback, so that misconfiguration is detected.
 VARIABLE :: "FSIM_DATA"
 
 data :: proc() -> (folder: string, ok: bool) {
@@ -20,24 +20,24 @@ data :: proc() -> (folder: string, ok: bool) {
 	return data_in(places())
 }
 
-// Where we look without the variable, in this order. Each has data/ in it.
+// Default search paths, in order of precedence. Each is a parent directory of data/.
 places :: proc() -> []string {
 	found := make([dynamic]string, context.temp_allocator)
 	when ODIN_OS == .Windows {
-		// A bundle, which can be anywhere.
+		// Relocatable bundle.
 		if folder, err := os.get_executable_directory(context.temp_allocator); err == nil { append(&found, folder) }
 	} else {
-		// Where `build.sh install` puts it, for each PREFIX that we know.
+		// Installation by `build.sh install`, for each supported PREFIX.
 		if home, err := os.user_home_dir(context.temp_allocator); err == nil { append(&found, fmt.tprintf("%s/.local/share/fsim", home)) }
 		append(&found, "/usr/local/share/fsim", "/usr/share/fsim")
 	}
 	return found[:]
 }
 
-// For when there is no data folder: where it should have been.
+// Error message for a missing data directory.
 data_problem :: proc() -> string {
-	if root := variable(); root != "" { return fmt.tprintf("%s is %s, but there is no data folder of fsim in it", VARIABLE, root) }
-	return fmt.tprintf("There is no data folder of fsim in %s. If it's somewhere else, set %s to the folder that it is in", strings.join(places(), ", ", context.temp_allocator), VARIABLE)
+	if root := variable(); root != "" { return fmt.tprintf("%s is set to %s, which contains no fsim data directory", VARIABLE, root) }
+	return fmt.tprintf("No fsim data directory found in %s. Set %s to its parent directory", strings.join(places(), ", ", context.temp_allocator), VARIABLE)
 }
 
 @(private)
@@ -49,13 +49,13 @@ variable :: proc() -> string {
 data_in :: proc(roots: []string) -> (folder: string, ok: bool) {
 	for root in roots {
 		folder = fmt.tprintf("%s/data", root)
-		// Others may have a folder called data too, but not with this in it.
+		// Requires a known subdirectory, as `data` is a common name.
 		if os.is_directory(fmt.tprintf("%s/devices", folder)) { return folder, true }
 	}
 	return "", false
 }
 
-// ~/.config/fsim on Linux. On Windows the game keeps everything in its own folder.
+// ~/.config/fsim on Linux. On Windows, all files are stored in the game directory.
 settings :: proc() -> (folder: string, ok: bool) {
 	when ODIN_OS == .Windows {
 		folder = data() or_return
@@ -66,7 +66,7 @@ settings :: proc() -> (folder: string, ok: bool) {
 	}
 }
 
-// Where new terrain goes.
+// Output directory for generated terrain.
 terrain_new :: proc() -> (folder: string, ok: bool) {
 	folder = data() or_return
 	when ODIN_OS != .Windows {
@@ -78,7 +78,7 @@ terrain_new :: proc() -> (folder: string, ok: bool) {
 	return fmt.tprintf("%s/terrain", folder), true
 }
 
-// What the terrain generator downloads.
+// Download cache of the terrain generator.
 cache :: proc() -> (folder: string, ok: bool) {
 	folder = data() or_return
 	when ODIN_OS != .Windows {
@@ -90,8 +90,8 @@ cache :: proc() -> (folder: string, ok: bool) {
 	return fmt.tprintf("%s/cache", folder), true
 }
 
-// The assets repository, while developing: then the variable is the folder of the source code. The build copies it to the data folder, so what
-// changes there must change here too.
+// The assets repository in development, where the variable refers to the source directory. The build copies its files to the data directory, so changes
+// must be applied to both.
 assets :: proc() -> (folder: string, ok: bool) {
 	root := variable()
 	if root == "" { return "", false }
@@ -99,18 +99,18 @@ assets :: proc() -> (folder: string, ok: bool) {
 	return folder, os.is_directory(folder)
 }
 
-// Then the data folder may belong to the system, so we don't write in it.
+// Installed: the data directory may be read-only.
 @(private)
 installed :: proc() -> bool {
 	return ODIN_OS != .Windows && variable() == ""
 }
 
-// Everywhere that may have terrain. Not all of them have to exist.
+// Search paths for region files. They may not exist.
 terrain :: proc() -> []string {
 	found := make([dynamic]string, context.temp_allocator)
 	if folder, ok := data(); ok { append(&found, fmt.tprintf("%s/terrain", folder)) }
 	when ODIN_OS != .Windows {
-		// ~/.local/share/fsim/terrain, as players can't write where the system installs a game.
+		// ~/.local/share/fsim/terrain, as the installation directory isn't writable by the user.
 		if folder, err := os.user_data_dir(context.temp_allocator); err == nil { append(&found, fmt.tprintf("%s/fsim/terrain", folder)) }
 	}
 	return found[:]

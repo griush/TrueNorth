@@ -6,12 +6,12 @@ import "core:testing"
 
 @(private="file")
 near :: proc(t: ^testing.T, value, expected, tolerance: f64, what: string, loc := #caller_location) {
-	testing.expectf(t, abs(value - expected) <= tolerance, "%s: %v instead of %v", what, value, expected, loc = loc)
+	testing.expectf(t, abs(value - expected) <= tolerance, "%s: got %v, expected %v", what, value, expected, loc = loc)
 }
 
 @(test)
 test_standard_air :: proc(t: ^testing.T) {
-	for v in ([][3]f64{{0, 1.225, 101_325}, {5000, 0.7361, 54_020}, {15_000, 0.1937, 12_045}}) { // from the tables
+	for v in ([][3]f64{{0, 1.225, 101_325}, {5000, 0.7361, 54_020}, {15_000, 0.1937, 12_045}}) { // ISA tables
 		_, pressure, density := state_at(NORMAL, v.x)
 		near(t, density,  v.y, 0.001, "density")
 		near(t, pressure, v.z, 5, "pressure")
@@ -27,16 +27,16 @@ test_standard_air :: proc(t: ^testing.T) {
 test_wind :: proc(t: ^testing.T) {
 	w := Weather{wind = 10, wind_from = 90}
 	low := wind_at(w, 10, false)
-	near(t, low.x, -10, 0.01, "wind from the east goes to the west")
-	near(t, low.y, 0,   0.01, "and not north")
+	near(t, low.x, -10, 0.01, "easterly wind has a westward component")
+	near(t, low.y, 0,   0.01, "no northward component")
 	testing.expect(t, linalg.length(wind_at(w, 2, false)) < 8)
 	high := wind_at(w, 2000, false)
-	near(t, linalg.length(high), 17, 1, "speed high up")
-	testing.expect(t, high.y > 0, "from further south: it turns clockwise")
-	testing.expect(t, wind_at(w, 2000, true).y < 0, "and the other way in the south")
+	near(t, linalg.length(high), 17, 1, "wind speed aloft")
+	testing.expect(t, high.y > 0, "wind veers with height")
+	testing.expect(t, wind_at(w, 2000, true).y < 0, "wind backs in the southern hemisphere")
 }
 
-// Over a landscape of cosine waves, the exact answer is known.
+// Compared to the analytical solution for sinusoidal terrain.
 @(test)
 test_flow_over_hills :: proc(t: ^testing.T) {
 	WAVE   :: 3000.0
@@ -54,13 +54,13 @@ test_flow_over_hills :: proc(t: ^testing.T) {
 	}
 	flat: [FLOW_SAMPLES]f64 = 500
 	flow := flow_over(flat, 200)
-	near(t, flow.up, 0, 1e-9, "up over flat land")
-	near(t, flow.faster, 0, 1e-9, "faster over flat land")
+	near(t, flow.up, 0, 1e-9, "vertical component over flat terrain")
+	near(t, flow.faster, 0, 1e-9, "acceleration over flat terrain")
 }
 
 @(test)
 test_turbulence_strength :: proc(t: ^testing.T) {
-	// Fly far, and see how much the air differs from the average.
+	// Statistics of the turbulence along a long flight path.
 	sum, square: [3]f64
 	COUNT :: 40_000
 	for i in 0..<COUNT {
@@ -74,7 +74,7 @@ test_turbulence_strength :: proc(t: ^testing.T) {
 	}
 }
 
-// The spectrum says how alike the air is at two places. For Dryden, along the direction of the wind, that's exp(-distance / size).
+// Autocorrelation must match the Dryden model: exp(-distance / length scale) in the longitudinal direction.
 @(test)
 test_turbulence_size :: proc(t: ^testing.T) {
 	SIZE  :: 1000 * 0.3048
@@ -90,7 +90,7 @@ test_turbulence_size :: proc(t: ^testing.T) {
 				square  += linalg.dot(a, way) * linalg.dot(a, way)
 			}
 		}
-		near(t, product / square, math.exp(-distance / SIZE), 0.12, "how alike")
+		near(t, product / square, math.exp(-distance / SIZE), 0.12, "autocorrelation")
 	}
 }
 
@@ -120,8 +120,8 @@ test_thermals :: proc(t: ^testing.T) {
 		highest = max(highest, up)
 		sum    += up
 	}
-	testing.expectf(t, highest > 1.5 && highest < 6, "strongest thermal: %v m/s", highest)
-	near(t, sum / (SIDE * SIDE), 0, 0.03, "as much air goes up as down")
+	testing.expectf(t, highest > 1.5 && highest < 6, "peak updraft: %v m/s", highest)
+	near(t, sum / (SIDE * SIDE), 0, 0.03, "zero mean vertical velocity")
 
 	s.sun = -0.2
 	near(t, thermal_at(w, s, {500, 500}), 0, 0, "at night")
@@ -136,16 +136,16 @@ test_thermals_and_clouds :: proc(t: ^testing.T) {
 	}
 	w := NORMAL
 	w.clouds.base = 2500
-	testing.expect(t, strongest(w, 2200) > 0.2, "thermals go up to the cumulus")
-	testing.expect(t, strongest(w, 2900) > strongest(w, 2300), "it goes up faster inside of them")
-	testing.expect(t, strongest(w, 2500 + w.clouds.thickness) == 0, "and not further than their top")
+	testing.expect(t, strongest(w, 2200) > 0.2, "thermals reach the cloud base")
+	testing.expect(t, strongest(w, 2900) > strongest(w, 2300), "stronger updraft inside clouds")
+	testing.expect(t, strongest(w, 2500 + w.clouds.thickness) == 0, "no updraft above the cloud top")
 
 	gray := NORMAL
 	gray.clouds = {kind = .Stratus, cover = 1, base = 1500, thickness = 800}
-	testing.expect(t, strongest(gray, 500) < 0.3 * strongest(NORMAL, 500), "without sun on the ground there is little to rise")
+	testing.expect(t, strongest(gray, 500) < 0.3 * strongest(NORMAL, 500), "weak updrafts under overcast")
 }
 
-// Under the cumulus of the oceans the air rises too: slower than over land, but also at night.
+// Maritime cumulus: updrafts are weaker than over land, but persist at night.
 @(test)
 test_thermals_over_the_sea :: proc(t: ^testing.T) {
 	strongest :: proc(w: Weather, height, sun, land: f64) -> (up: f64) {
@@ -154,12 +154,12 @@ test_thermals_over_the_sea :: proc(t: ^testing.T) {
 		return
 	}
 	below, inside := strongest(NORMAL, 700, 0.9, 0), strongest(NORMAL, 1750, 0.9, 0)
-	testing.expectf(t, below  > 0.5 && below  < 2, "below the clouds: %.1f m/s", below)
-	testing.expectf(t, inside > below && inside < 4, "inside of them: %.1f m/s", inside)
-	testing.expect(t, below < 0.6 * strongest(NORMAL, 700, 0.9, 1), "it's slower than over land")
+	testing.expectf(t, below  > 0.5 && below  < 2, "below the cloud base: %.1f m/s", below)
+	testing.expectf(t, inside > below && inside < 4, "inside the cloud: %.1f m/s", inside)
+	testing.expect(t, below < 0.6 * strongest(NORMAL, 700, 0.9, 1), "weaker than over land")
 	near(t, strongest(NORMAL, 700, -0.5, 0), below, 1e-9, "at night")
 
 	clear := NORMAL
 	clear.clouds.cover = 0
-	testing.expect(t, strongest(clear, 700, 0.9, 0) == 0, "nothing rises from the sea on a clear day")
+	testing.expect(t, strongest(clear, 700, 0.9, 0) == 0, "no updrafts over the sea under a clear sky")
 }

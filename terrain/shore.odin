@@ -3,34 +3,32 @@ package terrain
 import "core:math"
 
 /*
-How far every sample is from the coast: negative in the sea, positive on land. Counted in steps of an eighth of the distance between
-samples, so it stops at 16 samples from the coast, which is 300 m at level 11.
+Signed distance field of the coastline: negative in the sea, positive on land. Quantized to 1/8 of the sample spacing, so it saturates at 16
+samples, or 300 m at level 11.
 
-Only knowing "land" or "sea" would make a coast of little squares. With distances, a point halfway between 3 m in the sea and 9 m on
-land is known to be on land, so we find the coast much more exactly than one sample. It's called a "signed distance field", and games
-use the same trick to draw sharp letters from small images. Besides, water gets deeper with the distance.
+Interpolating distances locates the coastline with subsample precision, unlike a binary land mask. The distance also determines the depth of the
+seabed.
 */
-Shore :: [STRIDE * STRIDE]i8 // in the order of Heights
+Shore :: [STRIDE * STRIDE]i8 // same layout as Heights
 
-SHORE_STEPS :: 8 // for each sample
+SHORE_STEPS :: 8 // per sample
 
 shore_from_meters :: proc(meters, spacing: f64) -> i8 {
 	return i8(clamp(math.floor(meters / spacing * SHORE_STEPS), -128, 127))
 }
 
-// Never 0, as the coast is between two steps.
+// Never 0, as the coastline lies between two quantization steps.
 shore_to_meters :: proc(shore: i8, spacing: f64) -> f64 {
 	return (f64(shore) + 0.5) * spacing / SHORE_STEPS
 }
 
-// For tiles that don't have it: from which samples are sea, so the coast is always halfway between two samples.
+// Fallback for tiles without this layer: derived from the land mask, which places the coastline halfway between samples.
 shore_from_heights :: proc(header: Header, heights: ^Heights, shore: ^Shore) {
 	sea := height_to_sample(header, 0)
 	distance := new([STRIDE * STRIDE]f32, context.temp_allocator)
 	for &d in distance { d = 16 }
 
-	// Go over all samples in reading order, and then backwards. Each looks at the neighbors that were done before it. That is enough
-	// for the shortest way to go anywhere.
+	// Two-pass distance transform, forward and backward, propagating from the neighbors already visited.
 	for pass in 0..<2 {
 		for n in 0..<STRIDE * STRIDE {
 			i    := n if pass == 0 else STRIDE * STRIDE - 1 - n
@@ -63,7 +61,7 @@ _shore_predict :: proc "contextless" (shore: ^Shore, i: int) -> u8 {
 	return left + below - u8(shore[i - STRIDE - 1])
 }
 
-// As for heights: only store how wrong a prediction is.
+// Residual coding, as for heights.
 @(require_results)
 shore_compress :: proc(shore: ^Shore, allocator := context.allocator) -> (compressed: []u8, err: Error) {
 	wrong := make([]u8, len(Shore), context.temp_allocator) or_return

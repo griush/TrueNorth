@@ -8,8 +8,8 @@ import "forge:gpu"
 import "weather"
 
 /*
-Draws the clouds, and makes what everything else needs to know about them: where they are, and where their shadows are. Explained in
-shaders/common/cloud_field.slang, cloud_noise.slang, cloud_map.slang and clouds.slang.
+Renders the clouds, and provides the density and shadow maps for the other passes. See shaders/common/cloud_field.slang, cloud_noise.slang,
+cloud_map.slang and clouds.slang.
 */
 Cloud_Renderer :: struct {
 	device:          ^gpu.Device,
@@ -25,26 +25,26 @@ Cloud_Renderer :: struct {
 
 	clouds:          gpu.Texture, // the map
 	shadow:          gpu.Texture,
-	row:             int, // of the maps, to renew next
-	drawn:           weather.Clouds, // what the maps were made for: the most there is around the camera
-	chosen:          weather.Clouds, // by the weather, at the camera
+	row:             int, // next map row to update
+	drawn:           weather.Clouds, // parameters that the maps were computed for: the maximum around the camera
+	chosen:          weather.Clouds, // from the weather at the camera
 	by_hand:         bool,
-	changed:         bool, // so much that all of them have to be made again
-	buffers:         [gpu.FRAMES_IN_FLIGHT]gpu.Buffer, // Clouds_Data, and `cells` after it
-	cells:           [CELLS * CELLS]Cloud_Cell, // the weather around the camera
-	cell_row:        int, // to renew next
-	planet:          [PLANET_CELLS.x * PLANET_CELLS.y]u32, // and that of the whole planet
+	changed:         bool, // the parameters changed enough to invalidate all maps
+	buffers:         [gpu.FRAMES_IN_FLIGHT]gpu.Buffer, // Clouds_Data, followed by `cells`
+	cells:           [CELLS * CELLS]Cloud_Cell, // weather grid around the camera
+	cell_row:        int, // next row to update
+	planet:          [PLANET_CELLS.x * PLANET_CELLS.y]u32, // global weather grid
 	planet_row:      int,
-	planet_rows:     int, // that have something in them
-	planet_time:     f64, // of the weather in there
+	planet_rows:     int, // number of valid rows
+	planet_time:     f64, // time of the weather in it
 	planet_buffers:  [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
 
-	// The last two are the result of this frame and of the last one, in turns.
-	size:            [2]int, // of those, half of the screen
+	// The last two are ping-pong: current and history.
+	size:            [2]int, // half resolution
 	marched:         Cloud_Image,
 	gathered:        [2]Cloud_Image,
 	current:         int,
-	number:          u32, // of the frame
+	number:          u32, // frame index
 	from_space:      bool,
 	has_last:        bool,
 	last_camera:     matrix[4, 4]f32,
@@ -62,11 +62,11 @@ Cloud_Image :: struct {
 @(private="file") CLOUD_WRAP    :: 409_600.0 // m
 @(private="file") MAP_PIXELS    :: 2048
 @(private="file") CLOUD_SHADOW_PIXELS :: 1024
-@(private="file") PARTS         :: 16 // frames to renew a map
+@(private="file") PARTS         :: 16 // frames per full map update
 @(private="file") SHAPE_SIZE    :: 128
 @(private="file") DETAIL_SIZE   :: 64
 
-@(private="file") CELLS        :: 32 // on each side of the map
+@(private="file") CELLS        :: 32 // per side of the grid
 @(private="file") PLANET_CELLS :: [2]int{256, 128}
 
 @(private="file")
@@ -79,7 +79,7 @@ Cloud_Cell :: struct {
 
 // Must match shaders/common/frame.slang.
 Clouds_Data :: struct {
-	last_camera:  matrix[4, 4]f32, // first, as Odin wants it at a multiple of 16 bytes, and Slang doesn't
+	last_camera:  matrix[4, 4]f32, // first, as Odin aligns it to 16 bytes and Slang doesn't
 	cells:        gpu.Address,
 	planet:       gpu.Address,
 	place:        [2]f32,
@@ -140,7 +140,7 @@ clouds_create :: proc(c: ^Cloud_Renderer, device: ^gpu.Device) -> gpu.Error {
 	return nil
 }
 
-// Call when the size of the window changes. The GPU must be done with the old one.
+// Call on resize. The GPU must no longer use the previous textures.
 clouds_resize :: proc(c: ^Cloud_Renderer, size: [2]int) -> gpu.Error {
 	images := [3]^Cloud_Image{&c.marched, &c.gathered[0], &c.gathered[1]}
 	for image in images {
@@ -159,14 +159,14 @@ clouds_resize :: proc(c: ^Cloud_Renderer, size: [2]int) -> gpu.Error {
 	return nil
 }
 
-// What the weather is, and where the camera is on its map. See Air_Map.
+// Weather and the position of the camera in its grid. See Air_Map.
 Cloud_View :: struct {
-	planet:  ^weather.Planet, // nil when somebody chose the weather by hand: then it's the same everywhere
+	planet:  ^weather.Planet, // nil with manual weather, which is uniform
 	weather: weather.Weather,
 	place:   [2]f64,
 }
 
-// The clouds at the camera, and up to 200 km around it. Returns how they are at the camera.
+// Updates the cloud cells up to 200 km around the camera. Returns the clouds at the camera.
 @(private="file")
 clouds_update_cells :: proc(c: ^Cloud_Renderer, view: Cloud_View, place: [2]f64, camera: Camera, everything: bool) -> (here: weather.Conditions) {
 	clouds := view.weather.clouds
@@ -180,7 +180,7 @@ clouds_update_cells :: proc(c: ^Cloud_Renderer, view: Cloud_View, place: [2]f64,
 	for row in 0..<(CELLS if everything else 1) {
 		y := (c.cell_row + row) % CELLS
 		for x in 0..<CELLS {
-			// The closest of all places that this cell stands for.
+			// The nearest of the positions that alias to this cell.
 			from := ([2]f64{f64(x), f64(y)} + 0.5) * SIZE - place
 			from -= {math.round(from.x / CLOUD_WRAP), math.round(from.y / CLOUD_WRAP)} * CLOUD_WRAP
 			at   := earth.location(camera.position + axes.east * from.x + axes.north * from.y)
@@ -193,7 +193,7 @@ clouds_update_cells :: proc(c: ^Cloud_Renderer, view: Cloud_View, place: [2]f64,
 	return weather.conditions_at(view.planet, weather.direction(at.latitude, at.longitude))
 }
 
-// For the clouds seen from space. All of it at once would take too long for one frame.
+// Global clouds, for the view from orbit. Amortized over several frames.
 @(private="file")
 clouds_update_planet :: proc(c: ^Cloud_Renderer, view: Cloud_View) {
 	pack :: proc(cover, layered, thickness, high: f64) -> u32 {
@@ -203,10 +203,10 @@ clouds_update_planet :: proc(c: ^Cloud_Renderer, view: Cloud_View) {
 	if view.planet == nil {
 		clouds := view.weather.clouds
 		for &cell in c.planet { cell = pack(clouds.cover, 1 if clouds.kind == .Stratus else 0, clouds.thickness, clouds.high) }
-		c.planet_rows = 0 // so that all of them are new when it's that of the planet again
+		c.planet_rows = 0 // invalidates all rows for the next use of global weather
 		return
 	}
-	if abs(view.planet.time - c.planet_time) > 3600 { c.planet_rows = 0 } // somebody changed the time
+	if abs(view.planet.time - c.planet_time) > 3600 { c.planet_rows = 0 } // the time was changed discontinuously
 	c.planet_time = view.planet.time
 	rows := 1 if c.planet_rows >= PLANET_CELLS.y else PLANET_CELLS.y / 8
 	for _ in 0..<rows {
@@ -220,13 +220,13 @@ clouds_update_planet :: proc(c: ^Cloud_Renderer, view: Cloud_View) {
 	c.planet_rows = min(c.planet_rows + rows, PLANET_CELLS.y)
 }
 
-// Whether they look the same as in the last frame. The weather changes all the time, but slowly: we don't have to draw everything again.
+// Whether the clouds are visually unchanged since the last frame, which allows reuse of the history.
 @(private="file")
 clouds_alike :: proc(a, b: weather.Clouds) -> bool {
 	return abs(a.cover - b.cover) < 0.004 && abs(a.base - b.base) < 5 && abs(a.thickness - b.thickness) < 10 && abs(a.high - b.high) < 0.01
 }
 
-// First of everything, as all light depends on it. Returns where the shaders find a `Clouds`.
+// Call before all other passes, as lighting depends on it. Returns the GPU address of a `Clouds`.
 clouds_prepare :: proc(c: ^Cloud_Renderer, frame: gpu.Frame, view: Cloud_View, camera: Camera, jumped: bool) -> gpu.Address {
 	w, clouds := view.weather, view.weather.clouds
 	if !c.has_noise {
@@ -237,7 +237,7 @@ clouds_prepare :: proc(c: ^Cloud_Renderer, frame: gpu.Frame, view: Cloud_View, c
 			texture := c.shape if i == 0 else c.detail
 			gpu.cmd_set_pipeline(frame.cmd, c.noise_pipelines[i])
 			gpu.cmd_push_constants(frame.cmd, &addresses)
-			gpu.cmd_dispatch(frame.cmd, {size / 16, size / 4, size / 4}) // each thread makes 4 places
+			gpu.cmd_dispatch(frame.cmd, {size / 16, size / 4, size / 4}) // each thread writes 4 texels
 			gpu.cmd_copy_to_texture(frame.cmd, c.noise_buffer, 0 if i == 0 else SHAPE_SIZE * SHAPE_SIZE * SHAPE_SIZE, texture)
 			gpu.cmd_make_mipmaps(frame.cmd, texture)
 		}
@@ -253,7 +253,7 @@ clouds_prepare :: proc(c: ^Cloud_Renderer, frame: gpu.Frame, view: Cloud_View, c
 	far    := jumped || linalg.distance(camera.position, c.last_position) > 2000
 	moved  := camera.position - c.last_position
 	axes   := earth.axes(camera.position)
-	// The clouds moved as well. So a cloud that is there now, was somewhere else relative to the camera.
+	// Reprojection must include the advection of the clouds.
 	drift  := w.drift - c.last_drift
 	moved  -= axes.east * drift.x + axes.north * drift.y
 
@@ -266,14 +266,14 @@ clouds_prepare :: proc(c: ^Cloud_Renderer, frame: gpu.Frame, view: Cloud_View, c
 		clouds.cover     = max(clouds.cover, f64(cell.cover))
 		clouds.thickness = max(clouds.thickness, f64(cell.thickness))
 	}
-	// Heights in the map are parts of this one. In large steps, as each time it changes the whole map has to be made again.
+	// Map heights are normalized to this. Quantized, as every change invalidates the maps.
 	clouds.thickness = math.ceil(clouds.thickness / 500) * 500
 	c.changed        = changed || clouds.thickness != c.drawn.thickness
 	c.drawn          = clouds
 
 	height := earth.height(camera.position)
 	planet := c.planet_buffers[frame.index]
-	c.from_space = height > 15_000 // a bit before we see the clouds of the whole planet
+	c.from_space = height > 15_000 // slightly below the altitude where global clouds become visible
 	if c.from_space {
 		clouds_update_planet(c, view)
 		copy(gpu.buffer_bytes(c.device, planet), mem.slice_to_bytes(c.planet[:]))
@@ -292,9 +292,9 @@ clouds_prepare :: proc(c: ^Cloud_Renderer, frame: gpu.Frame, view: Cloud_View, c
 		thickness    = f32(clouds.thickness),
 		rough        = f32(math.lerp(math.lerp(1.5, 1.2, here.flat), 0.6, here.layered)),
 		overcast     = f32(weather.overcast(settings) * (1 - math.smoothstep(20_000.0, 45_000.0, height))),
-		rising       = f32(math.mod(w.age * 0.6, CLOUD_WRAP)), // m, which makes them boil slowly
+		rising       = f32(math.mod(w.age * 0.6, CLOUD_WRAP)), // m, vertical scrolling of the noise, for convective motion
 		high         = f32(clouds.high),
-		high_moved   = wrap(-w.drift * 2, CLOUD_WRAP * 7), // up there the wind is faster
+		high_moved   = wrap(-w.drift * 2, CLOUD_WRAP * 7), // stronger wind at cirrus altitude
 		high_wind    = {f32(wind.x), f32(wind.y)},
 		map_texture  = gpu.texture_index(c.device, c.clouds),
 		shadow       = gpu.texture_index(c.device, c.shadow),
@@ -313,7 +313,7 @@ clouds_prepare :: proc(c: ^Cloud_Renderer, frame: gpu.Frame, view: Cloud_View, c
 	return gpu.buffer_address(c.device, buffer)
 }
 
-// The maps, before anything that is in the light. `address` is where the shaders will find the constants of the frame.
+// Updates the maps. Call before any lit pass. `address` is the GPU address of the frame constants.
 clouds_draw_maps :: proc(c: ^Cloud_Renderer, frame: gpu.Frame, address: gpu.Address) {
 	if c.drawn.cover <= 0 && !c.changed { return }
 
@@ -331,7 +331,7 @@ clouds_draw_maps :: proc(c: ^Cloud_Renderer, frame: gpu.Frame, address: gpu.Addr
 	c.row = (c.row + 1) % PARTS
 }
 
-// On top of a finished `picture`, where `depth` says how far everything is.
+// Composites over the finished `picture`, using `depth`.
 clouds_draw :: proc(c: ^Cloud_Renderer, frame: gpu.Frame, picture, depth: gpu.Texture, address: gpu.Address, camera: matrix[4, 4]f32) {
 	defer {
 		c.last_camera = camera
@@ -346,7 +346,7 @@ clouds_draw :: proc(c: ^Cloud_Renderer, frame: gpu.Frame, picture, depth: gpu.Te
 	c.current = 1 - c.current
 	now  := c.gathered[c.current]
 	if !c.has_last {
-		// The shader has to know that there is something in it.
+		// Tells the shader that the history is valid.
 		gpu.cmd_begin_rendering(cmd, c.size, {{texture = last.light, load_op = .Clear}, {texture = last.distances, load_op = .Clear}})
 		gpu.cmd_end_rendering(cmd)
 	}

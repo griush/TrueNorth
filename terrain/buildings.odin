@@ -1,38 +1,38 @@
 package terrain
 
 /*
-Buildings are outlines with a height. Each is only in the tile that has its middle, so a part of it can be outside. Less detailed tiles only
-have the large ones, as the others would be smaller than a pixel, and with simpler outlines.
+Buildings are extruded footprints. Each is stored only in the tile that contains its centroid, so it can extend beyond the tile. Coarser tiles
+omit subpixel buildings, and simplify the outlines of the others.
 */
-BUILDINGS_LEVEL     :: 11 // The most detailed tiles with buildings. Those with more detail are inside of one of these.
+BUILDINGS_LEVEL     :: 11 // Finest level with buildings. Finer tiles use those of their ancestor at this level.
 BUILDINGS_MIN_LEVEL :: 8
 HIGHEST_BUILDING    :: 830.0 // m, the Burj Khalifa
 
-// The smallest in tiles of each level, in meters: the higher one of its height and the side of a square that is as large as the building.
+// Minimum size per level in meters: maximum of the height and the square root of the footprint area.
 @(rodata)
 BUILDINGS_FROM := [BUILDINGS_LEVEL + 1]f64{8 = 80, 9 = 40, 10 = 20, 11 = 0}
 
 Building_Use :: enum u8 { Unknown, House, Apartments, Shop, Office, Industry, Public, Church, Shed, Roof, Hangar }
 
-// How we know how high it is, from the best to the worst.
+// Source of the height, by decreasing accuracy.
 Building_Height :: enum u8 {
-	Mapped,    // in meters, by the people of OpenStreetMap
-	Floors,    // they only counted those
-	Satellite, // what is on top of the ground there
-	Guess,     // from its size, its use and its neighbors
+	Mapped,    // height tag in OpenStreetMap
+	Floors,    // derived from the number of levels
+	Satellite, // digital surface model
+	Guess,     // estimated from footprint, use and neighbors
 }
 
 Building_Kind :: struct #packed {
-	height:  u16, // in steps of 10 cm
+	height:  u16, // units of 10 cm
 	use:     Building_Use,
 	known:   Building_Height,
-	color:   [3]u8, // of its roof from space: the square root of how much light it reflects, as our eyes see dark colors better. 0 if unknown.
+	color:   [3]u8, // roof albedo from satellite imagery, with square root encoding for precision in dark tones. 0 if unknown.
 }
 
 Building :: struct {
 	using kind: Building_Kind,
-	corners:    [][2]i32, // from the corner of the tile, as `Road_Point.at`. First the outline, to the left around it, and then courtyards, to the right.
-	ends:       []u32,    // where each of those ends in `corners`
+	corners:    [][2]i32, // relative to the tile origin, as `Road_Point.at`. The outer ring is counterclockwise, followed by clockwise inner rings.
+	ends:       []u32,    // end offset of each ring in `corners`
 }
 
 @(private) MOST_BUILDING_BYTES :: 64_000_000
@@ -40,7 +40,7 @@ Building :: struct {
 @(require_results)
 buildings_compress :: proc(buildings: []Building, allocator := context.allocator) -> (compressed: []u8, err: Error) {
 	context.allocator = context.temp_allocator
-	// Numbers of the same type compress better together.
+	// Structure of arrays, for better compression.
 	kinds: [size_of(Building_Kind)][dynamic]u8
 	counts, places: [dynamic]u8
 	last: [2]i32
@@ -74,7 +74,7 @@ buildings_compress :: proc(buildings: []Building, allocator := context.allocator
 	return
 }
 
-// Other people make these files too, so this doesn't trust any number in them. Free it with `buildings_delete`.
+// Untrusted input: all values are validated. Free the result with `buildings_delete`.
 @(require_results)
 buildings_decompress :: proc(compressed: []u8, allocator := context.allocator) -> (buildings: []Building, err: Error) {
 	if len(compressed) < 4 { return nil, .Corrupt }
@@ -89,7 +89,7 @@ buildings_decompress :: proc(compressed: []u8, allocator := context.allocator) -
 	if count == 0 { return }
 	if count * size_of(Building_Kind) + counts_size > len(bytes) || ring_count < count { return nil, .Corrupt }
 
-	// The corners of all buildings are next to each other, and so are the ends.
+	// The corners of all buildings share one allocation, and so do the ring offsets.
 	corners := make([][2]i32, corner_count, allocator) or_return
 	ends, ends_err := make([]u32, ring_count, allocator)
 	read, read_err := make([]Building, count, allocator)
@@ -125,7 +125,7 @@ _buildings_read :: proc(bytes: []u8, counts_size: int, corners: [][2]i32, ends: 
 		}
 		b.corners, corners = corners[:total], corners[total:]
 		for &c in b.corners {
-			// Nothing in our tiles is further away than this, and it can't overflow.
+			// Upper bound for valid coordinates, which also prevents overflow.
 			for axis in 0..<2 { last[axis] += _take_between(&places, -1 << 30, 1 << 30) or_return }
 			if max(abs(last.x), abs(last.y)) > 1 << 30 { return .Corrupt }
 			c = {i32(last.x), i32(last.y)}
@@ -142,7 +142,7 @@ buildings_delete :: proc(buildings: []Building, allocator := context.allocator) 
 	delete(buildings, allocator)
 }
 
-// Not every tile has them. Free them with `buildings_delete`.
+// Optional layer. Free the result with `buildings_delete`.
 @(require_results)
 region_read_buildings :: proc(region: Region, tile: Tile, allocator := context.allocator) -> (buildings: []Building, err: Error) {
 	compressed := _region_read_layer(region, tile, .Buildings) or_return

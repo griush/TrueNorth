@@ -24,7 +24,7 @@ test_sources :: proc(t: ^testing.T) {
 		testing.expect_value(t, read(source, out[:], max(u64)), Source_Error.Outside)
 	}
 	close(&file)
-	close(&file) // nothing happens
+	close(&file) // no effect
 	_, missing := open_file("build/there is no such file")
 	testing.expect(t, missing != nil)
 }

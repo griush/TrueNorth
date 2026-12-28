@@ -2,9 +2,9 @@ package terrain
 
 import "core:math"
 
-// More detail than there is in a file, by drawing smooth curves through its points. For the coast, see Block_Detail in ground.odin.
+// Procedural refinement beyond the file resolution by cubic interpolation. For its use at coastlines, see Block_Detail in ground.odin.
 
-// What a tile looks like in a file, with the shore in steps of its own spacing.
+// Tile data in the file representation, with shore distances in units of the sample spacing.
 Layers :: struct {
 	heights: Heights,
 	shore:   Shore,
@@ -12,8 +12,8 @@ Layers :: struct {
 }
 
 /*
-Makes `tile` out of `from`, a larger one that it is a part of. The heights get smaller steps, or we would see those as terraces, so
-they have a header of their own. `shore` is in meters.
+Generates `tile` from its ancestor `from`. Heights are requantized with a smaller step, to avoid terracing, so they have their own
+header. `shore` is in meters.
 */
 refine :: proc(
 	header: Header, from: ^Layers, from_tile, tile: Tile,
@@ -21,11 +21,11 @@ refine :: proc(
 ) -> (fine: Header) {
 	levels  := tile.level - from_tile.level
 	corner  := [2]f32{f32(tile.x - (from_tile.x << levels)), f32(tile.y - (from_tile.y << levels))} * QUADS
-	size    := f32(u32(1) << levels) // of one of its quads, in ours
+	size    := f32(u32(1) << levels) // quads per ancestor quad
 	spacing := level_spacing(from_tile.level)
 
-	// Land has to end at its own height, and not go down to 0 over the last 19 m, or there would be no cliffs. So for this, the land
-	// goes on a bit into the sea: at the height of what is around it.
+	// Land elevation must not interpolate to 0 across the last 19 m, which would flatten cliffs. For the interpolation, land elevation is therefore
+	// extrapolated into the sea.
 	Grid :: [STRIDE * STRIDE]f32
 	land, known, coast := new(Grid, context.temp_allocator), new([STRIDE * STRIDE]bool, context.temp_allocator), new(Grid, context.temp_allocator)
 	for h, i in from.heights {
@@ -63,7 +63,7 @@ refine :: proc(
 	}
 
 	fine = header
-	fine.height_offset = math.floor(low) - 1 // a whole number, so that the sea is still exactly 0
+	fine.height_offset = math.floor(low) - 1 // integer, so that sea level is represented exactly
 	fine.height_scale  = 1.0 / 32            // m
 	for (high - fine.height_offset) / fine.height_scale > f32(NO_DATA - 1) { fine.height_scale *= 2 }
 	for &h, i in heights { h = height_to_sample(fine, f64(made[i])) }
@@ -72,7 +72,7 @@ refine :: proc(
 	return
 }
 
-// The height at some meters from the coast, if the land there is at `inland`. A beach rises slowly, and a cliff at once.
+// Height at a distance in meters from the coastline, for an inland elevation of `inland`. Gradual for beaches, abrupt for cliffs.
 @(private="file")
 coast_height :: proc(inland, shore: f32) -> f32 {
 	width := math.lerp(f32(15), 4, math.smoothstep(f32(2), 10, inland))
@@ -81,13 +81,13 @@ coast_height :: proc(inland, shore: f32) -> f32 {
 }
 
 /*
-A smooth curve through the 4 x 4 points around `at`. Such a curve goes a bit higher than its points on a peak, and lower in a hole:
-at most by `extra` times the difference between the 4 closest points. So where those are level, such as around a runway, so is the curve.
+Bicubic interpolation of the 4 x 4 samples around `at`. Overshoot is limited to `extra` times the range of the 4 nearest samples, so flat areas
+such as the surroundings of a runway remain flat.
 */
 @(private="file")
 smooth_at :: proc(grid: ^[STRIDE * STRIDE]f32, at: [2]f32, extra: f32) -> f32 {
 	cell := [2]int{int(math.floor(at.x)), int(math.floor(at.y))}
-	cell  = {clamp(cell.x, -BORDER, QUADS), clamp(cell.y, -BORDER, QUADS)} // the next point must exist too
+	cell  = {clamp(cell.x, -BORDER, QUADS), clamp(cell.y, -BORDER, QUADS)} // the next sample must exist too
 	x, y := curve_weights(at.x - f32(cell.x)), curve_weights(at.y - f32(cell.y))
 	sum: f32
 	low, high := max(f32), min(f32)
@@ -103,7 +103,7 @@ smooth_at :: proc(grid: ^[STRIDE * STRIDE]f32, at: [2]f32, extra: f32) -> f32 {
 	return clamp(sum, low - margin, high + margin)
 }
 
-// How much each of 4 points in a row counts, `t` of the way from the second to the third.
+// Cubic weights of 4 consecutive samples, at the fraction `t` between the second and the third.
 @(private="file")
 curve_weights :: proc(t: f32) -> [4]f32 {
 	return {
@@ -115,13 +115,13 @@ curve_weights :: proc(t: f32) -> [4]f32 {
 }
 
 /*
-Types can't be averaged. Taking the closest point would show squares of 10 m, so we take the type with the most weight around a place that is
-a few meters off, by an amount that changes smoothly. Then borders between types are round and a bit wavy.
+Class labels can't be interpolated, and nearest-neighbor sampling would show 10 m cells. Instead, the class with the highest weight at a
+domain-warped position is selected, which gives smooth, irregular boundaries.
 */
 @(private="file")
 refine_cover :: proc(from: ^Cover_Map, tile: Tile, corner: [2]f32, size: f32, cover: ^Cover_Map) {
-	WAVES :: 24 // of our points, in one wave
-	start := [2]int{int(tile.x), int(tile.y)} * COVER_QUADS // the same place has the same waves in every tile
+	WAVES :: 24 // noise wavelength, in cells
+	start := [2]int{int(tile.x), int(tile.y)} * COVER_QUADS // noise coordinates are continuous across tiles
 	for y in -COVER_BORDER..=COVER_QUADS + COVER_BORDER {
 		for x in -COVER_BORDER..=COVER_QUADS + COVER_BORDER {
 			place := start + {x, y}
@@ -147,7 +147,7 @@ refine_cover :: proc(from: ^Cover_Map, tile: Tile, corner: [2]f32, size: f32, co
 	}
 }
 
-// From 0 to 1, and it takes `size` steps to change completely ("value noise").
+// Value noise from 0 to 1, with a wavelength of `size`.
 @(private="file")
 smooth_random :: proc(at: [2]int, size: int, seed: u32) -> f32 {
 	random :: proc(x, y: int, seed: u32) -> f32 {

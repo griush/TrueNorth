@@ -10,20 +10,19 @@ import noise;
 import bindless;
 
 static const float3 WATER = float3(0.012, 0.035, 0.06);
-static const float3 LAKE  = float3(0.014, 0.034, 0.036); // and rivers: a bit greener
+static const float3 LAKE  = float3(0.014, 0.034, 0.036); // also rivers
 
 /*
-Where a line from the camera hits the sea, as a multiple of `direction`, or -1.
+Intersection of a camera ray with the sea, as a multiple of `direction`, or -1.
 
-In stretched space the Earth is a sphere, and this is the usual quadratic equation a*t² + 2*b*t + c = 0.
-`surface_term` is c, which is a difference of two huge numbers, so it comes from the CPU. Dividing by the root
-instead of subtracting it also avoids losing precision.
+In stretched space the Earth is a sphere, which results in the quadratic equation a*t² + 2*b*t + c = 0. `surface_term` is c, a difference of two large
+numbers, so it is computed on the CPU. The root is used as the denominator, to avoid cancellation.
 */
 public float hit_sea(Frame_Constants *f, float3 direction) {
 	float3 d = stretch(direction);
 
-	// From space even that is not precise enough. There we use the point of the line that is closest to
-	// the center of the Earth, and go back from it.
+	// From space the precision is still insufficient, so the root is computed relative to the point of the ray closest to the center of the
+	// Earth.
 	if (f->stretched_height > TOP) {
 		float  l       = length(d);
 		float  slope   = dot(d / l, f->stretched_up);
@@ -43,12 +42,11 @@ public float hit_sea(Frame_Constants *f, float3 direction) {
 
 public struct Sea_Point {
 	public float2 map;  // see `map_offset` in map.slang
-	public float  size; // of the pixel, in meters
+	public float  size; // m, pixel footprint
 };
 
 /*
-Where a pixel is on the map, and how large it is. Call this for every pixel, before deciding whether it's sea: ddx and ddy
-are the difference with the neighboring pixel, which must have calculated the same.
+Map position and footprint of a pixel. Uses ddx and ddy, so it must be called unconditionally, outside of any branch.
 */
 public Sea_Point sea_point(Frame_Constants *f, float3 relative) {
 	Sea_Point point;
@@ -58,25 +56,25 @@ public Sea_Point sea_point(Frame_Constants *f, float3 relative) {
 }
 
 /*
-What we see of water is a sum of two things:
+Water shading consists of two components:
 
-	- Light from inside of it, `light_below`: the blue of deep water, or the bottom where it's shallow.
-	- Its surface, `water_surface`: a mirror of the sky and the Sun, and foam. The surface also hides what is below it, by
-	  `opacity`. Looking down it hides 2%, and at a shallow angle nearly everything.
+	- `light_below`: volume scattering in deep water, or the visible bottom in shallow water.
+	- `water_surface`: reflection of sky and Sun, and foam. It attenuates the first component by `opacity`, the Fresnel reflectance: 2% at normal
+	  incidence, and close to 100% at grazing angles.
 
-The terrain draws the first, as it is the bottom of the sea. The second is on top: near the camera it's a separate surface with
-real waves (shaders/sea_surface.slang), and far away the terrain draws both.
+The terrain shader renders the first component. The second is rendered by a displaced mesh near the camera (shaders/sea_surface.slang), and by the
+terrain shader beyond it.
 */
 public struct Water_Surface {
-	public float3 light; // to multiply by the opacity
+	public float3 light; // to be multiplied by the opacity
 	public float  opacity;
 };
 
-// Colors that disappear in water, per meter: red first. That is why shallow water over sand is turquoise.
+// 1/m, absorption coefficient, highest for red. Causes the turquoise color of shallow water over sand.
 static const float3 ABSORBED = float3(0.5, 0.16, 0.16);
 static const float3 SAND     = float3(0.26, 0.215, 0.145);
 
-// `depth` is in meters, and `bottom` the color of the ground there. On a lake it gets murky.
+// `depth` is in meters, and `bottom` is the albedo of the bottom. Lakes have a higher turbidity.
 public float3 light_below(Frame_Constants *f, float3 relative, float depth, float3 bottom, bool is_sea, Sea_Point point) {
 	float3 up       = up_at(f, relative);
 	float  slope    = dot(up, f->sun_direction);
@@ -84,14 +82,14 @@ public float3 light_below(Frame_Constants *f, float3 relative, float depth, floa
 	float3 light    = (sunlight + skylight_at(f, 0, up)) / PI;
 
 	float3 water  = is_sea ? WATER : LAKE;
-	depth += max(point.size - 30, 0) * 0.02; // from far away, the few meters next to the coast are less than a pixel
+	depth += max(point.size - 30, 0) * 0.02; // shallow coastal water is subpixel at a distance
 	float3 passes = exp(-2 * depth * (is_sea ? ABSORBED : ABSORBED * 4)) * smoothstep(11, 5, depth);
 	return lerp(water * 1.4, bottom, passes) * light;
 }
 
 public float3 sand() { return SAND; }
 
-// The sky, looking in this direction from the water.
+// Sky radiance in this direction, as seen from the water.
 float3 mirrored_sky(Frame_Constants *f, float3 direction, float3 up, float3 skylight) {
 	float  height = saturate(dot(direction, up));
 	float2 uv     = float2(atan2(dot(direction, f->east), dot(direction, f->north)) / (2 * PI), clamp(sqrt(height), 0.01, 0.99));
@@ -100,11 +98,10 @@ float3 mirrored_sky(Frame_Constants *f, float3 direction, float3 up, float3 skyl
 }
 
 /*
-Foam seen from above is a net: walls of tiny bubbles around holes with clear water. To draw one, every square of a grid gets a point
-at a random place. The walls are where the two closest points are equally far, and the holes are around the points. After `count` squares it
-repeats.
+Foam pattern: Worley noise with one feature point per cell. The walls are where the distances to the two nearest points are equal. Periodic after
+`count` cells.
 
-x is how thick the foam is, from 0 in a hole to 1 on a wall. yz is how fast that changes to the east and north, for the light on it.
+x is the foam thickness, 0 to 1, and yz its gradient to the east and north, for shading.
 */
 float3 foam_net(float2 place, int count, float pixel) {
 	const float AVERAGE = 0.45;
@@ -130,10 +127,10 @@ float3 foam_net(float2 place, int count, float pixel) {
 }
 
 /*
-Three nets of different sizes, and the larger ones are bent, as real ones have no straight walls.
+Three octaves of the pattern, with domain warping of the lower ones.
 
-Foam floats, so the pattern must stay at its place on the water when the camera moves. `foam_start` says where we are, and starts over after
-FOAM_PERIOD meters, because f32 is not exact with large numbers. So everything here has to repeat after that distance.
+Foam is fixed to the water surface, so the pattern is offset by the camera position `foam_start`, which wraps at FOAM_PERIOD meters for f32 precision.
+Everything here must therefore be periodic with that distance.
 */
 static const int FOAM_PERIOD = 1024; // m, as in sea.odin
 
@@ -143,39 +140,38 @@ float3 foam_nets(Sea *sea, float2 place, float pixel) {
 	float2 bend  = float2(sin(turns.y * 310 + 1.3 * sin(turns.x * 114)), sin(turns.x * 375 + 1.7 * sin(turns.y * 147)));
 	return foam_net(place + bend * 0.22, 353, pixel) * 0.45
 	     + foam_net(place + bend * 0.08 + 31, 1078, pixel) * 0.35
-	     + foam_net(place + 77, 3793, pixel) * float3(0.2, 0.06, 0.06); // too fine for much light and shadow
+	     + foam_net(place + 77, 3793, pixel) * float3(0.2, 0.06, 0.06); // too fine for significant shading
 }
 
 /*
-Waves that reach a beach. The bottom slows them down, so they get higher and closer together, always turn towards the beach, and in
-the end fall over. There they make a thick roll of foam, and leave a net of it behind that slowly disappears. What is left of the
-wave runs up the sand, and slides back.
+Surf. In shallow water, waves slow down, which increases their height, reduces their wavelength, and refracts them towards the shore, until they break.
+Breaking leaves foam that dissipates over time. The remaining wave runs up the beach (swash), and recedes.
 */
-static const float SURF_LENGTH = 22;            // m, between two waves
-static const float SURF_PERIOD = 2048.0 / 292;  // s. After 2048 the time starts over, so a whole number of waves must fit in it.
+static const float SURF_LENGTH = 22;            // m, wavelength
+static const float SURF_PERIOD = 2048.0 / 292;  // s. An integer number of waves in 2048 s, after which the time wraps.
 
 public struct Surf_Wave {
-	public float number; // of the wave that came by last
-	public float since;  // how long ago: 0 is now, and at 1 the next one comes
+	public float number; // index of the most recent wave
+	public float since;  // phase, 0 to 1
 };
 
-// `offshore` is how far the beach is, in meters. Negative is on the beach.
+// `offshore` is the distance to the beach in meters, negative on land.
 public Surf_Wave surf_wave(Frame_Constants *f, float3 relative, float offshore) {
-	float bend = ground_waves(f, relative, 128) * 0.9 + ground_waves(f, relative, 32) * 0.25; // no wave is perfectly straight
+	float bend = ground_waves(f, relative, 128) * 0.9 + ground_waves(f, relative, 32) * 0.25; // irregular wave fronts
 	float way  = offshore / SURF_LENGTH + f->sea->time / SURF_PERIOD + bend;
 	return { floor(way), frac(way) };
 }
 
-// How far out waves break, in meters.
+// Distance of the breaker line from the shore, in meters.
 public float surf_width(Sea *sea) { return 8 + 18 * sea->wave_height; }
 
-// How far water is up the beach now, in meters. It goes up fast, and back slowly.
+// Wave run-up in meters: fast uprush, and slow backwash.
 public float surf_reach(Frame_Constants *f, float3 relative) {
 	float since = surf_wave(f, relative, 0).since;
 	return 2.5 + (2 + 5 * f->sea->wave_height) * smoothstep(0, 0.3, since) * smoothstep(1.05, 0.3, since);
 }
 
-// How much higher the water is because of such a wave, in meters: a steep front, and a long back.
+// Surface elevation of a breaking wave in meters: a steep front, and a gradual back.
 public float surf_height(Frame_Constants *f, float3 relative, float offshore) {
 	float width = surf_width(f->sea);
 	if (offshore <= 0 || offshore > width * 2.2) return 0;
@@ -185,8 +181,8 @@ public float surf_height(Frame_Constants *f, float3 relative, float offshore) {
 }
 
 /*
-How much foam there is, from 0 to 1. `pixel` is its size in meters. `cliff` is 1 where the coast is steep rock: there the water is too deep for
-waves to break before they arrive. Instead every wave hits the rock, and leaves white water at its foot.
+Foam coverage, 0 to 1. `pixel` is the footprint in meters. `cliff` is 1 at steep rocky coasts, where the deep water prevents breaking before impact,
+and foam forms at the base instead.
 */
 public float surf(Frame_Constants *f, float3 relative, float offshore, float exposed, float cliff, float pixel) {
 	Sea  *sea   = f->sea;
@@ -194,16 +190,16 @@ public float surf(Frame_Constants *f, float3 relative, float offshore, float exp
 	if (offshore > width * 1.4 || exposed <= 0) return 0;
 
 	Surf_Wave wave = surf_wave(f, relative + ground_waves(f, relative, 8) * 0.8, offshore);
-	// Every wave is higher in other places. Higher ones already break in deeper water.
+	// Wave height varies along the shore. Higher waves break in deeper water.
 	float high  = smoothstep(-0.6, 0.7, ground_waves(f, relative + (int(wave.number) & 63) * float3(37, 91, 53), 64));
 	float broke = smoothstep(0, 5, width * lerp(0.35, 1.35, high) - offshore);
 	float roll  = smoothstep(0, 0.03, wave.since) * exp(-wave.since * 7);
 	float left  = 0.5 * exp(-wave.since * 1.6) * smoothstep(0, 0.03, wave.since);
 	float foam  = broke * lerp(0.7, 1, high) * (roll + left);
-	// From high up, a pixel has several waves.
+	// Mean value if the pixel footprint covers several waves.
 	foam = lerp(foam, broke * 0.35, smoothstep(0.2, 0.6, pixel / SURF_LENGTH));
 
-	// The edge of the water on the sand.
+	// Swash edge.
 	if (offshore < 2) {
 		float edge = offshore + surf_reach(f, relative) * 0.75;
 		foam = max(foam * smoothstep(-8, 0, offshore), 0.75 * exp(-abs(edge) / 0.9) * min(1.5 / pixel, 1));
@@ -218,11 +214,10 @@ public float surf(Frame_Constants *f, float3 relative, float offshore, float exp
 }
 
 /*
-`more_foam` is what doesn't come from waves out at sea, from 0 to 1. `pixel` is its size in meters.
+`more_foam` is foam from sources other than open-sea waves, 0 to 1. `pixel` is the footprint in meters.
 
-Reflections follow Cox and Munk, who took photos of the Sun on the sea from an airplane in 1951. Each ripple is a tiny mirror. We
-see the Sun in those that happen to have the right slope, so its glitter shows how many there are of each slope: a bell curve,
-wider with more wind.
+Reflections use the slope distribution measured by Cox and Munk from aerial photographs of sun glitter in 1951: approximately Gaussian, with a variance
+that increases with wind speed.
 */
 public Water_Surface water_surface(Frame_Constants *f, float3 relative, float2 place, Wave_Surface waves, float more_foam, float pixel) {
 	float3 to_us = -normalize(relative);
@@ -231,7 +226,7 @@ public Water_Surface water_surface(Frame_Constants *f, float3 relative, float2 p
 	float3 view  = float3(dot(to_us, east), dot(to_us, north), max(dot(to_us, up), 1e-4));
 	float  spread = sqrt(waves.roughness);
 
-	// Ripples that face away are hidden behind others, so at a shallow angle we see more of those that face us.
+	// Masking at grazing angles, which increases the visible fraction of facets oriented towards the camera.
 	float3 normal = normalize(float3(-waves.slope, 1));
 	float  facing = max(dot(normal, view), 0.02);
 	float  mirror = 0.02 + 0.98 * pow(1 - facing, 5 * exp(-2.69 * spread)) / (1 + 22.7 * pow(spread, 1.5));
@@ -247,7 +242,7 @@ public Water_Surface water_surface(Frame_Constants *f, float3 relative, float2 p
 	back   = normalize(back);
 	float3 light = mirrored_sky(f, back.x * east + back.y * north + back.z * up, up, skylight) * mirror;
 
-	// The Sun, and the Moon at night.
+	// Specular reflection of Sun and Moon.
 	float3 glitter = 0;
 	for (int i = 0; i < 2; i++) {
 		float3 source = i == 0 ? sun : f->moon_direction;
@@ -258,7 +253,7 @@ public Water_Surface water_surface(Frame_Constants *f, float3 relative, float2 p
 		float3 h     = normalize(l + view);
 		if (h.z <= 0.01) continue;
 		float2 off   = -h.xy / h.z - waves.slope;
-		float  width = waves.roughness + 4e-5; // the Sun is not a point
+		float  width = waves.roughness + 4e-5; // includes the angular size of the Sun
 		float  part  = exp(-dot(off, off) / width) / (PI * width);
 		float  bends = 0.02 + 0.98 * pow(1 - saturate(dot(h, view)), 5);
 		glitter += bright * bends * part / (4 * pow(h.z, 4) * max(view.z, 0.05 + spread * 0.3));
@@ -266,25 +261,24 @@ public Water_Surface water_surface(Frame_Constants *f, float3 relative, float2 p
 	light += glitter;
 
 	/*
-	Fresh foam is a thick layer. Getting older it opens up: first the holes get larger, and in the end only the thickest walls are
-	left. Where it's thin you see the water through it.
+	Fresh foam is a closed layer. With age its holes grow, until only the thickest walls remain. Thin foam is partly transparent.
 	*/
 	float amount = saturate(waves.foam + more_foam);
 	float cover  = 0;
 	float3 white = 0;
 	float3 lit   = sunlight * max(slope, 0) + skylight;
-	if (amount > 0.05) { // less is not visible
+	if (amount > 0.05) { // visibility threshold
 		float3 net   = foam_nets(f->sea, place, pixel);
 		float  thick = max(amount * 1.5 + net.x - 1, 0);
-		cover = lerp((1 - exp(-3.5 * thick)) * smoothstep(0.05, 0.4, amount), amount * amount * (3 - 2 * amount), saturate(pixel / 1.2 - 0.25)); // far away, the average
+		cover = lerp((1 - exp(-3.5 * thick)) * smoothstep(0.05, 0.4, amount), amount * amount * (3 - 2 * amount), saturate(pixel / 1.2 - 0.25)); // converges to the mean at a distance
 
-		// It's a soft pile of bubbles: light also comes in from the side, and its valleys are a bit darker.
+		// Soft diffuse lighting for subsurface scattering, with occlusion in the valleys.
 		float3 bumps  = normalize(float3(-waves.slope - net.yz * 0.16 * min(thick * 4, 1), 1));
 		float3 to_sun = float3(dot(sun, east), dot(sun, north), slope);
 		float  facing_sun = saturate((dot(bumps, to_sun) + 0.25) / 1.25);
 		white = (sunlight * facing_sun + skylight * lerp(0.6, 1, net.x)) * lerp(0.5, 0.8, saturate(thick)) / PI;
 	}
-	// Breaking waves also push bubbles under water, where they don't make a net but a cloud: it scatters light like milk.
+	// Entrained air bubbles below the surface scatter light diffusely.
 	float  milk  = 0.6 * smoothstep(0, 1, amount) * (1 - mirror);
 	float3 milky = float3(0.2, 0.42, 0.42) * lit / PI;
 
@@ -294,7 +288,7 @@ public Water_Surface water_surface(Frame_Constants *f, float3 relative, float2 p
 	return surface;
 }
 
-// Everything at once, for water that is far away or small.
+// All components combined, for distant or small water bodies.
 public float3 water_light(Frame_Constants *f, float3 relative, float3 below, float2 place, float2 dx, float2 dy, float size, float more_foam, float pixel) {
 	Wave_Surface  waves   = wave_surface(f->sea, place, dx, dy, size);
 	Water_Surface surface = water_surface(f, relative, place, waves, more_foam, pixel);

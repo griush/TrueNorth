@@ -1,9 +1,9 @@
-package terrain_tool
+package generator
 
-import "../../airports"
-import "../../buildings"
-import "../../earth"
-import "../../roads"
+import "../airports"
+import "../buildings"
+import "../earth"
+import "../roads"
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
@@ -11,22 +11,22 @@ import "core:slice"
 import "core:strings"
 
 /*
-Where planes park and wait, and windsocks. Large airports have most of this on the map. For the others:
+Aircraft stands, holding positions and windsocks. Usually mapped at large airports. Otherwise generated:
 
-	- holding positions go on every taxiway that reaches a runway, as far from it as the ICAO wants
-	- if there are no stands at all, small planes park in rows along the edges of the aprons
-	- one windsock next to the start of the longest runway
+	- holding positions on every taxiway that connects to a runway, at the ICAO minimum distance
+	- if no stands are mapped, rows of light aircraft stands along the apron edges
+	- one windsock near the threshold of the longest runway
 */
 Airport_Marks :: struct {
 	leads:  []Lead,
 	points: []Osm_Point(Mark),
 }
 
-// The yellow line that leads a plane from the taxiway to where it parks.
+// Lead-in line of a stand.
 Lead :: struct {
 	id:     i64,
-	name:   string, // of the stand, such as 215
-	points: []buildings.Point, // on the map
+	name:   string, // stand designator, such as 215
+	points: []buildings.Point, // projected
 }
 
 Mark :: struct {
@@ -56,7 +56,7 @@ airport_marks_load :: proc(files: []Osm_File) -> (marks: Airport_Marks, ok: bool
 			}
 			switch way.info.type {
 			case .Stand: append(&leads, Lead{way.id, way.info.name, on_map})
-			case .Hold: // drawn as the line across the taxiway
+			case .Hold: // mapped as a line across the taxiway
 				first, _ := slice.binary_search(numbers, way.nodes[0])
 				last, _  := slice.binary_search(numbers, way.nodes[len(way.nodes) - 1])
 				append(&points, Osm_Point(Mark){-way.id, (places[first] + places[last]) / 2, way.info})
@@ -102,16 +102,16 @@ mark_tags :: proc(tags: []Osm_Tag) -> (mark: Mark, wanted: bool) {
 	return
 }
 
-// A short piece of a taxiway, as those are easy to calculate with.
+// Linear taxiway segment, for distance queries.
 @(private="file")
 Piece :: struct {
-	from, to: [2]f64, // on the map
+	from, to: [2]f64, // projected
 	width:    f64,    // m
 }
 
 @(private="file") Pieces :: struct {
 	all:   []Piece,
-	lines: [][2]int, // the first one of each taxiway, and the one after its last
+	lines: [][2]int, // index range of the segments of each taxiway
 }
 
 @(private="file")
@@ -143,7 +143,7 @@ closest_on :: proc(from, to, at: [2]f64) -> [2]f64 {
 	return from + step * clamp(linalg.dot(at - from, step) / max(linalg.dot(step, step), 1e-12), 0, 1)
 }
 
-// `away` is in meters, from the line in its middle.
+// `away` is the distance in meters from the centerline.
 @(private="file")
 closest_piece :: proc(p: Pieces, at: [2]f64, scale: f64) -> (piece: Piece, place: [2]f64, away: f64) {
 	away = math.inf_f64(1)
@@ -164,7 +164,7 @@ ring_distance :: proc(ring: []buildings.Point, at: [2]f64, scale: f64) -> (away:
 @(private="file")
 heading_of :: proc(direction: [2]f64) -> f64 { return math.mod(math.atan2(direction.x, direction.y) + math.TAU, math.TAU) }
 
-// m from its edge, for a place on the map.
+// Distance in m from the runway edge to a projected point.
 @(private="file")
 from_runway :: proc(shape: airports.Shape, at: [2]f64) -> f64 {
 	return airports.distance_outside(shape, airports.to_runway(shape, earth.position(from_map(at))))
@@ -204,7 +204,7 @@ airports_add_marks :: proc(list: []airports.Airport, areas: []Airport_Area, mark
 		added.stands += len(stands) - before[0]; added.holds += len(holds) - before[1]; added.windsocks += len(windsocks) - before[2]
 		airport.stands, airport.holds, airport.windsocks = stands[:], holds[:], windsocks[:]
 	}
-	fmt.printfln("%d stands, %d holding positions and %d windsocks are on the map, and we added %d, %d and %d",
+	fmt.printfln("Stands, holding positions and windsocks: %d, %d and %d mapped, %d, %d and %d generated",
 		drawn.stands, drawn.holds, drawn.windsocks, added.stands, added.holds, added.windsocks)
 }
 
@@ -217,7 +217,7 @@ stand_from_lead :: proc(l: Lead, pieces: Pieces, scale: f64) -> (stand: airports
 		if i > 0 { length += linalg.distance(p, l.points[i - 1]) / scale }
 	}
 	if length < 3 || length > 500 { return }
-	// People draw them in both directions, but planes always come from the taxiway. If both ends are at one, they also leave forwards.
+	// Way direction is inconsistent, so the end at the taxiway is used as the start. If both ends connect to one, the stand is drive-through.
 	_, _, first := closest_piece(pieces, points[0].at, scale)
 	_, _, last  := closest_piece(pieces, points[len(points) - 1].at, scale)
 	if first > last + 3 { slice.reverse(points) }
@@ -236,9 +236,9 @@ straight_stand :: proc(name: string, from, to: [2]f64) -> airports.Stand {
 	return {name, lead}
 }
 
-@(private="file") SHORT_LEAD :: 6.0 // m, for small planes
+@(private="file") SHORT_LEAD :: 6.0 // m, for light aircraft
 
-// Some maps only have the place, and not from where planes come.
+// Stand mapped as a node, without a direction.
 @(private="file")
 stand_from_point :: proc(name: string, at: [2]f64, airport: airports.Airport, known: []airports.Stand, pieces: Pieces, scale: f64) -> (stand: airports.Stand, ok: bool) {
 	for s in known {
@@ -247,8 +247,8 @@ stand_from_point :: proc(name: string, at: [2]f64, airport: airports.Airport, kn
 	}
 	_, place, away := closest_piece(pieces, at, scale)
 	if away < 1 || away > 150 { return }
-	in_ := (at - place) / linalg.distance(at, place) // from the taxiway
-	// Airliners stop in front of the terminal. Small planes are pushed back, so that they can leave on their own.
+	in_ := (at - place) / linalg.distance(at, place) // away from the taxiway
+	// Airliners park nose-in. Light aircraft are oriented outwards, for departure under their own power.
 	if airports.usual_taxiway_width(airport) >= 18 && away > 20 { return straight_stand(name, place, at), true }
 	return straight_stand(name, at + in_ * SHORT_LEAD * scale, at), true
 }
@@ -276,12 +276,12 @@ hold_from_point :: proc(mark: Mark, at: [2]f64, shapes: []airports.Shape, pieces
 	return hold, true
 }
 
-// On every taxiway that touches the runway and has none.
+// Every taxiway that connects to the runway without a mapped holding position.
 @(private="file")
 holds_for_runway :: proc(shape: airports.Shape, pieces: Pieces, scale: f64, holds: ^[dynamic]airports.Hold) {
-	// From the center line. Larger planes have longer wings, and are faster when they miss the runway.
+	// Distance from the runway centerline by reference code, which depends on wingspan and approach speed.
 	distance := 90.0 if shape.length >= 1800 else 75 if shape.length >= 1200 else 40 if shape.length >= 800 else 30
-	distance  = max(distance - shape.half_width, 12) // from the edge
+	distance  = max(distance - shape.half_width, 12) // from the runway edge
 	for line in pieces.lines {
 		some := pieces.all[line[0]:line[1]]
 		touches := make([]f64, len(some) + 1, context.temp_allocator)
@@ -295,7 +295,7 @@ holds_for_runway :: proc(shape: airports.Shape, pieces: Pieces, scale: f64, hold
 				last := i + direction < 0 || i + direction > len(some)
 				if touches[i] < distance && !last { continue }
 				on = false
-				// If it ends sooner, it's at another taxiway. Planes that wait here must leave that one free.
+				// A shorter taxiway ends at another one, which must remain clear.
 				at := i
 				if touches[i] < distance {
 					for left := some[0].width / 2 + 5; left > 0 && touches[at] > 8; {
@@ -307,7 +307,7 @@ holds_for_runway :: proc(shape: airports.Shape, pieces: Pieces, scale: f64, hold
 				if touches[at] <= 8 { continue }
 				piece := some[at - 1 if direction > 0 else at]
 				place := piece.to if direction > 0 else piece.from
-				along := linalg.normalize(piece.from - piece.to) * f64(direction) // to the runway
+				along := linalg.normalize(piece.from - piece.to) * f64(direction) // towards the runway
 				for h in holds {
 					away := linalg.distance(location_on_map(h.location), place) / scale
 					if away < 25 || h.kind != .Intermediate && away < 120 && from_runway(shape, location_on_map(h.location)) < distance + 80 { continue walk }
@@ -320,7 +320,7 @@ holds_for_runway :: proc(shape: airports.Shape, pieces: Pieces, scale: f64, hold
 
 @(private="file")
 stands_along_aprons :: proc(airport: airports.Airport, pieces: Pieces, outlines: []Outline, scale: f64, stands: ^[dynamic]airports.Stand) {
-	SPACING :: 15.0 // m, what the ICAO wants for the smallest planes, code A
+	SPACING :: 15.0 // m, stand width for ICAO code letter A
 	MOST    :: 40
 	rings:   [dynamic][]buildings.Point
 	hangars: [dynamic][]buildings.Point
@@ -340,10 +340,10 @@ stands_along_aprons :: proc(airport: airports.Airport, pieces: Pieces, outlines:
 				edge := p + along * (length / 2 + (f64(j) - f64(count - 1) / 2) * SPACING) * scale
 				at   := edge + in_ * 9 * scale
 				if !buildings.inside(ring, at) || !buildings.inside(ring, at + in_ * 12 * scale) { continue }
-				for other in rings { if buildings.inside(other, edge - in_ * 3 * scale) { continue next } } // not the end of the pavement
+				for other in rings { if buildings.inside(other, edge - in_ * 3 * scale) { continue next } } // internal polygon edge
 				piece, _, away := closest_piece(pieces, at, scale)
 				if away < piece.width / 2 + 9 { continue }
-				for hangar in hangars { if buildings.inside(hangar, at) || ring_distance(hangar, at, scale) < 35 { continue next } } // their doors
+				for hangar in hangars { if buildings.inside(hangar, at) || ring_distance(hangar, at, scale) < 35 { continue next } } // clearance for hangar doors
 				for other in places { if linalg.distance(other, at) < 14.5 * scale { continue next } }
 				append(&places, at)
 				append(stands, straight_stand(fmt.aprintf("%d", len(stands) + 1), at - in_ * SHORT_LEAD * scale, at))
@@ -359,7 +359,7 @@ usual_windsock :: proc(airport: airports.Airport, shapes: []airports.Shape, piec
 	for s, i in shapes { if longest < 0 || s.length > shapes[longest].length { longest = i } }
 	if longest < 0 { return }
 	s := shapes[longest]
-	// Pilots look for it on their left, close to where they land.
+	// Left side as seen on approach, near the threshold.
 	for along in ([4]f64{150, 250, 350, 80}) {
 		for across in ([4]f64{-35, 35, -55, 55}) {
 			at = airports.from_runway(s, {min(along, s.length / 2), across + math.sign(across) * s.half_width})

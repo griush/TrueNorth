@@ -1,36 +1,33 @@
 package flight
 
 /*
-The forces of the air on a piece of wing.
+Aerodynamic forces on a blade element.
 
-Wind tunnels show that the force on a wing is
+The force on an airfoil is
 
 	force = coefficient * dynamic_pressure * wing_area
 	dynamic_pressure = 1/2 * density * airspeed²
 
-so twice as fast is four times the force. All that is special about a wing's shape is in the coefficient,
-a number without units. There is one for lift and one for drag, and they depend on the angle of attack.
+The dimensionless lift and drag coefficients describe the airfoil, and are functions of the angle of attack.
 */
 
 import "core:math"
 import "core:math/linalg"
 
-// How far beyond `stall_angle` the wing is fully stalled.
+// Range beyond `stall_angle` over which separation progresses to a full stall.
 STALL_TRANSITION :: 5.0 * math.RAD_PER_DEG
 
 /*
-From 0, the air follows the wing, to 1, fully stalled: the angle is so steep that the air lets go of it.
-The same limit applies upside down, with negative angles.
+Degree of flow separation, from 0 (attached) to 1 (fully stalled). Symmetric for negative angles.
 */
 stall_amount :: proc(section: Section, angle_of_attack: f64) -> f64 {
 	return math.smoothstep(section.stall_angle, section.stall_angle + STALL_TRANSITION, abs(angle_of_attack))
 }
 
 /*
-Lift coefficient, for any angle of attack from -pi to pi.
+Lift coefficient, for angles of attack from -pi to pi.
 
-Normally lift grows in a straight line with the angle. A stalled wing acts like a flat plate instead,
-which sin(2 * angle) approximates: much less lift, and none at all at 90 degrees.
+Linear while the flow is attached. In post-stall it approaches the flat plate approximation sin(2 * angle).
 */
 lift_coefficient :: proc(section: Section, angle_of_attack: f64) -> f64 {
 	attached := (angle_of_attack - section.zero_lift_angle) * section.lift_slope
@@ -39,26 +36,24 @@ lift_coefficient :: proc(section: Section, angle_of_attack: f64) -> f64 {
 }
 
 /*
-Drag coefficient. `lift` is the lift coefficient at that angle.
+Drag coefficient. `lift` is the lift coefficient at the same angle.
 
-The shape of the wing always costs `zero_lift_drag`, and making lift a bit more. A stalled wing is a plate standing in
-the wind instead, approximated by 2 * sin²(angle).
+Attached flow has profile drag: `zero_lift_drag` plus a term quadratic in lift. In post-stall it approaches the flat plate approximation 2 * sin²(angle).
 
-This is not all the drag that lift costs. The rest, "induced drag", comes from how the whole wing moves the air: see
-vortices.odin.
+Induced drag is not included, as it results from the downwash, see vortices.odin.
 */
 drag_coefficient :: proc(section: Section, angle_of_attack, lift: f64) -> f64 {
 	stalled := 2 * math.sin(angle_of_attack) * math.sin(angle_of_attack)
 	return math.lerp(section.lift_drag * lift * lift, stalled, stall_amount(section, angle_of_attack)) + section.zero_lift_drag
 }
 
-// What the air sees of a strip.
+// Airfoil parameters of a strip.
 Section :: struct {
-	lift_slope:      f64, // lift coefficient gained per radian of angle of attack
-	zero_lift_angle: f64, // angle of attack without any lift
-	stall_angle:     f64, // angle of attack where the air lets go of the wing
-	zero_lift_drag:  f64, // drag coefficient without any lift
-	lift_drag:       f64, // what lift adds to it, multiplied by the lift coefficient squared
+	lift_slope:      f64, // 1/rad
+	zero_lift_angle: f64, // angle of attack at zero lift
+	stall_angle:     f64, // critical angle of attack
+	zero_lift_drag:  f64, // CD0
+	lift_drag:       f64, // coefficient of CL² in the profile drag
 	pitching_moment: f64,
 }
 
@@ -75,17 +70,17 @@ section_make :: proc(profile: Profile) -> Section {
 
 Strip_Force :: struct {
 	lift, drag:      [3]f64, // N, in body axes
-	torque:          [3]f64, // Nm, in body axes, around the strip's own position
+	torque:          [3]f64, // Nm, in body axes, about the aerodynamic center of the strip
 	angle_of_attack: f64,
 	stall:           f64,    // 0 to 1
-	circulation:     f64,    // m²/s, how much air goes around it. See vortices.odin.
+	circulation:     f64,    // m²/s, bound circulation, see vortices.odin
 }
 
 /*
-The force on one strip. `velocity` is how it moves through the air around it, in body axes. `surface` is the angle
-of its control surface, positive if the back goes down.
+Force on one strip. `velocity` is its velocity relative to the local air, in body axes. `surface` is the control surface deflection, positive for
+trailing edge down.
 
-Only air that flows from front to back, or through the wing, makes lift. What flows along it does nothing.
+Only the velocity components in the plane of the airfoil contribute. Spanwise flow is ignored.
 */
 strip_force :: proc(strip: Strip, velocity: [3]f64, surface, density: f64) -> (f: Strip_Force) {
 	forward := linalg.dot(velocity, strip.forward)
@@ -95,8 +90,8 @@ strip_force :: proc(strip: Strip, velocity: [3]f64, surface, density: f64) -> (f
 
 	angle   := math.atan2(-normal, forward)
 	section := strip.section
-	// Bending the back down is like turning the strip up. That also makes it stall a bit earlier.
-	// The more it bends, the less the air follows: this flattens out towards FOLLOWS. A slot keeps the air from stalling.
+	// Deflection is equivalent to a change of the angle of attack, with a slight reduction of the stall angle. Effectiveness decreases with
+	// deflection due to separation, and saturates at FOLLOWS. Slotted surfaces delay separation.
 	FOLLOWS :: 40.0 * math.RAD_PER_DEG
 	bent   := math.copy_sign(FOLLOWS * (1 - math.exp(-abs(surface) / FOLLOWS)), surface)
 	turned := bent * strip.surface_lift
@@ -108,14 +103,14 @@ strip_force :: proc(strip: Strip, velocity: [3]f64, surface, density: f64) -> (f
 	drag := drag_coefficient(section, angle, lift)
 	base := 0.5 * density * speed * speed * strip.area
 
-	// Drag points against the movement, and lift is at a right angle to it.
+	// Drag is opposite to the velocity, and lift is perpendicular to it.
 	f.lift = (strip.normal * forward - strip.forward * normal) / speed * lift * base
 	f.drag = -(strip.forward * forward + strip.normal * normal) / speed * drag * base
 	f.circulation = 0.5 * speed * strip.chord * lift
 	f.angle_of_attack = angle
 	f.stall = stall_amount(section, angle)
 
-	// The force of a stalled strip acts in its middle instead of at a quarter, which turns the front down.
+	// In post-stall the center of pressure moves from quarter chord to mid-chord, which causes a nose-down moment.
 	attached := section.pitching_moment + strip.surface_moment * bent
 	stalled  := -0.25 * (lift * math.cos(angle) + drag * math.sin(angle))
 	f.torque = linalg.cross(strip.forward, strip.normal) * math.lerp(attached, stalled, f.stall) * base * strip.chord

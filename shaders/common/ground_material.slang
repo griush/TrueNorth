@@ -5,27 +5,26 @@ import bindless;
 import numbers;
 
 /*
-What the ground is made of, up close. See tools/terrain/materials.odin.
+Close-range terrain materials. See generator/materials.odin.
 
-A texture of 2 m that repeats looks like a floor of tiles from a plane, and further away it's only its average color. So we never look at it
-from far: when its pixels would get smaller than those of the screen, we use a version that is 4 times as large, and then 16 times...
-Stones become rocks, and there is always detail of the size that you can see. Most materials look alike at every scale, as nature does.
+A texture of 2 m has visible repetition at a distance, and converges to its mean color. The texture scale is therefore increased in steps of 4 with the
+pixel footprint, which provides constant detail in screen space. This relies on the approximate self-similarity of natural materials.
 */
 
 // As in materials.odin.
 public static const uint GRASSES = 0, SHRUBS = 1, ROCKS = 2, SOIL = 3, STONES = 4, SAND = 5, SNOWY = 6, ASPHALTS = 7;
-public static const uint ASPHALT_NEW = 8; // and then worn and old, see asphalt.slang
+public static const uint ASPHALT_NEW = 8; // followed by worn and old, see asphalt.slang
 
 public struct Ground_Sample {
-	public float3 color;  // compared to its average: 1 is the same
-	public float2 slope;  // of its bumps, along both directions of the texture
+	public float3 color;  // relative to the mean, 1 is neutral
+	public float2 slope;  // normal map slope along both texture axes
 	public float  height; // 0 to 1
 };
 
 /*
-	origin: where the tile starts, a whole number of quads of 19 m
-	at:     place in the tile, in the same quads
-	dx, dy: how much that changes to the next pixel
+	origin: tile origin, in whole quads of 19 m
+	at:     position in the tile, in the same quads
+	dx, dy: its screen-space derivatives
 */
 Ground_Sample sample_size(Frame_Constants *f, Material m, int2 origin, float2 at, float2 dx, float2 dy, float larger) {
 	const float PIXELS = 1024;
@@ -36,15 +35,15 @@ Ground_Sample sample_size(Frame_Constants *f, Material m, int2 origin, float2 at
 
 	Ground_Sample s;
 	s.color  = color.rgb / m.average;
-	s.slope  = normal / max(sqrt(saturate(1 - dot(normal, normal))), 0.35) * float2(1, -1); // rows go down, and the normal map counts up
+	s.slope  = normal / max(sqrt(saturate(1 - dot(normal, normal))), 0.35) * float2(1, -1); // texture rows run downwards, while the normal map uses y up
 	s.height = color.a;
 	return s;
 }
 
 public Ground_Sample sample_material(Frame_Constants *f, uint material, int2 origin, float2 at, float2 dx, float2 dy) {
 	Material m     = f->materials[material];
-	float    pixel = min(length(dx), length(dy)) * m.repeats * 1024; // of the texture, for one of the screen
-	float    seen  = saturate(2 - pixel * exp2(-2 * m.largest) / 24); // even the largest size is only its average color from very far away
+	float    pixel = min(length(dx), length(dy)) * m.repeats * 1024; // pixel footprint in texels
+	float    seen  = saturate(2 - pixel * exp2(-2 * m.largest) / 24); // fades to the mean color beyond the largest scale
 	if (seen == 0) return { 1, 0, 0.5 };
 	float    size  = clamp(log2(max(pixel, 1)) / 2, 0, m.largest);
 	float    small = floor(size);
@@ -71,23 +70,23 @@ float random(int3 at) {
 }
 
 public struct Field {
-	public float kind;    // a random number from 0 to 1, the same in the whole field
-	public float shade;   // another
-	public float edge;    // how much of this pixel is the hedge around it
+	public float kind;    // random number from 0 to 1, constant per field
+	public float shade;   // second random number
+	public float edge;    // hedge coverage at the boundary
 	public float visible; // 0 when fields are smaller than a pixel
-	public float track;   // how much is a track of the tractor
+	public float track;   // tractor track coverage
 };
 
 /*
-Farmland, as nobody has a map of all fields. Around random points there are areas of about 600 m where all fields go in the same direction, and
-each of those has rows of fields of different sizes. `at` is in quads of 19 m, from the start of `UNIT_PERIOD`.
+Procedural farmland. Voronoi cells of about 600 m have a common field orientation, and contain rows of fields of varying size. `at` is in quads of
+19 m, relative to the origin of `UNIT_PERIOD`.
 */
 public Field field_at(int2 origin, float2 at, float2 bend, float pixel) {
 	const int AREA = 32, PERIOD = 4096;
 	Field field = { 0.5, 0.5, 0, saturate(2 - pixel / 2), 0 };
 	if (field.visible == 0) return field;
 
-	// The nearest point, and how much further the second one is.
+	// Distance to the nearest cell center, and the difference to the second nearest.
 	float2 p       = (at + bend) / AREA + float2(origin % AREA) / AREA;
 	int2   cell    = int2(floor(p));
 	int2   corner  = origin / AREA;

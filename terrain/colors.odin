@@ -1,17 +1,15 @@
 package terrain
 
 /*
-What the land looks like from space, without snow. One image of the whole Earth: x goes from longitude -180 to
-180, and y from the north pole to the south pole, which makes a pixel 7.4 km at the equator.
+Global land albedo without snow, in equirectangular projection: x is longitude from -180 to 180, and y is latitude from north to south. The
+resolution is 7.4 km at the equator.
 
-It has all its "mipmaps": the same image at half the size, at a quarter, and so on, for seeing it from far away.
-They are one after another, the largest first, in the BC1 format that graphics cards read directly: every block
-of 4 x 4 pixels takes 8 bytes.
+Stored as BC1 with the full mip chain, largest level first: 8 bytes per block of 4 x 4 texels.
 */
 WORLD_COLORS_SIZE :: [2]int{5400, 2700}
-WORLD_COLORS_MIPS :: 13 // until 1 x 1
+WORLD_COLORS_MIPS :: 13 // down to 1 x 1
 
-WORLD_COLORS_NOTICE :: `Colors of the land: Blue Marble Next Generation by NASA Earth Observatory (Reto Stöckli, NASA/GSFC), changed.`
+WORLD_COLORS_NOTICE :: `Global surface albedo: Blue Marble Next Generation by NASA Earth Observatory (Reto Stöckli, NASA/GSFC), modified.`
 
 world_colors_size :: proc(mipmap: int) -> [2]int {
 	return {max(WORLD_COLORS_SIZE.x >> uint(mipmap), 1), max(WORLD_COLORS_SIZE.y >> uint(mipmap), 1)}
@@ -36,12 +34,12 @@ world_colors_decompress :: proc(compressed: []u8, allocator := context.allocator
 }
 
 /*
-How much light cities send up at night, in the same format: 1 is the middle of a large city. A pixel is 3 km at the equator.
+Upward radiance of artificial light at night, in the same format, normalized to the center of a large city. The resolution is 3 km at the equator.
 */
 WORLD_LIGHTS_SIZE :: [2]int{13500, 6750}
 WORLD_LIGHTS_MIPS :: 14
 
-WORLD_LIGHTS_NOTICE :: `Lights of cities: Black Marble 2016 by NASA Earth Observatory (Joshua Stevens, data by Miguel Román, NASA/GSFC), changed.`
+WORLD_LIGHTS_NOTICE :: `Global night lights: Black Marble 2016 by NASA Earth Observatory (Joshua Stevens, data by Miguel Román, NASA/GSFC), modified.`
 
 world_lights_size :: proc(mipmap: int) -> [2]int {
 	return {max(WORLD_LIGHTS_SIZE.x >> uint(mipmap), 1), max(WORLD_LIGHTS_SIZE.y >> uint(mipmap), 1)}
@@ -61,21 +59,20 @@ world_lights_decompress :: proc(compressed: []u8, allocator := context.allocator
 }
 
 /*
-The colors of a tile in a region, from satellites too, but with a pixel for every height. Pixel (0, 0) is sample (-1, -1). The size is a whole
-number of blocks, so there are two more than needed on the other side.
+Satellite albedo of a region tile, with one texel per height sample. Texel (0, 0) corresponds to sample (-1, -1). The size is rounded up to whole
+BC blocks, which adds two texels on the opposite sides.
 
-The game has its own materials for forests, fields and so on, and only lets these colors change them a little, over large areas. A photo of
-the ground looks like a photo, and not like the ground. So for that, tiles up to SOFT_COLORS_LEVEL are enough. More detailed ones only have
-colors when there are towns, as those have streets and roofs that we know nothing else about.
+It only modulates the procedural ground materials at low frequencies, as imagery contains baked lighting. Tiles up to SOFT_COLORS_LEVEL are
+sufficient for this. Finer tiles only store albedo in urban areas, where streets and roofs have no other data source.
 
-They are how much light the ground reflects, times TILE_COLORS_SCALE: land is darker than you'd think, and this uses more of the few
-steps that BC1 has. Blocks without data, such as the sea, are all 0, which is black.
+Values are linear reflectance times TILE_COLORS_SCALE, as land albedo is low and BC1 precision is limited. Blocks without data, such as the sea, are
+all 0.
 */
 Tile_Colors :: [TILE_COLORS_SIZE * TILE_COLORS_SIZE / 2]u8
 
 TILE_COLORS_SIZE  :: SAMPLES + 3
 TILE_COLORS_SCALE :: 2
-SOFT_COLORS_LEVEL :: 9 // 76 m for a pixel
+SOFT_COLORS_LEVEL :: 9 // 76 m per texel
 
 @(require_results)
 tile_colors_compress :: proc(colors: ^Tile_Colors, allocator := context.allocator) -> (compressed: []u8, err: Error) {

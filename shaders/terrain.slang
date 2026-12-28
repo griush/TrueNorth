@@ -1,5 +1,5 @@
 /*
-One tile of terrain. The game writes heights to a buffer, and the vertex shader makes the surface out of them.
+Terrain tiles. Vertices are generated in the vertex shader from a height buffer.
 */
 import numbers;
 import frame;
@@ -18,39 +18,39 @@ import lamps;
 struct Terrain_Constants {
 	Frame_Constants *frame;
 	Terrain_Tile    *tile;
-	float3           center; // relative to the camera
-	float            switch_distance; // closer than this, `parent` is replaced by this tile and its 3 neighbors
+	float3           center; // camera-relative
+	float            switch_distance; // distance below which `parent` is replaced by its 4 children, including this tile
 	Terrain_Tile    *parent;
-	int2             corner; // of this tile in the parent, in our quads
-	int2             origin; // where this tile starts, in quads of 19 m. See UNIT_LEVEL in ground.odin.
-	float            quad;   // how many of those each of our quads is
+	int2             corner; // of this tile in the parent, in quads of this tile
+	int2             origin; // tile origin, in quads of 19 m. See UNIT_LEVEL in ground.odin.
+	float            quad;   // size of a quad of this tile, in quads of 19 m
 	float            soft_scale;
-	float2           soft_colors; // where the soft colors of this tile start in `tile_colors`, as in Terrain_Tile
-	float2           real_colors; // and those with details
-	float            real_scale;  // also for the roads
+	float2           soft_colors; // offset of the low-resolution albedo in `tile_colors`, as in Terrain_Tile
+	float2           real_colors; // offset of the high-resolution albedo
+	float            real_scale;  // scale to the tile that contains it, also for the roads
 	float2           road_corner;
-	Road_Tile       *roads;       // null if there are none
+	Road_Tile       *roads;       // or null
 };
 [[vk::push_constant]] ConstantBuffer<Terrain_Constants> constants;
 
 struct Varyings {
 	float4 position : SV_Position;
-	float3 relative : RELATIVE; // to the camera
+	float3 relative : RELATIVE; // camera-relative
 	float3 normal   : NORMAL;
 	float3 up       : UP;
 	float  height   : HEIGHT;
-	float2 at       : AT;       // in the tile, from 0 to QUADS
+	float2 at       : AT;       // position in the tile, 0 to QUADS
 	float  detail   : DETAIL;
-	float  shore    : SHORE;    // meters to the coast, negative in the sea
-	float3 axis_x   : AXIS_X;   // where `at` goes, level with the ground
+	float  shore    : SHORE;    // m, signed distance to the coastline, negative in the sea
+	float3 axis_x   : AXIS_X;   // horizontal directions of `at`
 	float3 axis_y   : AXIS_Y;
-	float  change   : CHANGE;   // from 0 to 1, how much it looks like the parent
-	float  cliff    : CLIFF;    // from 0 at a beach to 1 at a coast of rock
+	float  change   : CHANGE;   // geomorphing factor towards the parent, 0 to 1
+	float  cliff    : CLIFF;    // 0 at beaches to 1 at rocky coasts
 };
 
 /*
-Nobody measured the bottom of the sea for us, so it depends on how far the coast is, and on what that looks like: next to a beach the water
-slowly gets deeper, and next to a cliff it's a few meters deep at once. Below 11 m you can't see it anyway.
+Bathymetry is not available, so the depth is estimated from the distance to the coast and the coast type: gradual at beaches, and several meters
+immediately at cliffs. The bottom is not visible below 11 m.
 */
 float depth_at(float shore, float cliff) {
 	float offshore = max(-shore, 0);
@@ -58,8 +58,8 @@ float depth_at(float shore, float cliff) {
 }
 
 /*
-The shape of the bottom. Where the coast is steep, the bottom next to it must be too, or the terrain would come out of the water at the
-wrong place. That is only about triangles, so don't use this for the color of the water: it would show dark holes.
+Geometry of the sea floor. At steep coasts it must be steep as well, as the terrain would otherwise intersect the water surface at the wrong position.
+Only for the mesh: for shading, it would result in dark artifacts.
 */
 float bottom_at(Terrain_Tile *tile, int2 at, float shore, float cliff) {
 	float depth = depth_at(shore, cliff);
@@ -78,7 +78,7 @@ float bottom_at(Terrain_Tile *tile, int2 at, float shore, float cliff) {
 	return -min(depth, 13);
 }
 
-// The height of the parent at our place `at`. It has half of our points, so the others are in the middle of 2 or 4 of its.
+// Height of the parent at `at`. It has half of the sample density, so the other samples are interpolated from 2 or 4 of its samples.
 float parent_height(int2 at, float otherwise) {
 	at += constants.corner;
 	int2 a = at >> 1, b = (at + 1) >> 1;
@@ -89,14 +89,14 @@ float parent_height(int2 at, float otherwise) {
 Varyings terrain_vertex(uint index, bool below_water) {
 	Terrain_Tile *tile = constants.tile;
 
-	// After the vertices of the surface come those of the skirt.
+	// The surface vertices are followed by those of the skirt.
 	bool is_skirt = index >= SAMPLES * SAMPLES;
 	if (is_skirt) { index -= SAMPLES * SAMPLES; }
 	int2 at = int2(index % SAMPLES, index / SAMPLES);
 
 	Varyings output;
 	if (sample(tile, at) == NO_DATA) {
-		// The GPU skips triangles with a vertex that is not a number.
+		// Triangles with NaN vertices are discarded by the rasterizer.
 		output          = (Varyings)0;
 		output.position = asfloat(0x7FC00000);
 		return output;
@@ -109,9 +109,9 @@ Varyings terrain_vertex(uint index, bool below_water) {
 	float cliff  = cliff_at(tile, at);
 	float drop   = is_skirt ? tile->skirt : 0;
 
-	// How the surface moves for one step in x and y. The normal is at right angles to both.
+	// Tangents along x and y. The normal is their cross product.
 	float3 step_x = place.step_x, step_y = place.step_y;
-	// Those are straight lines between the points. Without this, light would show the cells on large, curved tiles.
+	// Corrects the linear interpolation between reference positions, which would be visible in the shading of large, curved tiles.
 	step_x -= up * dot(step_x, up);
 	step_y -= up * dot(step_y, up);
 	output.axis_x = step_x / tile->spacing;
@@ -120,7 +120,7 @@ Varyings terrain_vertex(uint index, bool below_water) {
 	slope.x = (height_or(tile, at + int2(1, 0), height) - height_or(tile, at - int2(1, 0), height)) / 2;
 	slope.y = (height_or(tile, at + int2(0, 1), height) - height_or(tile, at - int2(0, 1), height)) / 2;
 
-	// Become like the parent before it takes our place, or mountains would jump.
+	// Geomorphing towards the parent before the LOD switch, to prevent popping.
 	float change = smoothstep(0.7, 1, length(constants.center + place.position) / constants.switch_distance);
 	if (change > 0) {
 		float  h = parent_height(at, height);
@@ -157,42 +157,42 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) { return terrain_vertex(ind
 
 uint cover_type(int2 at) { return cover_type(constants.tile, at); }
 
-// The color that satellites see, at a place in the texture with those of all tiles. See Tile_Colors in terrain/colors.odin.
+// Satellite albedo from the tile atlas. See Tile_Colors in terrain/colors.odin.
 float3 tile_color(Frame_Constants *f, float2 at) {
 	const float2 SIZE = 260 * 32; // as in ground.odin
 	return sample_texture_mipmap(f->tile_colors, Sampler.Linear_Clamp, (at + BORDER + 0.5) / SIZE, 0).rgb / 2;
 }
 
-// Without details, but everywhere in a region. `far` is that of the land around it.
+// Low resolution, available in the entire region. `far` is the global albedo.
 float3 soft_color(Frame_Constants *f, Varyings input, float3 far) {
 	if (constants.soft_colors.x < 0) return far;
 	float3 color = tile_color(f, constants.soft_colors + input.at * constants.soft_scale);
-	return lerp(far, color, input.detail * saturate(dot(color, 1) * 200)); // black means that there is no data
+	return lerp(far, color, input.detail * saturate(dot(color, 1) * 200)); // black marks missing data
 }
 
-// With details, but only around towns. Elsewhere it's `soft`.
+// High resolution, only around urban areas. Falls back to `soft`.
 float3 real_color(Frame_Constants *f, Varyings input, float3 soft) {
 	Terrain_Tile *parent = constants.parent;
 	if (constants.real_colors.x < 0) return soft;
 	float3 color = tile_color(f, constants.real_colors + input.at * constants.real_scale);
-	if (input.change > 0 && constants.real_scale == 1) { // otherwise the parent has the same
+	if (input.change > 0 && constants.real_scale == 1) { // otherwise the parent uses the same data
 		color = lerp(color, parent->colors.x >= 0 ? tile_color(f, parent->colors + (input.at + constants.corner) / 2) : soft, input.change);
 	}
 	return lerp(soft, color, input.detail * saturate(dot(color, 1) * 200));
 }
 
 /*
-What is on the ground here: the 4 closest points, and how much each counts.
+Land cover at this position: the 4 nearest samples with their weights.
 
-Points are 10 m apart or more, and up close you would see squares. So we look up a place that is a few meters off, by
-an amount that changes smoothly: borders between types become wavy, like in nature.
+Samples have a spacing of 10 m or more, which would be visible as squares up close. The lookup position is therefore perturbed by smooth noise, which
+results in irregular boundaries.
 
-From far away a pixel covers many points, and picking the closest would flicker. There we take 4 spread over the pixel.
+At a distance the footprint covers many samples, so 4 samples distributed over it are used, to prevent aliasing.
 */
 Ground_Cover cover_at(Frame_Constants *f, Varyings input, float2 dx, float2 dy) {
 	float2 wave = float2(ground_noise(f, input.relative, 32), ground_noise(f, input.relative + float3(911, 353, 677), 32));
 	float2 p    = input.at * 2 + wave * 0.7;
-	float  size = max(length(dx), length(dy)); // how many points a pixel covers
+	float  size = max(length(dx), length(dy)); // footprint in samples
 	int2   a    = int2(floor(p));
 	float2 t    = p - a;
 
@@ -208,7 +208,7 @@ Ground_Cover cover_at(Frame_Constants *f, Varyings input, float2 dx, float2 dy) 
 	cover.types   = uint4(cover_type(a), cover_type(a + int2(1, 0)), cover_type(a + int2(0, 1)), cover_type(a + int2(1, 1)));
 	cover.amounts = float4((1 - t.x) * (1 - t.y), t.x * (1 - t.y), (1 - t.x) * t.y, t.x * t.y);
 
-	// Make the type that has most count for more: a forest ends within a few meters, and does not fade out over 10.
+	// Increases the weight of the dominant class, for transitions of a few meters.
 	float4 together;
 	for (int i = 0; i < 4; i++) { together[i] = dot(cover.amounts, float4(cover.types == cover.types[i])); }
 	cover.amounts *= together * together;
@@ -216,9 +216,10 @@ Ground_Cover cover_at(Frame_Constants *f, Varyings input, float2 dx, float2 dy) 
 	return cover;
 }
 
-// Lamps at random places, one in each square of this many quads, or less where a place isn't as `bright` as a city. That is also the average.
+// Procedural lamps at random positions, one per cell of this many quads, or fewer where `bright` is below that of a city. The value is also the mean
+// brightness.
 float3 lamps_in_squares(float2 at, float size, uint seed, float bright) {
-	const float WIDTH = 0.065; // of the light around each, compared to the square
+	const float WIDTH = 0.065; // radius of the light relative to the cell
 	at /= size;
 	float2 square = floor(at);
 	uint3  v      = uint3(int3(int2(square), int(seed))) * 1664525u + 1013904223u; // PCG, as in air.slang
@@ -230,23 +231,23 @@ float3 lamps_in_squares(float2 at, float size, uint seed, float bright) {
 	float  strong = frac(random.z * 16), square_ = strong * strong;
 	float  part   = saturate(bright * 1.5);
 	if (frac(random.z * 256) >= part) return 0;
-	float  light  = bright / part * exp(-dot(from, from) / (2 * WIDTH * WIDTH)) / (2 * PI * WIDTH * WIDTH) * 5 * square_ * square_; // a few give most of the light
+	float  light  = bright / part * exp(-dot(from, from) / (2 * WIDTH * WIDTH)) / (2 * PI * WIDTH * WIDTH) * 5 * square_ * square_; // a small number of lamps provides most of the light
 	return light * lerp(CITY_COLOR, random.z < 0.3 ? ORANGE_LAMP : WHITE_LAMP, 0.8);
 }
 
-// Two of those that are turned, or you would see the squares.
+// Two rotated layers, to hide the grid.
 float3 lamps_of_size(float2 at, float size, float bright) {
 	const float2 TURN = float2(0.8, 0.6);
 	float2 turned = float2(dot(at, TURN), dot(at, float2(-TURN.y, TURN.x)));
 	return (lamps_in_squares(at, size, 1, bright) + lamps_in_squares(turned, size * 0.77, 2, bright)) / 2;
 }
 
-// From further away one lamp stands for 4, 16 and so on, so they never get smaller than a pixel and don't flicker. `pixel` is in m.
+// At a distance, each lamp represents 4, 16 and so on, which keeps their size above a pixel and prevents flicker. `pixel` is in m.
 float3 made_up_lamps(Ground_Place on, float pixel, float bright) {
 	if (bright < 0.01) return 0;
 	const float NEAREST = 3; // quads of 19 m
 	float larger = max(log2(pixel * 9 / (19 * NEAREST)), 0);
-	if (larger > 6) return CITY_COLOR * bright; // the satellite sees more than we could make up
+	if (larger > 6) return CITY_COLOR * bright; // the night lights map has a sufficient resolution
 	float2 at    = float2(on.origin) + on.at;
 	float  size  = NEAREST * exp2(floor(larger));
 	float3 light = lerp(lamps_of_size(at, size, bright), lamps_of_size(at, size * 2, bright), frac(larger));
@@ -254,17 +255,17 @@ float3 made_up_lamps(Ground_Place on, float pixel, float bright) {
 }
 
 float3 wet_rock() { return float3(0.06, 0.057, 0.05); }
-static const float WET = 0.45; // how much light wet sand reflects, compared to dry sand
+static const float WET = 0.45; // albedo of wet sand relative to dry sand
 
 [shader("fragment")]
 float4 fragment_main(Varyings input) : SV_Target {
 	Frame_Constants *f = constants.frame;
 	Sea_Point point = sea_point(f, input.relative);
 	float4    light;
-	float2    dx = ddx(input.at) * 2, dy = ddy(input.at) * 2; // here, for the same reason as `sea_point`
+	float2    dx = ddx(input.at) * 2, dy = ddy(input.at) * 2; // unconditional, for the same reason as in `sea_point`
 
-	// Where we look through the surface of the sea. We see its bottom further away.
-	bool   is_sea  = input.shore < 0 && input.height < 0.3; // the triangles of a cliff don't end exactly at the coast
+	// Refraction at the sea surface is approximated by extending the ray to the bottom.
+	bool   is_sea  = input.shore < 0 && input.height < 0.3; // cliff triangles don't end exactly at the coastline
 	float  through = is_sea ? hit_sea(f, input.relative) : -1;
 	float3 surface = input.relative * (through > 0 ? min(through, 1) : 1);
 	float2 place   = water_place(f, surface);
@@ -298,7 +299,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 		on.patches  = ground_noise(f, input.relative, 1024);
 		float3 color = ground_color(f, on, far, soft, real_color(f, input, soft), snow_line(f, point.map), cover, normal, water);
 
-		// Sand next to the sea, darker where waves make it wet. Not in harbors.
+		// Beach sand, with a lower albedo in the swash zone. Omitted in harbors.
 		float town  = dot(cover.amounts, float4(cover.types == TOWN));
 		float beach = smoothstep(16, 5, input.shore) * smoothstep(4, 1.5, input.height) * (1 - smoothstep(0.15, 0.35, slope)) * input.detail * (1 - town) * (1 - input.cliff);
 		if (beach > 0) {
@@ -306,20 +307,20 @@ float4 fragment_main(Varyings input) : SV_Target {
 			color = lerp(color, sand() * s.color * lerp(WET, 1, smoothstep(1, 6, input.shore)), beach);
 			water *= 1 - beach;
 		}
-		// Waves keep the foot of a cliff wet.
+		// Wet rock at the base of cliffs.
 		color *= lerp(1, 0.5, smoothstep(1.6, 0.4, input.height) * smoothstep(12, 6, input.shore) * input.cliff);
 
 		Surface surface = { color, normal, 1, 0 };
 		if (constants.roads != nullptr) {
-			float size = constants.real_scale / constants.quad; // `on` counts in quads of 19 m
+			float size = constants.real_scale / constants.quad; // `on` uses quads of 19 m
 			Paved_Here paved = paved_at(constants.roads, constants.road_corner + input.at * constants.real_scale, on.dx * size, on.dy * size, constants.real_scale == 1 ? input.change : 0);
 			add_roads(f, paved, normalize(input.normal), on, surface, water, town);
 		}
 		light = surface_light(f, surface, input.relative);
-		// Where we have no streets, there are only the lights that a satellite saw. Up close those are too blurry, so we make up lamps.
+		// Without road data, only the night lights map is available. Up close its resolution is insufficient, so procedural lamps are added.
 		float dark = lamps_on(f, on.up, 0.5);
-		dark *= lerp(1, lamps_end(f, length(input.relative)), input.detail); // in a region, only behind the last real lamps
-		dark *= smoothstep(0.2, 0.08, slope); // its pixels are 3 km wide, so the lights of a valley reach up the mountains around it
+		dark *= lerp(1, lamps_end(f, length(input.relative)), input.detail); // inside a region, only beyond the range of individual lamps
+		dark *= smoothstep(0.2, 0.08, slope); // at a resolution of 3 km, valley lights extend to the surrounding slopes
 		if (dark > 0) {
 			float3 cities = made_up_lamps(on, point.size, satellite_lights(f, point)) * (CITY_LIGHT / PI) * dark;
 			light.a   *= dot(light.rgb, 1) / max(dot(light.rgb + cities, 1), 1e-20);
@@ -330,10 +331,10 @@ float4 fragment_main(Varyings input) : SV_Target {
 			light = lerp(light, float4(water_light(f, input.relative, below, place, place_x, place_y, 0.35, 0, pixel), 0), water);
 		}
 	} else {
-		float3 bottom = sand() * lerp(WET, 1, smoothstep(0, -15, input.shore)); // the same as on land, where waves slide back over it
+		float3 bottom = sand() * lerp(WET, 1, smoothstep(0, -15, input.shore)); // consistent with the wet sand on land
 		bottom = lerp(bottom, wet_rock(), input.cliff);
 		light = float4(light_below(f, surface, depth_at(input.shore, input.cliff), bottom, true, point), 0);
-		// Further than the surface with real waves (sea_surface.slang), we draw everything here.
+		// Beyond the extent of the displaced mesh (sea_surface.slang), all water components are shaded here.
 		if (length(place) > f->sea->reach) {
 			float foam = surf(f, surface, -input.shore, 1, input.cliff, pixel);
 			light.rgb = water_light(f, surface, light.rgb, place, place_x, place_y, 1, foam, pixel);
@@ -343,10 +344,10 @@ float4 fragment_main(Varyings input) : SV_Target {
 	return stored(f, through_air(air_until(f, input.relative), light));
 }
 
-// For shadows: how high it is, seen from above. See shadows.odin.
+// Top-view height map for shadows, see shadows.odin.
 struct Height_Varyings {
 	float4 position : SV_Position;
-	float2 height   : HEIGHT;   // and how far the coast is
+	float2 height   : HEIGHT;   // and signed distance to the coastline
 };
 
 [shader("vertex")]

@@ -1,13 +1,11 @@
 /*
-How the surface of the Earth is divided in square tiles, and how their heights are stored in files.
-Used by the game, and by the generator in tools/terrain.
+Tiling scheme of the Earth's surface, and storage of heights. Shared by the game and the generator (generator/, `fsim terrain`).
 
-A map can't cover a sphere without squeezing something: with a grid of latitude and longitude, tiles near the
-poles become slivers. So we start with a cube, divide its faces, and blow it up to the shape of the Earth.
-This "cube-sphere" has no poles, and its largest tiles are only about 1.4 times as wide as the smallest.
+A latitude/longitude grid has singularities at the poles. Instead, this is a quadtree on a cube sphere: the faces of a cube are subdivided and projected
+onto the ellipsoid. The widths of the largest and smallest tiles of a level differ by a factor of only 1.4.
 
-Level 0 is a whole face, 10,000 km wide. Each next level divides every tile in 4, which makes a "quadtree".
-All tiles have the same number of heights, so a level more is twice as much detail.
+Level 0 is a whole face, 10,000 km wide, and each level subdivides every tile into 4. All tiles have the same number of samples, so resolution doubles
+with each level.
 */
 package terrain
 
@@ -16,18 +14,18 @@ import "core:math"
 import "core:math/linalg"
 
 QUADS   :: 256       // per side of a tile
-SAMPLES :: QUADS + 1 // the last row and column are the same as the first ones of the next tile
+SAMPLES :: QUADS + 1 // the last row and column are shared with the adjacent tile
 
-// There is one more sample around the tile, to know the slope at its edges without needing its neighbors.
+// A border of one sample, for normals at tile edges without access to the neighbors.
 BORDER :: 1
 STRIDE :: SAMPLES + 2 * BORDER
 
-MAX_LEVEL :: 20 // 4 cm between samples. More than enough, and everything still fits in a u32.
+MAX_LEVEL :: 20 // sample spacing of 4 cm. Coordinates fit in a u32.
 
-// The game comes with the whole Earth up to this level, with a height every 5 km. Regions start after it.
+// Levels of the global terrain, up to a sample spacing of 5 km. Regions contain the levels above.
 WORLD_MAX_LEVEL :: 3
 
-// Named after the axis in the middle of the face, as in package earth. Europe and Africa are on Positive_X.
+// Named after the axis at the center of the face, as in package earth. Europe and Africa are on Positive_X.
 Face :: enum u8 {
 	Positive_X,
 	Negative_X,
@@ -40,7 +38,7 @@ Face :: enum u8 {
 Tile :: struct {
 	face:  Face,
 	level: u8,
-	x, y:  u32, // from 0 to 2^level - 1
+	x, y:  u32, // 0 to 2^level - 1
 }
 
 Face_Axes :: struct {
@@ -58,28 +56,28 @@ FACE_AXES := [Face]Face_Axes{
 }
 
 /*
-The place at sea level of a point on a face. `point` goes from -1 to 1.
+Surface location of a point on a face. `point` ranges from -1 to 1.
 
-Without the tangent, tiles in the middle of a face would be 5 times larger than those in the corners.
+The tangent mapping equalizes tile sizes. Without it, tiles at the center of a face would be 5 times larger than at the corners.
 */
 face_location :: proc(face: Face, point: [2]f64) -> earth.Location {
 	axes := FACE_AXES[face]
 	p := axes.out + axes.x * math.tan(point.x * math.PI / 4) + axes.y * math.tan(point.y * math.PI / 4)
 
-	// `p` is a direction in a perfectly round world. Flattening that to the shape of the Earth changes latitudes.
+	// `p` is a direction on the unit sphere. The mapping to the ellipsoid changes the latitude.
 	return {
 		latitude  = math.atan2(p.z * earth.EQUATOR_RADIUS, math.hypot(p.x, p.y) * earth.POLE_RADIUS),
 		longitude = math.atan2(p.y, p.x),
 	}
 }
 
-// The opposite of `face_location`.
+// Inverse of `face_location`.
 location_face :: proc(location: earth.Location) -> (face: Face, point: [2]f64) {
 	sin_lat, cos_lat := math.sincos(location.latitude)
 	sin_lon, cos_lon := math.sincos(location.longitude)
 	p := [3]f64{cos_lat * cos_lon, cos_lat * sin_lon, sin_lat * (earth.POLE_RADIUS / earth.EQUATOR_RADIUS)}
 
-	// It's on the face that it points to the most.
+	// The face is given by the component with the largest magnitude.
 	most := math.inf_f64(-1)
 	for axes, f in FACE_AXES {
 		if d := linalg.dot(p, axes.out); d > most {
@@ -92,16 +90,16 @@ location_face :: proc(location: earth.Location) -> (face: Face, point: [2]f64) {
 	return
 }
 
-// `sample` counts from the corner of the tile, from 0 to QUADS. The border is just outside of that.
+// `sample` is relative to the tile origin, from 0 to QUADS. The border lies outside of this range.
 tile_location :: proc(tile: Tile, sample: [2]f64) -> earth.Location {
-	size := 2 / f64(u32(1) << tile.level) // of a tile on the face
+	size := 2 / f64(u32(1) << tile.level) // tile size on the face
 	return face_location(tile.face, {
 		-1 + (f64(tile.x) + sample.x / QUADS) * size,
 		-1 + (f64(tile.y) + sample.y / QUADS) * size,
 	})
 }
 
-// Which tile a place is on, and where in the tile.
+// The tile that contains a location, and the sample coordinates in it.
 tile_at :: proc(location: earth.Location, level: u8) -> (tile: Tile, sample: [2]f64) {
 	face, point := location_face(location)
 	count := u32(1) << level
@@ -116,7 +114,7 @@ tile_at :: proc(location: earth.Location, level: u8) -> (tile: Tile, sample: [2]
 	return
 }
 
-// The place in a tile, as in `tile_at`, also of something outside of it. It must be on the same half of the Earth.
+// Sample coordinates relative to a given tile, also for locations outside of it. Limited to the same hemisphere.
 tile_sample :: proc(tile: Tile, location: earth.Location) -> [2]f64 {
 	sin_lat, cos_lat := math.sincos(location.latitude)
 	sin_lon, cos_lon := math.sincos(location.longitude)
@@ -127,14 +125,14 @@ tile_sample :: proc(tile: Tile, location: earth.Location) -> [2]f64 {
 	return ((point + 1) / 2 * f64(u32(1) << tile.level) - {f64(tile.x), f64(tile.y)}) * QUADS
 }
 
-// The tile one level up that covers this one.
+// The parent tile.
 tile_parent :: proc(tile: Tile) -> Tile {
 	assert(tile.level > 0)
 	return {tile.face, tile.level - 1, tile.x / 2, tile.y / 2}
 }
 
-// Average distance between samples in meters.
+// Mean sample spacing in meters.
 level_spacing :: proc(level: u8) -> f64 {
-	FACE_WIDTH :: 10_007_543 // a quarter of the way around the Earth
+	FACE_WIDTH :: 10_007_543 // a quarter of the Earth's circumference
 	return FACE_WIDTH / f64(QUADS) / f64(u32(1) << level)
 }

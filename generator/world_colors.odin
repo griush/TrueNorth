@@ -1,7 +1,7 @@
-package terrain_tool
+package generator
 
-import "../../pack"
-import "../../terrain"
+import "../pack"
+import "../terrain"
 import "core:fmt"
 import "core:image/jpeg"
 import "core:math/linalg"
@@ -11,8 +11,8 @@ import "core:sync"
 import "core:time"
 
 /*
-The colors of the land, from NASA's Blue Marble: photos by the Terra satellite, put together without clouds, one
-image for each month of 2004. The game draws its own snow and sea, so we take those out.
+Global land albedo from NASA's Blue Marble: cloud-free composites from the Terra satellite, one per month of 2004. Snow and sea are removed, as they are
+rendered at runtime.
 */
 COLORS_FILE   :: "assets/earth/world_colors.bin"
 COLORS_CACHE  :: "blue-marble"
@@ -31,8 +31,8 @@ generate_world_colors :: proc(land: []bool) -> (ok: bool) {
 	Job :: struct {
 		months: [12]^jpeg.Image,
 		land:   []bool,
-		share:  []f32,    // how much of each pixel is land
-		colors: [][3]f32, // linear, and black where we don't know yet
+		share:  []f32,    // land fraction per pixel
+		colors: [][3]f32, // linear, and black where unknown
 		failed: bool,
 	}
 	job := Job{land = land}
@@ -40,7 +40,7 @@ generate_world_colors :: proc(land: []bool) -> (ok: bool) {
 	job.colors = make([][3]f32, COLORS_WIDTH * COLORS_HEIGHT)
 	defer { delete(job.share); delete(job.colors) }
 
-	fmt.println("Getting satellite images, 21 MB...")
+	fmt.println("Fetching satellite images, 21 MB...")
 	parallel(12, 4, &job, proc(job: ^Job, month: int) {
 		path := cached(fmt.tprintf(COLORS_CACHE + "/2004%02d.jpg", month + 1))
 		if download(fmt.tprintf("%s/%s/world.2004%02d.3x5400x2700.jpg", COLORS_SERVER, MONTHS[month], month + 1), path) {
@@ -63,7 +63,7 @@ generate_world_colors :: proc(land: []bool) -> (ok: bool) {
 			i := row * COLORS_WIDTH + column
 			color := snowless_color(&job.months, i)
 
-			// The map of what is land is 4 times as detailed.
+			// The land mask has 4 times the resolution.
 			STEP :: WORLD_WIDTH / COLORS_WIDTH
 			count := 0
 			for y in 0..<STEP {
@@ -98,8 +98,8 @@ generate_world_colors :: proc(land: []bool) -> (ok: bool) {
 	return true
 }
 
-// The average of all months without snow. Snow is much brighter than what it falls on, so months that are a lot
-// brighter than the darkest ones don't count. Then only ice that never melts stays white.
+// Mean of all months without snow. Months much brighter than the darkest ones are treated as snow-covered and excluded, so only permanent ice
+// remains white.
 snowless_color :: proc(months: ^[12]^jpeg.Image, pixel: int) -> [3]f32 {
 	colors:     [12][3]f32
 	brightness: [12]f32
@@ -107,7 +107,7 @@ snowless_color :: proc(months: ^[12]^jpeg.Image, pixel: int) -> [3]f32 {
 		for &channel, c in colors[month] { channel = pack.to_linear(f32(image.pixels[pixel * 3 + c]) / 255) }
 		brightness[month] = linalg.dot(colors[month], [3]f32{0.2, 0.7, 0.1})
 	}
-	// Not the very darkest month, which may be a shadow or a mistake.
+	// The minimum itself is excluded, as it can be a shadow or an artifact.
 	sorted := brightness
 	slice.sort(sorted[:])
 	limit := sorted[2] * 1.5 + 0.01
@@ -121,8 +121,7 @@ snowless_color :: proc(months: ^[12]^jpeg.Image, pixel: int) -> [3]f32 {
 }
 
 /*
-The game mixes neighboring pixels, so along the coast the dark sea would leak into the land. This replaces the
-sea, and pixels with some sea in them, by the color of the nearest land.
+Inpaints sea and mixed coastal pixels with the color of the nearest land, to prevent bleeding through texture filtering.
 */
 remove_sea :: proc(colors: [][3]f32, share: []f32) {
 	known := make([]bool, len(colors))
@@ -130,8 +129,8 @@ remove_sea :: proc(colors: [][3]f32, share: []f32) {
 	defer { delete(known); delete(next) }
 	for s, i in share { known[i] = s == 1 }
 
-	// Each round reaches one pixel further. Small islands have no pixel that is only land: after a few rounds,
-	// when no larger land turned out to be near, they get their own color.
+	// Each iteration extends the fill by one pixel. Islands without pure land pixels keep their own color, unless larger land is found within a few
+	// iterations.
 	ISLANDS :: 3
 	ROUNDS  :: 40
 	for round in 0..<ROUNDS {
@@ -161,7 +160,7 @@ remove_sea :: proc(colors: [][3]f32, share: []f32) {
 		copy(known, next)
 	}
 
-	// Far from any land it doesn't matter, but the smallest mipmaps mix in everything, so use an average.
+	// The remaining sea is set to the mean, as it contributes to the coarsest mip levels.
 	sum:   [3]f64
 	count: f64
 	for color, i in colors {

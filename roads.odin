@@ -9,10 +9,10 @@ import "forge:debug_draw"
 import "roads"
 import "terrain"
 
-// Shows the roads in the region files as lines, to check them.
+// Draws the road geometry of the region files as lines, for verification.
 Road_View :: struct {
 	lines, points: bool,
-	tiles:         map[terrain.Tile][]terrain.Road, // that we read until now, also those without any
+	tiles:         map[terrain.Tile][]terrain.Road, // cache of the tiles read so far, including empty ones
 }
 
 @(private="file", rodata)
@@ -26,7 +26,7 @@ ROAD_COLORS := [terrain.Road_Class][3]f32{
 	.Residential = {0.7, 0.7, 0.7},
 	.Service     = {0.4, 0.4, 0.4},
 	.Track       = {0.35, 0.18, 0.06},
-	.Taxiway     = {}, // not in tiles
+	.Taxiway     = {}, // not stored in tiles
 }
 
 road_view_destroy :: proc(view: ^Road_View) {
@@ -37,7 +37,7 @@ road_view_destroy :: proc(view: ^Road_View) {
 draw_roads :: proc(lines: ^debug_draw.State, view: ^Road_View, ground: ^Ground, camera: [3]f64) {
 	if !view.lines && !view.points { return }
 	DISTANCE :: 3000 // m
-	MOST     :: 14_000 // lines and points. There is only room for 16384 in a frame.
+	MOST     :: 14_000 // lines and points. The capacity of debug_draw is 16384 per frame.
 
 	Piece :: struct {
 		tile:     terrain.Tile,
@@ -70,11 +70,11 @@ draw_roads :: proc(lines: ^debug_draw.State, view: ^Road_View, ground: ^Ground, 
 		}
 	}
 
-	// A city has more than we can draw, so start with the closest.
+	// Limited by the line budget, so nearest first.
 	slice.sort_by(pieces[:], proc(a, b: Piece) -> bool { return a.distance < b.distance })
 	left := MOST
 	for piece in pieces {
-		// Short enough to look round, and to follow the ground.
+		// Segment length limited by curvature and terrain relief.
 		steps := int(math.ceil(max(roads.arc_length(piece.arc) / 30, abs(math.atan(piece.arc.bend)) * 4 / 0.15, 1)))
 		left -= steps + 1
 		if left < 0 { break }

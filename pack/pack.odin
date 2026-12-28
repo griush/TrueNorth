@@ -7,29 +7,29 @@ import "core:os"
 import "../source"
 
 /*
-A pack is one file with many models, and the materials and textures that they use:
+A pack is an archive of models with their materials and textures:
 
 	Header
-	the data of each entry, compressed one by one
-	Entry for each of those
-	the texts: their names, and who made them
+	the data of each entry, compressed individually
+	Entry for each of them
+	string table: names, attribution and tags
 
-All numbers are little-endian. Opening a pack only reads the last two parts, so that a large one takes no time or memory until something in it
-is used. To change one, write a new file, with the data of what stays the same copied as it is, and then replace the old one.
+Little-endian. Opening a pack only reads the entries and the string table, so cost is independent of its size. Packs are immutable: a modification writes
+a new file, copying the compressed data of unchanged entries, and then replaces the old one.
 
-Things in a pack refer to each other by the `id` of their entry, never by its place. So others can come and go. 0 is nothing.
-To make one, see builder.odin, and import.odin for models from other programs.
+Entries reference each other by `id`, never by index, so entries can be added and removed. ID 0 is null. For creating packs, see builder.odin, and
+for importing models, import.odin.
 */
 
 MAGIC   :: [4]u8{'F', 'S', 'P', 'K'}
-VERSION :: 1 // increase with every change of the format
+VERSION :: 1 // must be incremented with every format change
 
 Header :: struct #packed {
 	magic:        [4]u8,
 	version:      u32,
 	entry_count:  u32,
-	texts_size:   u32, // bytes, right after the entries
-	index_offset: u64, // of the entries, from the start of the file
+	texts_size:   u32, // bytes, directly after the entries
+	index_offset: u64, // of the entries, in bytes from the start of the file
 	_:            u64,
 }
 
@@ -38,58 +38,57 @@ Kind :: enum u8 { Model, Material, Texture }
 Entry :: struct #packed {
 	id:          u32,
 	kind:        Kind,
-	block:       u8, // how its bytes are arranged, see `_read`
+	block:       u8, // element size of the byte shuffle, see `_read`
 	_:           u16,
 	name:        Text,
-	notice:      Text, // who made it, and its license. Whoever uses it must show this.
-	tags:        Text, // words that say what it is, with spaces in between. Of plants, also where they grow: see package vegetation.
-	stored_size: u32,  // compressed, in bytes
+	notice:      Text, // attribution and license, which must be displayed to the user
+	tags:        Text, // space-separated keywords. For plants they include the habitat, see package vegetation.
+	stored_size: u32,  // compressed size in bytes
 	size:        u32,
-	offset:      u64,  // from the start of the file
+	offset:      u64,  // bytes from the start of the file
 }
 
-Text :: struct #packed { offset, size: u32 } // bytes, from the start of the texts
+Text :: struct #packed { offset, size: u32 } // bytes, relative to the string table
 
 /*
-A model has versions with fewer and fewer triangles, for further away. Each is made of parts, and a part is all triangles with the same material.
-Its data is:
+A model has several LODs with decreasing triangle counts. Each consists of parts, one per material. Layout:
 
 	Model_Header
-	Vertex for each corner
-	three numbers of u32 for each triangle, which are vertices
-	Version for each version
-	Part for each part
+	vertices: Vertex
+	indices: 3 x u32 per triangle
+	LODs: Version
+	parts: Part
 */
 Model_Header :: struct #packed {
 	version_count, part_count:  u32,
 	vertex_count,  index_count: u32,
-	low, size: [3]f32, // the box around it, in meters. x is right, y is forward and z is up, and it stands on z = 0.
-	_:         u64,    // to make it as large as 3 vertices
+	low, size: [3]f32, // bounding box in meters. x is right, y is forward and z is up, with the base at z = 0.
+	_:         u64,    // padding to the size of 3 vertices
 }
 
 Version :: struct #packed { first_part, part_count: u32 }
 
 Part :: struct #packed {
-	material:                 u32, // id
+	material:                 u32, // entry ID
 	first_index, index_count: u32,
 	uv_low, uv_size:          [2]f32,
 }
 
-// Everything is a fraction from 0 to 65535, to keep it small.
+// Quantized to 16-bit unorm.
 Vertex :: struct #packed {
-	position: [3]u16, // in the box of the model
-	open:     u16,    // how much light gets there: less in the middle of a tree
-	normal:   [2]u16, // which way it faces, see `unfold` in shaders/model.slang
-	uv:       [2]u16, // between those of the part
+	position: [3]u16, // relative to the bounding box of the model
+	open:     u16,    // ambient visibility, reduced inside of tree crowns
+	normal:   [2]u16, // octahedral encoding, see `unfold` in shaders/model.slang
+	uv:       [2]u16, // relative to the UV range of the part
 }
 
-// Of a model, or of the ground. The ground has no holes, so there the alpha of `color` is how high each point is, from 0 to 1.
+// Material of a model or of the ground. Ground materials are opaque, so the alpha channel of `color` stores a height map from 0 to 1.
 Material :: struct #packed {
-	color, normal: u32,    // ids of textures. `normal` can be 0.
-	cut:           f32,    // if not 0, it has holes where the alpha of `color` is less than this. For leaves.
-	average:       [3]f32, // of `color`, linear
-	repeats:       f32,    // of the ground: how often it repeats in 19 m, only powers of 2. 0 for models, as those say it themselves.
-	largest:       f32,    // of the ground: how many times it may become 4 times as large, for seeing it from far away
+	color, normal: u32,    // entry IDs of textures. `normal` can be 0.
+	cut:           f32,    // alpha test threshold for foliage, or 0 if opaque
+	average:       [3]f32, // mean linear albedo
+	repeats:       f32,    // ground only: repetitions per 19 m, a power of 2. 0 for models, which have UVs.
+	largest:       f32,    // ground only: maximum number of times the tiling scale is multiplied by 4 with distance
 }
 
 Texture_Header :: struct #packed {
@@ -98,11 +97,11 @@ Texture_Header :: struct #packed {
 	mipmaps:       u32,
 }
 
-// Compressed for the graphics card, in blocks of 4 x 4 pixels.
+// Block-compressed, 4 x 4 texels.
 Texture_Format :: enum u32 {
-	BC1, // colors, 8 bytes for each block
-	BC3, // with alpha, 16 bytes
-	BC5, // x and y of normals, 16 bytes
+	BC1, // color, 8 bytes per block
+	BC3, // color with alpha, 16 bytes per block
+	BC5, // normal x and y, 16 bytes per block
 }
 
 MAX_TEXTURE :: 8192
@@ -110,7 +109,7 @@ MAX_TEXTURE :: 8192
 Error :: union #shared_nil {
 	Pack_Error,
 	source.Error,
-	os.Error, // when writing
+	os.Error, // on write
 	runtime.Allocator_Error,
 	deflate.Error,
 }
@@ -124,10 +123,10 @@ Pack_Error :: enum {
 }
 
 Pack :: struct {
-	source:  source.Source, // of its bytes
+	source:  source.Source, // backing data
 	entries: []Entry,
 	texts:   []u8,
-	by_id:   map[u32]int, // place in `entries`
+	by_id:   map[u32]int, // index into `entries`
 }
 
 @(require_results)
@@ -179,7 +178,7 @@ find :: proc(pack: Pack, kind: Kind, name: string) -> (id: u32, found: bool) {
 	return
 }
 
-// What `read_model` returns. The slices are parts of `data`, which must be deleted.
+// Result of `read_model`. The slices are views into `data`, which the caller must free.
 Model :: struct {
 	using header: Model_Header,
 	data:         []u8,
@@ -197,7 +196,7 @@ read_model :: proc(pack: Pack, id: u32, allocator := context.allocator) -> (mode
 
 	if len(model.data) < size_of(Model_Header) { return model, .Corrupt }
 	h := (^Model_Header)(raw_data(model.data))^
-	vertices := size_of(Model_Header) // where each begins
+	vertices := size_of(Model_Header) // offsets of the sections
 	indices  := vertices + int(h.vertex_count)  * size_of(Vertex)
 	versions := indices  + int(h.index_count)   * size_of(u32)
 	parts    := versions + int(h.version_count) * size_of(Version)
@@ -208,7 +207,7 @@ read_model :: proc(pack: Pack, id: u32, allocator := context.allocator) -> (mode
 	model.versions = ([^]Version)(raw_data(model.data[versions:]))[:h.version_count]
 	model.parts    = ([^]Part)(raw_data(model.data[parts:]))[:h.part_count]
 
-	// The graphics card doesn't check any of this, so a broken file would crash the whole game.
+	// The GPU performs no bounds checks, so indices must be validated to prevent device loss.
 	for v in model.versions {
 		if u64(v.first_part) + u64(v.part_count) > u64(len(model.parts)) { return model, .Corrupt }
 	}
@@ -229,7 +228,7 @@ read_material :: proc(pack: Pack, id: u32) -> (material: Material, err: Error) {
 	return (^Material)(raw_data(data))^, nil
 }
 
-// `data` must be deleted, and `pixels` is a part of it: all mipmaps, from the largest.
+// The caller must free `data`. `pixels` is a view into it with the full mip chain, largest first.
 Texture :: struct {
 	using header: Texture_Header,
 	data:         []u8,
@@ -264,7 +263,7 @@ _find :: proc(pack: Pack, id: u32, kind: Kind) -> (entry: Entry, err: Error) {
 	return pack.entries[i], nil
 }
 
-// Bytes at the same place of each block are stored together, because they look more alike than neighbors do. That makes the file smaller.
+// Inverse of the byte shuffle, which groups corresponding bytes of all elements to improve compression.
 @(private)
 _read :: proc(pack: Pack, entry: Entry, allocator: runtime.Allocator) -> (data: []u8, err: Error) {
 	stored := make([]u8, entry.stored_size, context.temp_allocator) or_return

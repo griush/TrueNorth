@@ -17,11 +17,11 @@ import "pack"
 import "terrain"
 import mu "vendor:microui"
 
-// All debug panels, in the order of their keys. main.odin opens and closes them.
+// All debug panels, ordered by function key. main.odin toggles them.
 
 // ---- Flight, F1
 
-// What aviation uses. Only for showing: everything else is in SI units.
+// Aviation units, for display only. All other code uses SI units.
 KNOTS :: 3600.0 / 1852.0 // per m/s
 FEET  :: 1 / 0.3048      // per m
 
@@ -40,11 +40,11 @@ Force_View :: struct {
 	visible: bool,
 	strips:  bool,
 	wake:    bool,
-	air:     bool, // that the plane moves, at its tail
-	size:    f64, // m, how long the arrow of the plane's weight on the ground is. The others are to scale.
+	air:     bool, // induced velocity at the tail
+	size:    f64, // m, length of the arrow that represents the weight. The others use the same scale.
 }
 
-// Enough to mention it. A parked plane also has air coming from anywhere, but nobody cares.
+// Threshold for the stall indication. At low airspeed the angle of attack is not meaningful.
 is_stalled :: proc(f: flight.Forces, r: flight.Readings) -> bool { return f.stall > 0.2 && r.airspeed > 10 }
 
 plane_forces :: proc(f: flight.Forces) -> [Force][3]f64 {
@@ -56,7 +56,7 @@ draw_forces :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation
 	f := flight.forces(plane, &sim.model, plane.surfaces, environment_at(sim, plane, ground))
 	weight := sim.model.mass * flight.GRAVITY
 
-	// All together, as if they acted on the center of mass.
+	// All forces are drawn at the center of mass.
 	if view.visible {
 		for force, name in plane_forces(f) {
 			debug_draw.arrow(lines, plane.position, force * view.size / weight, FORCE_COLORS[name], 4)
@@ -65,7 +65,7 @@ draw_forces :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation
 	}
 
 	if view.strips {
-		// By how hard the air pushes on each m². A quarter of `size` is what the wing needs to carry the plane.
+		// Color by dynamic pressure on the strip. A quarter of `size` corresponds to the mean wing loading.
 		meters_per_pascal := view.size / 4 * sim.model.wing_area / weight
 		for strip, i in sim.model.strips[:sim.model.strip_count] {
 			s        := f.strips[i]
@@ -80,11 +80,10 @@ draw_forces :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation
 }
 
 /*
-The wake: every line is a leg of a vortex, moving with the air. Orange ones turn clockwise as seen by the pilot, and blue
-ones the other way.
+The wake: each line is a trailing vortex filament, advected with the air. Orange is clockwise circulation as seen by the pilot, and blue
+counterclockwise.
 
-The air: how fast the plane makes it move, on a sheet through its tail. Between the wing tips it goes down, and outside
-of them up again.
+The induced velocity field, on a plane through the tail: downwash between the wing tips, and upwash outside of them.
 */
 draw_air :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation, ground: ^Ground, wake: ^flight.Wake, plane: flight.State, dt: f64) {
 	if !view.wake && !view.air {
@@ -95,11 +94,11 @@ draw_air :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation, g
 
 	if view.wake {
 		if !sim.stopped { flight.wake_update(wake, plane, &sim.model, environment, dt) }
-		STRONG :: 0.2 // of the strongest strip: a leg like this is drawn as clearly as possible
+		STRONG :: 0.2 // fraction of the maximum circulation that is drawn at full opacity
 		strongest := 0.001
 		for c in plane.circulation { strongest = max(strongest, abs(c)) }
 
-		// From the plane to the newest row, and from there to older ones.
+		// From the wing to the newest row, and then to older ones.
 		newer := flight.wake_row(plane, &sim.model, environment)
 		for i in 1..=wake.count {
 			older := &wake.rows[(wake.next - i + flight.MAX_WAKE_ROWS) % flight.MAX_WAKE_ROWS]
@@ -119,7 +118,7 @@ draw_air :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation, g
 	if view.air {
 		COLUMNS :: 25
 		ROWS    :: 7
-		METERS  :: 0.4 // of arrow, for every m/s
+		METERS  :: 0.4 // of arrow length, per m/s
 		back := 0.0
 		for strip in sim.model.strips[:sim.model.strip_count] { back = min(back, strip.position.y) }
 		for row in 0..<ROWS {
@@ -136,21 +135,21 @@ draw_air :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation, g
 	}
 }
 
-// Where the origin of the plane's design is now. The simulation moves its center of mass.
+// Origin of the design frame in the world. The simulation integrates the center of mass.
 plane_origin :: proc(model: flight.Model, plane: flight.State) -> [3]f64 {
 	return plane.position - flight.to_world(plane, model.center)
 }
 
-// Shows what the plane is doing, and changes how it flies while flying. Drag a slider, or shift + click to type.
+// Flight telemetry and live editing of the flight model. Sliders accept drag, or shift + click for text input.
 flight_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view: ^Force_View) {
 	ctx := &ui.ctx
 	f := flight.forces(sim.current, &sim.model, sim.current.surfaces, environment_at(sim, sim.current, ground))
 	weight := sim.model.mass * flight.GRAVITY
 
-	// The window ends together with this block, so everything in it must be inside.
+	// Scope-deferred: the window ends with this block.
 	if mu.window(ctx, "Flight", {20, 20, 340, 730}, {.NO_CLOSE}) {
 		mu.layout_row(ctx, {-1})
-		mu.checkbox(ctx, "Stop the plane", &sim.stopped) // to look around with the free camera (C)
+		mu.checkbox(ctx, "Freeze aircraft", &sim.stopped) // allows inspection with the free camera (C)
 
 		if .ACTIVE in mu.header(ctx, "State", {.EXPANDED}) {
 			state := sim.current
@@ -173,7 +172,7 @@ flight_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, vie
 			debug_ui.value(ui, "Propeller",       "%.0f rpm", state.propeller_speed * 60 / math.TAU)
 			debug_ui.value(ui, "Trim",            "%+.0f %%", sim.controls.trim * 100)
 			debug_ui.value(ui, "Flaps",           "%.0f %%", state.surfaces.flaps * 100)
-			debug_ui.value(ui, "Brakes",          "%s", "until 10 % throttle" if sim.parked else "on" if state.surfaces.brake > 0 else "off")
+			debug_ui.value(ui, "Brakes",          "%s", "parking" if sim.parked else "on" if state.surfaces.brake > 0 else "off")
 		}
 
 		if .ACTIVE in mu.header(ctx, "Forces", {.EXPANDED}) {
@@ -196,7 +195,7 @@ flight_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, vie
 	}
 }
 
-// Changes the shape of the plane while flying. Limits stay away from 0 where the simulation divides by the value.
+// Live editing of the aircraft geometry. Ranges exclude 0 where the value is a divisor.
 @(private="file")
 design_section :: proc(ui: ^debug_ui.State, sim: ^Simulation) {
 	DEG :: math.DEG_PER_RAD
@@ -204,7 +203,7 @@ design_section :: proc(ui: ^debug_ui.State, sim: ^Simulation) {
 	d   := &sim.design
 
 	for &wing in d.wings[:d.wing_count] {
-		// Closes together with this block.
+		// Scope-deferred: ends with this block.
 		if .ACTIVE in mu.treenode(ctx, wing.name) {
 			debug_ui.slider(ui, "Forward",    &wing.position.y, -8,   3,   "%.2f m")
 			debug_ui.slider(ui, "Up",         &wing.position.z, -1.5, 2,   "%.2f m")
@@ -255,7 +254,7 @@ design_section :: proc(ui: ^debug_ui.State, sim: ^Simulation) {
 	simulation_redesign(sim)
 }
 
-// microui's colors are as they look on a screen, and ours are amounts of light.
+// microui colors are sRGB-encoded, and ours are linear.
 @(private="file")
 ui_color :: proc(linear: [3]f32) -> mu.Color {
 	c := linalg.pow(linear, 1 / 2.2) * 255
@@ -264,11 +263,11 @@ ui_color :: proc(linear: [3]f32) -> mu.Color {
 
 // ---- World, F2
 
-// The time, the weather, and where on Earth we are. Drag a slider, or shift + click to type.
-world_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view: ^Weather_View, road_view: ^Road_View, building_view: ^Building_View, clock: ^Clock) {
+// Time, weather and position. Sliders accept drag, or shift + click for text input.
+world_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view: ^Weather_View, road_view: ^Road_View, building_view: ^Building_View, clock: ^Clock, maker: ^Terrain_Generator) {
 	ctx := &ui.ctx
 
-	// Where the sliders point to. It must survive until the next frame.
+	// Storage for the sliders. Must persist until the next frame.
 	@(static) target := BARCELONA
 
 	if mu.window(ctx, "World", {380, 20, 350, 740}, {.NO_CLOSE}) {
@@ -284,7 +283,7 @@ world_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view
 			debug_ui.value(ui, "Time zone",  "UTC%+.4g %s", offset / 3600, clock.name if clock.rules != nil else "")
 
 			days := f64(sim.time) / SECONDS_PER_DAY
-			hour := (days - math.floor(days)) * 24 // also right before 1970, when time is negative
+			hour := (days - math.floor(days)) * 24 // floor, as the time is negative before 1970
 			before := hour
 			if .CHANGE in debug_ui.slider(ui, "Hour (UTC)", &hour, 0, 23.99, "%.2f") {
 				sim.time += astronomy.Time((hour - before) * 3600)
@@ -299,7 +298,7 @@ world_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view
 			if .SUBMIT in mu.button(ctx, "Now")        { sim.time = real_time() }
 			if .SUBMIT in mu.button(ctx, "Noon today") { sim.time = noon_today(sim.start) }
 
-			// The planet's own weather and snow go along with it, but the plane, the wind and the waves don't.
+			// Global weather and snow cover follow the simulated time. The aircraft, wind and waves run in real time.
 			debug_ui.slider(ui, "Time speed", &sim.time_speed, 0, 1000, "%.0f x")
 			mu.layout_row(ctx, {60, 60, 60, 60, -1})
 			if .SUBMIT in mu.button(ctx, "Stop")   { sim.time_speed = 0 }
@@ -308,7 +307,7 @@ world_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view
 			if .SUBMIT in mu.button(ctx, "100 x")  { sim.time_speed = 100 }
 			if .SUBMIT in mu.button(ctx, "1000 x") { sim.time_speed = 1000 }
 
-			// A local date and time to go to. It must survive until the next frame.
+			// Local date and time for the jump. Must persist until the next frame.
 			@(static) date: struct{day, month, year, hour, minute: f32}
 			if date.year == 0 {
 				year, month, day, hour, minute := date_at(sim.time + astronomy.Time(offset))
@@ -323,7 +322,7 @@ world_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view
 			mu.label(ctx, "Local hour, min")
 			mu.slider(ctx, &date.hour,   0, 23, 1, "%.0f")
 			mu.slider(ctx, &date.minute, 0, 59, 1, "%.0f")
-			if .SUBMIT in mu.button(ctx, "Go to this time") {
+			if .SUBMIT in mu.button(ctx, "Set time") {
 				sim.time = clock_moment(clock^, longitude, int(date.year), int(date.month), int(date.day), int(date.hour), int(date.minute))
 			}
 			mu.layout_row(ctx, {-1})
@@ -332,32 +331,34 @@ world_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view
 		weather_sections(ui, sim, ground, view)
 
 		if .ACTIVE in mu.header(ctx, "Teleport", {.EXPANDED}) {
-			debug_ui.value(ui, "Now at", "%.4f, %.4f", math.to_degrees(here.latitude), math.to_degrees(here.longitude))
+			debug_ui.value(ui, "Position", "%.4f, %.4f", math.to_degrees(here.latitude), math.to_degrees(here.longitude))
 			debug_ui.slider(ui, "Latitude",  &target.latitude,  -90,  90,     "%.4f")
 			debug_ui.slider(ui, "Longitude", &target.longitude, -180, 180,    "%.4f")
 			debug_ui.slider(ui, "Height",    &target.height,    100,  20_000, "%.0f m")
 			debug_ui.slider(ui, "Heading",   &target.heading,   0,    360,    "%.0f deg")
-			if .SUBMIT in mu.button(ctx, "On the ground below") {
+			if .SUBMIT in mu.button(ctx, "Snap to ground") {
 				sim.start.name, sim.start.on_ground = "", true
 				sim.start.latitude, sim.start.longitude = math.to_degrees(here.latitude), math.to_degrees(here.longitude)
 				sim.start.heading = math.to_degrees(earth.heading(earth.axes(sim.current.position), flight.nose(sim.current)))
 				simulation_teleport(sim, sim.start)
 			}
-			if .SUBMIT in mu.button(ctx, "Go") {
+			if .SUBMIT in mu.button(ctx, "Teleport") {
 				target.on_ground = false
 				simulation_teleport(sim, target)
 			}
 		}
+
+		terrain_generator_section(ui, maker, sim, ground)
 
 		if .ACTIVE in mu.header(ctx, "Terrain") {
 			debug_ui.value(ui, "Tiles", "%s", ground_status(ground))
 			mu.checkbox(ctx, "Road center lines", &road_view.lines)
 			mu.checkbox(ctx, "Road arcs and junctions", &road_view.points)
 			mu.checkbox(ctx, "Building outlines", &building_view.show)
-			if building_view.show { mu.text(ctx, "Height: green measured, blue from floors, red a guess") }
+			if building_view.show { mu.text(ctx, "Height source: green tagged, blue from levels, red estimated") }
 			regions: for region, i in ground.regions {
 				for other in ground.regions[:i] { if other.notice == region.notice { continue regions } }
-				// The licence of the data requires showing this. Our font has no © or ö.
+				// Attribution required by the ODbL. The font has no glyphs for © or ö.
 				notice, _ := strings.replace_all(region.notice, "©", "(c)", context.temp_allocator)
 				mu.text(ctx, notice)
 			}
@@ -371,26 +372,26 @@ world_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view
 
 // ---- Performance, F3
 
-// Measures how long frames take. The numbers change twice per second, or nobody could read them.
+// Frame time statistics. Updated twice per second, for legibility.
 Performance :: struct {
-	shown:     Frame_Times, // averages of the last period
-	worst:     f64,         // the slowest frame of it
+	shown:     Frame_Times, // averages of the last interval
+	worst:     f64,         // maximum of the interval
 
-	measuring: Frame_Times, // sums of the current period
+	measuring: Frame_Times, // sums of the current interval
 	worst_now: f64,
 	frames:    int,
 }
 
 // In seconds.
 Frame_Times :: struct {
-	total: f64, // from one frame to the next, so including the wait for the screen
-	cpu:   f64, // without waiting
-	gpu:   [dynamic; gpu.MAX_TIMINGS]gpu.Timing, // the parts of `cmd_time`
+	total: f64, // frame to frame, including presentation wait
+	cpu:   f64, // excluding waits
+	gpu:   [dynamic; gpu.MAX_TIMINGS]gpu.Timing, // GPU timestamps of `cmd_time`
 }
 
 PERFORMANCE_PERIOD :: 0.5 // s
 
-// Call once per frame, also when the panel is hidden. `waited` is the part of `total` that the CPU did nothing.
+// Call once per frame, regardless of panel visibility. `waited` is the CPU idle time included in `total`.
 performance_measure :: proc(p: ^Performance, total, waited: f64, timings: []gpu.Timing) {
 	p.measuring.total += total
 	p.measuring.cpu   += total - waited
@@ -415,7 +416,7 @@ performance_measure :: proc(p: ^Performance, total, waited: f64, timings: []gpu.
 	}
 }
 
-// What the graphics card works on, in the names of `cmd_time`. What isn't here goes to the last group.
+// Groups of GPU passes, by their `cmd_time` label. Unlisted passes go to the last group.
 Part_Group :: enum { Ground, Sky, Sea, Picture, Other }
 
 @(rodata)
@@ -459,7 +460,7 @@ performance_panel :: proc(ui: ^debug_ui.State, p: Performance) {
 		mu.layout_row(ctx, {-1})
 		if .ACTIVE in mu.header(ctx, "GPU", {.EXPANDED}) {
 			for seconds, group in groups {
-				// Each opens to show its parts, and the sum stays visible either way.
+				// Expandable groups, with the sum always visible.
 				open := .ACTIVE in mu.begin_treenode(ctx, fmt.tprint(group))
 				mu.draw_control_text(ctx, fmt.tprintf("%.2f ms", seconds * 1000), ctx.last_rect, .TEXT, {.ALIGN_RIGHT})
 				if !open { continue }
@@ -474,9 +475,9 @@ performance_panel :: proc(ui: ^debug_ui.State, p: Performance) {
 
 // ---- Controls, F4
 
-// Shows what every device is doing, and changes what it controls.
+// Device state and bindings.
 controls_panel :: proc(ui: ^debug_ui.State, controls: ^input.State) {
-	// The window ends together with this block, so everything in it must be inside.
+	// Scope-deferred: the window ends with this block.
 	if mu.window(&ui.ctx, "Controls", {380, 20, 460, 670}, {.NO_CLOSE}) {
 		actions_section(ui, controls)
 		for slot in 0..<len(controls.slots) { device_section(ui, controls, slot) }
@@ -492,7 +493,7 @@ actions_section :: proc(ui: ^debug_ui.State, controls: ^input.State) {
 			mu.label(ctx, action.name)
 			debug_ui.bar(ui, action.value, -1 if action.kind == .Axis else 0, 1)
 
-			// Who has it now.
+			// Current binding.
 			owner_text := ""
 			if owner, owned := action.owner.?; owned {
 				profile := controls.profiles[controls.slots[owner.slot].profile]
@@ -500,7 +501,7 @@ actions_section :: proc(ui: ^debug_ui.State, controls: ^input.State) {
 			}
 			listening := controls.listening
 			if listening.stage != .No && listening.action == a {
-				owner_text = "now the opposite" if listening.stage == .Negative else "move or press it"
+				owner_text = "now the opposite direction" if listening.stage == .Negative else "waiting for input..."
 			}
 			mu.label(ctx, owner_text)
 
@@ -552,7 +553,7 @@ device_section :: proc(ui: ^debug_ui.State, controls: ^input.State, s: int) {
 	if .SUBMIT in mu.button(ctx, "Defaults") { controls_reset(controls, profile^) }
 }
 
-// Every part of a device, whether something uses it or not. To find out which number is what.
+// Raw state of every axis, button and hat, bound or not, to identify their indices.
 @(private="file")
 device_state :: proc(ui: ^debug_ui.State, profile: input.Profile, slot: input.Slot) {
 	device := slot.device
@@ -636,7 +637,7 @@ graphics_panel :: proc(ui: ^debug_ui.State, g: ^Graphics) {
 
 // ---- Airports, F6
 
-// Search by code or name, choose an airport, and then the end of a runway or a stand to start from.
+// Search by ICAO code or name, then select a runway end or a stand as the start position.
 airports_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, a: ^Airports) {
 	ctx := &ui.ctx
 	if mu.window(ctx, "Airports", {740, 20, 340, 380}, {.NO_CLOSE}) { airports_list(ctx, sim, a) }
@@ -650,16 +651,16 @@ airports_list :: proc(ctx: ^mu.Context, sim: ^Simulation, a: ^Airports) {
 	@(static) chosen := -1
 	@(static) results: [SHOWN]int
 	@(static) result_count, total: int
-	@(static) searched := false
+	@(static) searched: int // Airports.version
 	@(static) only_detailed := false
 
 	mu.layout_row(ctx, {50, -1})
 	mu.label(ctx, "Search")
 	changed := .CHANGE in mu.textbox(ctx, typed[:], &typed_size)
 	mu.layout_row(ctx, {-1})
-	changed ||= .CHANGE in mu.checkbox(ctx, "Only with detail", &only_detailed)
-	if changed || !searched {
-		searched, chosen = true, -1
+	changed ||= .CHANGE in mu.checkbox(ctx, "Detailed only", &only_detailed)
+	if changed || searched != a.version {
+		searched, chosen = a.version, -1
 		result_count, total = airports_search(a, string(typed[:typed_size]), only_detailed, results[:])
 	}
 
@@ -676,7 +677,7 @@ airports_list :: proc(ctx: ^mu.Context, sim: ^Simulation, a: ^Airports) {
 
 	airport := a.list[chosen]
 	mu.label(ctx, airport_title(airport))
-	if !airport.detailed { mu.label(ctx, "No detailed terrain here, so no runway to see") }
+	if !airport.detailed { mu.label(ctx, "No detailed terrain: runways not visible") }
 	mu.label(ctx, "Start on runway")
 	for r, i in airport.runways {
 		mu.layout_row(ctx, {60, 60, -1})
@@ -703,7 +704,7 @@ airports_list :: proc(ctx: ^mu.Context, sim: ^Simulation, a: ^Airports) {
 		mu.end_panel(ctx)
 		mu.layout_row(ctx, {-1})
 	}
-	// For the radios that planes will get.
+	// For future navigation radios.
 	BEACON_DISTANCE :: 30_000 // m
 	names := airports.BEACON_NAMES
 	here  := earth.position(airport.location)
@@ -711,26 +712,26 @@ airports_list :: proc(ctx: ^mu.Context, sim: ^Simulation, a: ^Airports) {
 		distance := linalg.distance(here, earth.position(beacon.location))
 		if distance > BEACON_DISTANCE { continue }
 		frequency := fmt.tprintf("%.2f MHz", beacon.frequency / 1e6) if beacon.frequency > 2e6 else fmt.tprintf("%.0f kHz", beacon.frequency / 1e3)
-		mu.label(ctx, fmt.tprintf("%s %s  %s, %.1f km away", names[beacon.kind], beacon.code, frequency, distance / 1000))
+		mu.label(ctx, fmt.tprintf("%s %s  %s, %.1f km", names[beacon.kind], beacon.code, frequency, distance / 1000))
 	}
-	if .SUBMIT in mu.button(ctx, "Back to the list") { chosen = -1 }
+	if .SUBMIT in mu.button(ctx, "Back") { chosen = -1 }
 }
 
-// A PAPI alone doesn't count, as it also helps by day.
+// A PAPI alone doesn't count as lighting, as it is also used by day.
 @(private="file")
 is_lit :: proc(r: airports.Runway) -> bool {
 	for row in r.lights { if row.kind == .Edge { return true } }
 	return false
 }
 
-// Our font has no accents.
+// The font has no accented glyphs.
 @(private="file")
 airport_title :: proc(airport: Airport_Entry) -> string {
 	name := strings.to_upper(airport.search[:len(airport.code)], context.temp_allocator)
-	return fmt.tprintf("%s %s%s", name, airports.plain(airport.name, context.temp_allocator), "" if airport.detailed else " (no detail)")
+	return fmt.tprintf("%s %s%s", name, airports.plain(airport.name, context.temp_allocator), "" if airport.detailed else " (low detail)")
 }
 
-// Every word must be in the code or the name. An exact code comes first, and then those with detailed terrain.
+// All words must match the code or the name. Exact code matches rank first, followed by airports with detailed terrain.
 @(private="file")
 airports_search :: proc(a: ^Airports, text: string, only_detailed: bool, results: []int) -> (count, total: int) {
 	simple := airports.simplify(strings.trim_space(text), context.temp_allocator)
@@ -753,18 +754,18 @@ airports_search :: proc(a: ^Airports, text: string, only_detailed: bool, results
 
 // ---- Asset packs, F7
 
-// What the panel shows. See pack_editor.odin for how it changes packs.
+// Panel state. For pack modification, see pack_editor.odin.
 Inspector :: struct {
-	source:  int, // in `Models.packs`
-	id:      u32, // of the entry in that pack. 0 is nothing.
-	version: f64, // of the models that were placed. Higher is simpler.
+	source:  int, // index into `Models.packs`
+	id:      u32, // entry ID in that pack. 0 is none.
+	version: f64, // LOD of the placed models, 0 is the most detailed
 }
 
-// Everything that is in the packs: on the left a list, and on the right what we know about one of those things.
+// Pack browser: the list of entries on the left, and the properties of the selection on the right.
 models_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, models: ^Models, forests: ^Forest_Renderer, editor: ^Pack_Editor) {
 	ctx := &ui.ctx
 	inspector := &editor.inspector
-	visible := mu.window(ctx, "Asset packs", {740, 40, 640, 640}, {.NO_CLOSE}) // ends by itself where this procedure does
+	visible := mu.window(ctx, "Asset packs", {740, 40, 640, 640}, {.NO_CLOSE}) // scope-deferred: the window ends with this procedure
 	if !visible { return }
 	pack_editor_status(ctx, editor)
 	mu.layout_row(ctx, {240, -1}, -1)
@@ -778,28 +779,28 @@ models_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, mod
 		entry_list(ctx, p, source, .Material, "Materials", inspector)
 		entry_list(ctx, p, source, .Texture,  "Textures",  inspector)
 		mu.layout_row(ctx, {-1})
-		if .SUBMIT in mu.button(ctx, "Add a model...") { pack_editor_start_adding(editor, p.name) }
+		if .SUBMIT in mu.button(ctx, "Import model...") { pack_editor_start_adding(editor, p.name) }
 	}
 	mu.layout_row(ctx, {-1})
-	if .SUBMIT in mu.button(ctx, "Add a model to a new pack...") { pack_editor_start_adding(editor, "") }
+	if .SUBMIT in mu.button(ctx, "Import model into a new pack...") { pack_editor_start_adding(editor, "") }
 	mu.end_panel(ctx)
 
 	mu.begin_panel(ctx, "details")
 	defer mu.end_panel(ctx)
 	mu.layout_row(ctx, {-1})
-	if inspector.id != 0 { editor.adding = false } // somebody chose something from the list
+	if inspector.id != 0 { editor.adding = false } // an entry was selected in the list
 	if editor.adding {
 		pack_editor_add_form(ui, editor, forests)
 		return
 	}
 	if inspector.source >= len(models.packs) {
-		mu.text(ctx, "There are no packs in data/packs. Make one by adding a model.")
+		mu.text(ctx, "No packs in data/packs. Import a model to create one.")
 		return
 	}
 	p := &models.packs[inspector.source]
 	index, found := p.by_id[inspector.id]
 	if !found {
-		mu.text(ctx, "Choose something from the list, to see it here.")
+		mu.text(ctx, "No selection")
 		return
 	}
 	entry := p.entries[index]
@@ -809,8 +810,8 @@ models_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, mod
 	case .Material: material_details(ui, models, p, inspector)
 	case .Texture:  texture_details(ui, models, p, inspector)
 	}
-	debug_ui.value(ui, "In the file", "%.1f kB, %.1f kB without compression", f64(entry.stored_size) / 1000, f64(entry.size) / 1000)
-	mu.label(ctx, "Made by")
+	debug_ui.value(ui, "Data size", "%.1f kB compressed, %.1f kB raw", f64(entry.stored_size) / 1000, f64(entry.size) / 1000)
+	mu.label(ctx, "Attribution")
 	mu.text(ctx, pack.text(p.pack, entry.notice))
 	pack_editor_change_form(ui, editor, forests, p^, entry)
 }
@@ -828,7 +829,7 @@ entry_list :: proc(ctx: ^mu.Context, p: Loaded_Pack, source: int, kind: pack.Kin
 	}
 }
 
-// A click shows that thing.
+// Selects the entry.
 @(private="file")
 entry_button :: proc(ctx: ^mu.Context, p: Loaded_Pack, source: int, id: u32, inspector: ^Inspector) {
 	mu.push_id(ctx, uintptr(id))
@@ -842,16 +843,16 @@ entry_button :: proc(ctx: ^mu.Context, p: Loaded_Pack, source: int, id: u32, ins
 	ctx.style.colors[.BUTTON] = color
 }
 
-// Says why there is nothing to see, if there isn't.
+// Shows the load error, if there is one.
 @(private="file")
 loaded_or_label :: proc(ctx: ^mu.Context, state: Load_State) -> (ready: bool) {
-	if state != .Ready { mu.label(ctx, "It's broken: the log says why" if state == .Failed else "Loading...") }
+	if state != .Ready { mu.label(ctx, "Failed to load, see the log" if state == .Failed else "Loading...") }
 	return state == .Ready
 }
 
 @(private="file")
 model_details :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, models: ^Models, inspector: ^Inspector) {
-	// `count` of them next to each other in front of the plane, starting with the model `first`.
+	// Places `count` models in a row in front of the aircraft, starting at the index `first`.
 	place :: proc(models: ^Models, sim: ^Simulation, ground: ^Ground, first, count: int) {
 		AWAY    :: 35.0 // m
 		SPACING :: 13.0
@@ -885,10 +886,10 @@ model_details :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, mo
 		mu.pop_id(ctx)
 	}
 
-	mu.label(ctx, "In front of the plane")
+	mu.label(ctx, "Place in front of the aircraft")
 	mu.layout_row(ctx, {110, 110, -1})
-	if .SUBMIT in mu.button(ctx, "This one")   { place(models, sim, ground, index, 1) }
-	if .SUBMIT in mu.button(ctx, "All of it") {
+	if .SUBMIT in mu.button(ctx, "Selected")   { place(models, sim, ground, index, 1) }
+	if .SUBMIT in mu.button(ctx, "Entire pack") {
 		first, count := -1, 0
 		for m, i in models.list {
 			if m.source != inspector.source { continue }
@@ -897,7 +898,7 @@ model_details :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, mo
 		}
 		place(models, sim, ground, first, count)
 	}
-	if .SUBMIT in mu.button(ctx, "None")       { clear(&models.placed) }
+	if .SUBMIT in mu.button(ctx, "Clear")      { clear(&models.placed) }
 	debug_ui.slider(ui, "LOD", &inspector.version, 0, 2, "%.0f")
 }
 
@@ -906,7 +907,7 @@ material_details :: proc(ui: ^debug_ui.State, models: ^Models, p: ^Loaded_Pack, 
 	ctx := &ui.ctx
 	material, err := pack.read_material(p.pack, inspector.id)
 	if err != nil {
-		mu.label(ctx, fmt.tprintf("It's broken: %v", err))
+		mu.label(ctx, fmt.tprintf("Failed to load: %v", err))
 		return
 	}
 	mu.layout_row(ctx, {180, 180}, 180)
@@ -932,10 +933,10 @@ texture_details :: proc(ui: ^debug_ui.State, models: ^Models, p: ^Loaded_Pack, i
 	texture_image(ui, models, p, inspector.id, false)
 	mu.layout_row(ctx, {-1})
 	if t := models.textures[p.textures[inspector.id]]; t.state == .Ready {
-		debug_ui.value(ui, "Size", "%d x %d pixels, %d mipmaps", t.content.width, t.content.height, t.content.mipmaps)
+		debug_ui.value(ui, "Size", "%d x %d px, %d mip levels", t.content.width, t.content.height, t.content.mipmaps)
 		debug_ui.value(ui, "Format", "%v", t.content.format)
 	}
-	mu.label(ctx, "Used by")
+	mu.label(ctx, "Referenced by")
 	for e in p.entries {
 		if e.kind != .Material { continue }
 		material, err := pack.read_material(p.pack, e.id)

@@ -3,7 +3,7 @@ package buildings
 import "core:math/rand"
 import "core:testing"
 
-// The triangles must cover the roof exactly, and nothing else.
+// The triangles must cover the polygon exactly.
 @(private="file")
 check :: proc(t: ^testing.T, corners: [][2]i32, ends: []u32, loc := #caller_location) {
 	wanted, covered: f64
@@ -22,14 +22,14 @@ check :: proc(t: ^testing.T, corners: [][2]i32, ends: []u32, loc := #caller_loca
 		testing.expect(t, size > 0, loc = loc)
 		covered += size
 	}
-	testing.expectf(t, abs(covered - wanted) < 0.5, "%v instead of %v", covered, wanted, loc = loc)
+	testing.expectf(t, abs(covered - wanted) < 0.5, "got %v, expected %v", covered, wanted, loc = loc)
 }
 
 @(test)
 roofs :: proc(t: ^testing.T) {
 	check(t, {{0, 0}, {30, 0}, {30, 20}, {20, 20}, {20, 5}, {10, 5}, {10, 20}, {0, 20}}, {8})
-	check(t, {{0, 0}, {5, 0}, {10, 0}, {10, 10}, {0, 10}}, {5}) // a corner in a straight wall
-	// A block with one courtyard, and one with three.
+	check(t, {{0, 0}, {5, 0}, {10, 0}, {10, 10}, {0, 10}}, {5}) // collinear vertex
+	// One hole, and three holes.
 	check(t, {{0, 0}, {30, 0}, {30, 30}, {0, 30}, {10, 10}, {10, 20}, {20, 20}, {20, 10}}, {4, 8})
 	check(t, {
 		{0, 0}, {60, 0}, {60, 30}, {0, 30},
@@ -41,7 +41,7 @@ roofs :: proc(t: ^testing.T) {
 
 @(test)
 random_roofs :: proc(t: ^testing.T) {
-	// Stairs of a random height in all four directions, around a grid of courtyards.
+	// A random rectilinear outline around a grid of holes.
 	state := rand.create(1)
 	context.random_generator = rand.default_random_generator(&state)
 	for _ in 0..<200 {

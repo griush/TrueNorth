@@ -11,46 +11,45 @@ import "flight"
 import "weather"
 
 /*
-Runs the physics in steps of exactly STEP seconds, however fast we draw. Otherwise planes would fly
-differently on every computer, as errors depend on the size of the steps.
+Fixed time step physics, decoupled from the frame rate. The integration error depends on the step size, so a variable step would make flight behavior
+hardware-dependent.
 
-When it's time to draw, we're usually somewhere between two steps. Drawing the last one would stutter, so
-`simulation_blend` mixes the last two. What you see is therefore up to one step (8 ms) old.
+Rendered states are interpolated between the last two steps by `simulation_blend`, to avoid stutter. This adds a latency of up to one step (8 ms).
 
-World positions are Earth-fixed, as described in package earth.
+World positions are Earth-fixed, see package earth.
 */
 Simulation :: struct {
 	design:            flight.Design,
-	original:          flight.Design, // before the player changed it
-	model:             flight.Model, // made from the design: call `simulation_redesign` after changing that
-	made_from:         flight.Design, // what `model` was made from
+	original:          flight.Design, // unmodified by the user
+	model:             flight.Model, // derived from the design. Call `simulation_redesign` after changing that.
+	made_from:         flight.Design, // the design that `model` was derived from
 	controls:          flight.Controls,
 	previous, current: flight.State,
-	unspent:           f64,   // time that has passed but is too short for a step, in seconds
-	time:              astronomy.Time, // decides where the Sun, Moon and stars are
-	time_speed:        f64,   // how many seconds of that pass in a real one. Everything that flies or blows stays at normal speed.
-	planet:            weather.Planet, // before `weather`, as after that this name is the field
-	snow:              weather.Snow, // on the ground, from the weather of the last days
+	unspent:           f64,   // s, accumulator for the fixed time step
+	time:              astronomy.Time, // determines the ephemerides
+	time_speed:        f64,   // scale for the time of day. Flight dynamics and weather always run in real time.
+	planet:            weather.Planet, // global weather. Declared before `weather`, as that name shadows the package afterwards.
+	snow:              weather.Snow, // snow cover, from the weather of the previous days
 	weather:           weather.Weather,
-	weather_by_hand:   bool, // the player chose it. Otherwise it's that of the planet, where the plane is.
-	snow_warmer:       f64,  // °C, how much warmer than the planet it was when they chose a temperature. Moves the snow, all year.
-	valleys:           f64,  // m above the sea, of the lower half of the land around the plane. Clouds start above that.
-	valleys_start:     int,  // `starts` when we last looked
-	valleys_time:      f64,  // s, how long we have been looking since then
+	weather_by_hand:   bool, // manual weather. Otherwise it is sampled from the global weather at the aircraft.
+	snow_warmer:       f64,  // °C, difference between the manual temperature and the global one when it was set. Offsets the snow line year-round.
+	valleys:           f64,  // m MSL, mean of the lower half of the surrounding terrain. Reference height for the cloud base.
+	valleys_start:     int,  // value of `starts` at the last update
+	valleys_time:      f64,  // s, elapsed since then
 	air_map:           Air_Map,
-	stopped:           bool,  // the plane hangs still in the air, while time goes on
+	stopped:           bool,  // aircraft state is frozen, while time continues
 	start:             Place,
-	starts:            int,   // how many times we jumped to `start`, for those who need to notice
-	parked:            bool,  // with the brakes on, until there is some power
-	placing:           f64,   // s, how long the plane still sticks to the ground after starting there
+	starts:            int,   // number of teleports to `start`, for change detection
+	parked:            bool,  // brakes set until power is applied
+	placing:           f64,   // s, remaining time during which the aircraft is snapped to the ground
 }
 
 STEP :: 1.0 / 120 // s
 
 START_AIRSPEED   :: 60  // m/s
-MIN_START_HEIGHT :: 100 // m, above the ground
+MIN_START_HEIGHT :: 100 // m AGL
 PARKED_THROTTLE  :: 0.1
-PLACING_TIME     :: 1.0 // s after loading, for the detailed terrain to load, which may be higher or lower than what was there before
+PLACING_TIME     :: 1.0 // s after loading, as finer terrain levels can change the ground height
 
 simulation_create :: proc(design: flight.Design, place: Place) -> (sim: Simulation) {
 	sim.design     = design
@@ -63,14 +62,14 @@ simulation_create :: proc(design: flight.Design, place: Place) -> (sim: Simulati
 	return
 }
 
-// The plane keeps flying, with its new shape.
+// Applies design changes in flight, preserving the state.
 simulation_redesign :: proc(sim: ^Simulation) {
 	if sim.made_from == sim.design { return }
 	sim.made_from = sim.design
 	sim.model     = flight.model_make(sim.design)
 }
 
-// Starts flying at another place, straight and level if the plane can. Its design and the time stay the same.
+// Resets the aircraft to a new position in level flight, trimmed if possible. Design and time are preserved.
 simulation_teleport :: proc(sim: ^Simulation, place: Place) {
 	sim.start    = place
 	sim.starts  += 1
@@ -94,17 +93,17 @@ simulation_teleport :: proc(sim: ^Simulation, place: Place) {
 	sim.current.orientation *= linalg.quaternion_angle_axis_f64(level.angle, {1, 0, 0}) * linalg.quaternion_angle_axis_f64(level.bank, {0, 1, 0})
 	sim.controls = {throttle = min(level.throttle, 1), trim = level.trim}
 	environment := environment_at(sim, sim.current, nil)
-	sim.current.velocity += environment.air.velocity // it flies in air that moves
+	sim.current.velocity += environment.air.velocity // airspeed is relative to the moving air mass
 	flight.settle(&sim.current, &sim.model, sim.controls, environment)
 	sim.previous = sim.current
 }
 
-// Back to where we last started.
+// Resets to the last start position.
 simulation_restart :: proc(sim: ^Simulation) {
 	simulation_teleport(sim, sim.start)
 }
 
-// Brings the weather up to date with the time and the place. It changes slowly, so once per frame is more than enough.
+// Updates the weather for the current time and position. Once per frame is sufficient.
 simulation_weather :: proc(sim: ^Simulation) {
 	sim.planet = weather.planet_make(f64(sim.time))
 	if sim.snow.turn != weather.snow_turn(f64(sim.time)) { weather.snow_make(&sim.snow, f64(sim.time)) }
@@ -112,19 +111,19 @@ simulation_weather :: proc(sim: ^Simulation) {
 	sim.snow_warmer = 0
 	at := earth.location(sim.air_map.position)
 	conditions := weather.conditions_at(&sim.planet, weather.direction(at.latitude, at.longitude))
-	// The weather only knows how high they are above low, flat land. Low clouds fill the valleys, wherever those are. The higher they are,
-	// the less it matters, as that air comes from further away.
+	// Cloud base is specified above the surrounding lowlands, as low clouds form in valleys. The influence of terrain decreases with altitude, due
+	// to advection.
 	conditions.base += sim.valleys * (1 - 0.5 * math.smoothstep(500.0, 3000.0, conditions.base))
 	weather.conditions_apply(&sim.weather, conditions, at.latitude < 0)
 }
 
-// Follows how high the valleys around the plane are. Slowly, as all clouds in sight move with it.
+// Tracks the lowland height around the aircraft. Low-pass filtered, as it shifts all visible clouds.
 @(private="file")
 simulation_look_at_valleys :: proc(sim: ^Simulation, ground: ^Ground, dt: f64) {
 	RINGS      :: 3
 	DIRECTIONS :: 8
-	DISTANCE   :: 8000.0 // m, between rings
-	SLOWNESS   :: 60.0   // s
+	DISTANCE   :: 8000.0 // m, ring spacing
+	SLOWNESS   :: 60.0   // s, time constant
 	position := sim.air_map.position
 	axes     := earth.axes(position)
 	heights: [RINGS * DIRECTIONS]f64
@@ -136,19 +135,19 @@ simulation_look_at_valleys :: proc(sim: ^Simulation, ground: ^Ground, dt: f64) {
 	LOWEST  :: RINGS * DIRECTIONS / 2
 	valleys := math.sum(heights[:LOWEST]) / LOWEST
 	if sim.valleys_start != sim.starts { sim.valleys_start, sim.valleys_time = sim.starts, 0 }
-	// Fast in the first seconds at a new place, as its terrain is still loading.
+	// Faster in the first seconds after a teleport, while terrain is loading.
 	sim.valleys_time += dt
 	sim.valleys = math.lerp(valleys, sim.valleys, math.exp(-dt / clamp(sim.valleys_time / 4, 0.001, SLOWNESS)))
 }
 
-// How warm the planet's own weather is at the plane now, in °C at sea level.
+// Global weather temperature at the aircraft, in °C at sea level.
 simulation_planet_temperature :: proc(sim: ^Simulation) -> f64 {
 	at := earth.location(sim.air_map.position)
 	return weather.conditions_at(&sim.planet, weather.direction(at.latitude, at.longitude)).temperature
 }
 
 simulation_advance :: proc(sim: ^Simulation, ground: ^Ground, dt: f64) {
-	// After a long pause, slow down time rather than trying to catch up, which could take even longer.
+	// Clamped after a long stall, to avoid a spiral of death.
 	passed   := min(dt, 0.25)
 	sim.time += astronomy.Time(passed * sim.time_speed)
 	simulation_look_at_valleys(sim, ground, passed)
@@ -168,23 +167,23 @@ simulation_advance :: proc(sim: ^Simulation, ground: ^Ground, dt: f64) {
 		weather.advance(&sim.weather, sim.current.position.z < 0, STEP)
 		air_map_move(&sim.air_map, sim.current.position)
 		if sim.placing > 0 {
-			sim.placing -= STEP if ground.loading == 0 else STEP * 0.1 // or wait longer, but not forever
+			sim.placing -= STEP if ground.loading == 0 else STEP * 0.1 // slower while loading, but bounded
 			simulation_put_on_ground(sim, ground)
 			continue
 		}
 		environment := environment_at(sim, sim.current, ground)
 		flight.step(&sim.current, &sim.model, sim.controls, environment, STEP)
 
-		// Anything but the wheels: that's a crash, which starts over.
+		// Contact of any part other than the wheels is a crash, and resets the flight.
 		crashed := flight.touches_ground(sim.current, &sim.model, environment.ground)
-		// Physics should never explode. But if it does, start over before it reaches everything else. Also true for NaN.
-		FASTEST :: 100_000 // m/s, far more than to leave the Earth
+		// Reset on numerical divergence, including NaN, before it propagates.
+		FASTEST :: 100_000 // m/s, far above escape velocity
 		if !(linalg.length(sim.current.velocity) < FASTEST) || !(linalg.length(sim.current.angular_velocity) < FASTEST) {
-			log.error("The physics exploded at", sim.start.name, "with the controls", sim.controls)
+			log.error("Numerical divergence in the flight model at", sim.start.name, "control inputs", sim.controls)
 			crashed = true
 		}
 		if crashed {
-			// The place we started from may itself be inside a mountain.
+			// The start position itself may be inside terrain.
 			start_ground := ground_height(ground, place_position(sim.start))
 			if !sim.start.on_ground { sim.start.height = max(sim.start.height, start_ground + MIN_START_HEIGHT) }
 			simulation_restart(sim)
@@ -206,8 +205,7 @@ simulation_put_on_ground :: proc(sim: ^Simulation, ground: ^Ground) {
 	sim.previous = sim.current
 }
 
-// What the world does to a plane.
-// Without `ground`, it's as if there was none nearby.
+// External conditions acting on the aircraft. Without `ground`, terrain is ignored.
 environment_at :: proc(sim: ^Simulation, state: flight.State, ground: ^Ground) -> (environment: flight.Environment) {
 	height := earth.height(state.position)
 	environment.gravity  = earth.gravity(state.position)
@@ -222,7 +220,7 @@ environment_at :: proc(sim: ^Simulation, state: flight.State, ground: ^Ground) -
 	return
 }
 
-// The state to draw.
+// Interpolated state for rendering.
 simulation_blend :: proc(sim: Simulation) -> flight.State {
 	t := sim.unspent / STEP
 	a, b := sim.previous, sim.current
@@ -231,7 +229,7 @@ simulation_blend :: proc(sim: Simulation) -> flight.State {
 		velocity         = linalg.lerp(a.velocity, b.velocity, t),
 		orientation      = linalg.quaternion_nlerp(a.orientation, b.orientation, t),
 		angular_velocity = linalg.lerp(a.angular_velocity, b.angular_velocity, t),
-		circulation      = b.circulation, // changes too slowly to notice
+		circulation      = b.circulation, // variation within a step is negligible
 		propeller_speed  = b.propeller_speed,
 		surfaces         = b.surfaces,
 	}
@@ -243,7 +241,7 @@ real_time :: proc() -> astronomy.Time {
 	return astronomy.Time(f64(time.time_to_unix_nano(time.now())) / 1e9)
 }
 
-// When the Sun is highest at this place, more or less. Clocks differ from it, by an hour or two in Catalonia.
+// Approximate solar noon at this location. Civil time differs by one to two hours in Catalonia.
 noon_today :: proc(place: Place) -> astronomy.Time {
 	midnight := i64(real_time()) / SECONDS_PER_DAY * SECONDS_PER_DAY
 	return astronomy.Time(midnight) + astronomy.Time((12 - place.longitude / 15) * 3600)

@@ -1,22 +1,22 @@
 /*
-Arcs of circles, which roads and painted lines are made of.
+Circular arcs, the primitive for roads and painted lines.
 */
 module arcs;
 
-// Where a place is compared to an arc.
+// Position relative to an arc.
 public struct On_Road {
-	public float  across;   // m from the center line, positive to the right
-	public float2 outward;  // the direction in which that grows
-	public float  part;     // from 0 at its start to 1 at its end
-	public float  chord;    // m from its start to its end, in a straight line
-	public bool   beyond;   // after its end
+	public float  across;   // m, signed distance to the centerline, positive to the right
+	public float2 outward;  // gradient of `across`
+	public float  part;     // arc parameter, 0 at the start to 1 at the end
+	public float  chord;    // m, chord length
+	public bool   beyond;   // past the end point
 };
 
 /*
-With `bend` = 0 it's a straight line, and close to that a circle can have a radius of thousands of kilometers, which is
-too much for 32 bits. So everything here is multiplied by 4 * bend, and then nothing gets large.
+For `bend` = 0 the arc is a line, and close to it the radius reaches thousands of km, beyond f32 precision. The equation is therefore multiplied by
+4 * bend, which keeps all terms bounded.
 
-	x, y:    along the straight line from a to b, and to the left of it
+	x, y:    along the chord from a to b, and to the left of it
 	circle:  bend * (x² - L * x + y²) * 4 - 2 * (1 - bend²) * L * y = 0
 */
 public On_Road on_arc(float2 p, float4 ends, float bend) {
@@ -25,7 +25,7 @@ public On_Road on_arc(float2 p, float4 ends, float bend) {
 	float2 along = chord / size, left = float2(-along.y, along.x);
 	float2 q     = float2(dot(p - ends.xy, along), dot(p - ends.xy, left));
 	float  square = bend * bend;
-	// The direction of the road at `a` is (c, -s), and at `b` it's (c, s).
+	// The tangent is (c, -s) at `a`, and (c, s) at `b`.
 	float  c = (1 - square) / (1 + square), s = 2 * bend / (1 + square);
 	float  after = q.x * c - q.y * s, before = (size - q.x) * c - q.y * s;
 
@@ -33,7 +33,7 @@ public On_Road on_arc(float2 p, float4 ends, float bend) {
 	float2 out_;
 	on.beyond = after < 0 || before < 0;
 	if (on.beyond) {
-		// The ends are round.
+		// Round caps.
 		out_      = after < 0 ? q : q - float2(size, 0);
 		on.across = max(length(out_), 1e-4);
 		out_     /= on.across;

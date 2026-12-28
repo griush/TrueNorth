@@ -1,13 +1,11 @@
 /*
-Where the Sun, the Moon and the stars are at any moment, seen from the turning Earth.
+Ephemerides of the Sun, the Moon and the stars, in Earth-fixed coordinates.
 
-Astronomers use axes that don't turn: z through the north pole, and x towards the point where the Sun
-crosses the equator in March. Everything is calculated in those "equatorial" axes first, and then turned
-into the Earth-fixed axes of package earth. That last step alone makes everything rise and set.
+Positions are computed in equatorial coordinates, an inertial frame with z towards the celestial north pole and x towards the vernal equinox. They are
+then transformed to the Earth-fixed frame of package earth, which accounts for the diurnal motion.
 
-The formulas are from Jean Meeus, Astronomical Algorithms. Compared to those of JPL, which sends probes to other planets, the Sun is
-off by less than 3 arcseconds and the Moon by less than 8, while both are 1900 wide in the sky. Eclipses need that: 4 arcseconds
-move the shadow of the Moon by about 7 km.
+Algorithms from Jean Meeus, Astronomical Algorithms. Maximum deviation from the JPL ephemerides: 3 arcseconds for the Sun and 8 for the Moon, at an
+apparent diameter of 1900. Eclipses require this accuracy, as 4 arcseconds displace the shadow of the Moon by about 7 km.
 */
 package astronomy
 
@@ -16,27 +14,27 @@ import "core:math/linalg"
 
 SUN_RADIUS        :: 695_700_000.0      // m
 MOON_RADIUS       :: 1_737_400.0        // m
-ASTRONOMICAL_UNIT :: 149_597_870_700.0  // m, the average distance to the Sun
+ASTRONOMICAL_UNIT :: 149_597_870_700.0  // m
 
-// Seconds since 1970 UTC, as in core:time.
+// Unix time in seconds (UTC), as in core:time.
 Time :: distinct f64
 
 @(private) DEG :: math.RAD_PER_DEG
 
-// Days since noon on January 1st, 2000 ("J2000"), which is what the formulas count from.
+// Days since the epoch J2000 (January 1st, 2000, 12:00).
 @(private)
 days :: proc(time: Time) -> f64 {
 	return f64(time) / 86400 - 10957.5
 }
 
-// Centuries since J2000, but of perfectly even time. The Earth slows down, so UTC lags behind it.
+// Julian centuries since J2000 in Terrestrial Time, which is uniform, unlike UTC.
 @(private)
 centuries :: proc(time: Time) -> f64 {
-	EVEN_TIME_AHEAD :: 69.2 // s, and changes by less than a second per year
+	EVEN_TIME_AHEAD :: 69.2 // s, Delta T. Changes by less than a second per year.
 	return (days(time) + EVEN_TIME_AHEAD / 86400.0) / 36525
 }
 
-// How far the Earth has turned.
+// Sidereal time.
 sidereal_angle :: proc(time: Time) -> f64 {
 	d := days(time)
 	t := d / 36525
@@ -73,15 +71,14 @@ rotate_y :: proc(angle: f64) -> matrix[3, 3]f64 {
 	}
 }
 
-// Takes equatorial axes of this moment to Earth-fixed ones.
+// Rotation from equatorial coordinates of date to the Earth-fixed frame.
 @(private)
 earth_from_equatorial :: proc(time: Time) -> matrix[3, 3]f64 {
 	return rotate_z(-sidereal_angle(time))
 }
 
 /*
-The Earth's axis slowly wobbles like a spinning top, once every 26,000 years. Star catalogs are for the
-year 2000, and by now everything has moved by a third of a degree.
+Axial precession, with a period of 26,000 years. Star catalogues refer to J2000, a difference of about a third of a degree at present.
 */
 @(private)
 precession :: proc(time: Time) -> matrix[3, 3]f64 {
@@ -93,7 +90,7 @@ precession :: proc(time: Time) -> matrix[3, 3]f64 {
 	return rotate_z(z) * rotate_y(-theta) * rotate_z(zeta)
 }
 
-// Takes directions from a star catalog (J2000) to Earth-fixed axes.
+// Rotation from J2000 catalogue coordinates to the Earth-fixed frame.
 stars_orientation :: proc(time: Time) -> quaternion256 {
 	return linalg.quaternion_from_matrix3_f64(earth_from_equatorial(time) * precession(time))
 }
@@ -101,8 +98,7 @@ stars_orientation :: proc(time: Time) -> quaternion256 {
 @(private)
 ecliptic_tilt :: proc(T: f64) -> f64 { return (23.4392911 - 0.0130042 * T) * DEG }
 
-// Longitude and latitude along the path of the Sun ("ecliptic"), to equatorial axes. That path is tilted
-// by the 23.4 degrees that give us seasons.
+// Ecliptic longitude and latitude to equatorial coordinates, using the obliquity of 23.4 degrees.
 @(private)
 equatorial_from_ecliptic :: proc(longitude, latitude: f64, T: f64) -> [3]f64 {
 	tilt := ecliptic_tilt(T)
@@ -115,13 +111,12 @@ equatorial_from_ecliptic :: proc(longitude, latitude: f64, T: f64) -> [3]f64 {
 
 @(private)
 Sun_Term :: struct {
-	size, phase, speed: f64, // hundred millionths of a radian, radians, and radians per thousand years
+	size, phase, speed: f64, // amplitude in 1e-8 rad, phase in rad, frequency in rad per millennium
 }
 
 /*
-The Earth's path is an ellipse, on which it moves faster when it's closer to the Sun. And then the Moon and the other planets pull it
-a bit back and forth. Added up, these waves give its place. The first group is for the year 2000. The others are how that changes in
-a thousand years, and how that change changes. It's the start of a theory called VSOP87.
+Truncated VSOP87 series for the heliocentric position of the Earth. Periodic terms for the elliptical orbit and the perturbations by the Moon and
+planets. The first group is of order 0 in time, followed by the coefficients of T and T², with T in millennia.
 */
 @(private, rodata)
 SUN_TERMS := [?]Sun_Term{
@@ -168,17 +163,17 @@ SUN_TERMS_CHANGE_2 := [?]Sun_Term{
 	{309, 0.867, 12566.152},
 }
 
-// In radians and meters.
+// Radians and meters.
 @(private)
 sun_ecliptic :: proc(T: f64) -> (longitude, distance: f64) {
 	add :: proc(terms: []Sun_Term, t: f64) -> (sum: f64) {
 		for term in terms { sum += term.size * math.cos(term.phase + term.speed * t) }
 		return sum * 1e-8
 	}
-	ABERRATION :: -20.49 / 3600.0 * DEG // the light is 8 minutes old
+	ABERRATION :: -20.49 / 3600.0 * DEG // light travel time of 8 minutes
 	t        := T / 10
 	earth    := add(SUN_TERMS[:], t) + add(SUN_TERMS_CHANGE[:], t) * t + add(SUN_TERMS_CHANGE_2[:], t) * t * t
-	longitude = earth + math.PI + ABERRATION // we see the Sun on the other side
+	longitude = earth + math.PI + ABERRATION // geocentric longitude is opposite
 
 	M      := (357.52911 + 35999.05029 * T - 0.0001537 * T * T) * DEG
 	e      := 0.016708634 - 0.000042037 * T
@@ -190,8 +185,8 @@ sun_ecliptic :: proc(T: f64) -> (longitude, distance: f64) {
 @(private)
 Moon_Term :: struct {
 	D, M, Mm, F: f64,
-	longitude:   f64, // millionths of a degree
-	distance:    f64, // meters
+	longitude:   f64, // 1e-6 degrees
+	distance:    f64, // m
 }
 
 @(private)
@@ -201,8 +196,8 @@ Moon_Latitude_Term :: struct {
 }
 
 /*
-The Moon is pulled by the Earth and the Sun at the same time, so its path is messy. Each line is one
-wobble: a combination of four angles, and how much it changes the Moon's position.
+Truncated lunar theory (ELP2000). Each row is a periodic term: the multiples of the four fundamental arguments, and the amplitudes in longitude
+and distance.
 */
 @(private, rodata)
 MOON_TERMS := [?]Moon_Term{
@@ -332,15 +327,15 @@ MOON_LATITUDE_TERMS := [?]Moon_Latitude_Term{
 	{2, -2,  0,  1,     107},
 }
 
-// In radians and meters.
+// Radians and meters.
 @(private)
 moon_ecliptic :: proc(T: f64) -> (longitude, latitude, distance: f64) {
 	mean := 218.3164477 + 481267.88123421 * T - 0.0015786 * T * T
-	D    := (297.8501921 + 445267.1114034  * T - 0.0018819 * T * T) * DEG // angle between Moon and Sun
-	M    := (357.5291092 + 35999.0502909   * T - 0.0001536 * T * T) * DEG // the Earth's place on its ellipse
-	Mm   := (134.9633964 + 477198.8675055  * T + 0.0087414 * T * T) * DEG // the Moon's place on its ellipse
-	F    := (93.2720950  + 483202.0175233  * T - 0.0036539 * T * T) * DEG // since it last crossed the ecliptic
-	E    := 1 - 0.002516 * T - 0.0000074 * T * T // the Earth's path slowly becomes rounder
+	D    := (297.8501921 + 445267.1114034  * T - 0.0018819 * T * T) * DEG // mean elongation of the Moon
+	M    := (357.5291092 + 35999.0502909   * T - 0.0001536 * T * T) * DEG // mean anomaly of the Sun
+	Mm   := (134.9633964 + 477198.8675055  * T + 0.0087414 * T * T) * DEG // mean anomaly of the Moon
+	F    := (93.2720950  + 483202.0175233  * T - 0.0036539 * T * T) * DEG // argument of latitude
+	E    := 1 - 0.002516 * T - 0.0000074 * T * T // decreasing eccentricity of the Earth's orbit
 
 	sum_longitude, sum_latitude, sum_distance: f64
 	for term in MOON_TERMS {
@@ -354,7 +349,7 @@ moon_ecliptic :: proc(T: f64) -> (longitude, latitude, distance: f64) {
 		scale := math.pow(E, abs(term.M))
 		sum_latitude += term.latitude * scale * math.sin(angle)
 	}
-	// The pull of Venus and Jupiter, and the Earth isn't a sphere.
+	// Additive terms: perturbations by Venus and Jupiter, and the flattening of the Earth.
 	L     := mean * DEG
 	venus := (119.75 + 131.849 * T) * DEG
 	sum_longitude += 3958 * math.sin(venus) + 1962 * math.sin(L - F) + 318 * math.sin((53.09 + 479264.290 * T) * DEG)
@@ -367,36 +362,36 @@ moon_ecliptic :: proc(T: f64) -> (longitude, latitude, distance: f64) {
 	return
 }
 
-// In meters from the center of the Earth, in Earth-fixed axes.
+// Meters from the center of the Earth, Earth-fixed.
 sun_position :: proc(time: Time) -> [3]f64 {
 	T := centuries(time)
 	longitude, distance := sun_ecliptic(T)
 	return earth_from_equatorial(time) * equatorial_from_ecliptic(longitude, 0, T) * distance
 }
 
-// If the Moon hides a part of the Sun somewhere on the Earth. From one side of it to the other, the Moon moves 2 degrees in the sky.
+// Whether a solar eclipse is visible anywhere on Earth. The lunar parallax across the Earth is 2 degrees.
 eclipse_somewhere :: proc(time: Time) -> bool {
 	sun, moon := linalg.normalize(sun_position(time)), linalg.normalize(moon_position(time))
 	return linalg.dot(sun, moon) > 0 && linalg.length(linalg.cross(sun, moon)) < 0.027
 }
 
 /*
-The shadow of the Earth, where the Moon passes through it in a lunar eclipse. It has two parts: in the umbra the Earth hides all of the
-Sun, and in the penumbra around it only a piece.
+Geometry of a lunar eclipse. The umbra is the region of total occultation of the Sun by the Earth, and the penumbra that of partial
+occultation.
 */
 Earth_Shadow :: struct {
-	moon:     [3]f64, // m, from the middle of the shadow to the center of the Moon, in Earth-fixed axes
-	umbra:    f64,    // m, from the middle to its edge
+	moon:     [3]f64, // m, from the shadow axis to the center of the Moon, Earth-fixed
+	umbra:    f64,    // m, radius
 	penumbra: f64,
 }
 
-// `ok` is false if the shadow doesn't touch the Moon.
+// `ok` is false if the Moon is outside of the penumbra.
 earth_shadow :: proc(time: Time) -> (shadow: Earth_Shadow, ok: bool) {
 	EARTH_RADIUS :: 6_378_137.0
 	sun, moon    := sun_position(time), moon_position(time)
 	sun_distance := linalg.length(sun)
 	sun          /= sun_distance
-	behind       := -linalg.dot(moon, sun) // the Earth
+	behind       := -linalg.dot(moon, sun) // distance beyond the Earth
 	if behind < 0 { return }
 	shadow.moon     = moon + sun * behind
 	shadow.umbra    = EARTH_RADIUS - behind * (SUN_RADIUS - EARTH_RADIUS) / sun_distance
@@ -404,8 +399,7 @@ earth_shadow :: proc(time: Time) -> (shadow: Earth_Shadow, ok: bool) {
 	return shadow, linalg.length(shadow.moon) < shadow.penumbra + MOON_RADIUS
 }
 
-// In meters from the center of the Earth, in Earth-fixed axes. The Moon is so close that it is in a
-// noticeably different direction for people on opposite sides of the Earth.
+// Meters from the center of the Earth, Earth-fixed. Lunar parallax is significant, so the direction depends on the observer.
 moon_position :: proc(time: Time) -> [3]f64 {
 	T := centuries(time)
 	longitude, latitude, distance := moon_ecliptic(T)
@@ -413,16 +407,15 @@ moon_position :: proc(time: Time) -> [3]f64 {
 }
 
 /*
-Takes the Moon's own axes to Earth-fixed ones: x out of the middle of the side that we see, and z through its north pole.
+Rotation from the selenographic frame to the Earth-fixed frame: x points to the center of the near side, and z to the lunar north pole.
 
-The Moon turns once per orbit, so it always shows us the same side. Almost: it turns evenly, but moves faster when it's
-closer to us, and its axis is tilted. So it seems to nod and shake its head a little ("libration"), and we get to see 59% of it.
+Rotation is synchronous. Libration results from the orbital eccentricity and the axial tilt, which makes 59% of the surface visible over time.
 */
 moon_orientation :: proc(time: Time) -> quaternion256 {
-	TILT :: 1.54242 * DEG // of the Moon's equator, to the ecliptic
+	TILT :: 1.54242 * DEG // inclination of the lunar equator to the ecliptic
 	T    := centuries(time)
-	node := (125.0445479 - 1934.1362891  * T + 0.0020754 * T * T) * DEG // where its orbit crosses the ecliptic
-	F    := (93.2720950  + 483202.0175233 * T - 0.0036539 * T * T) * DEG // since it last did that, on average
+	node := (125.0445479 - 1934.1362891  * T + 0.0020754 * T * T) * DEG // longitude of the ascending node
+	F    := (93.2720950  + 483202.0175233 * T - 0.0036539 * T * T) * DEG // mean argument of latitude
 	return linalg.quaternion_from_matrix3_f64(
 		earth_from_equatorial(time) * rotate_x(ecliptic_tilt(T)) * rotate_z(node) * rotate_x(-TILT) * rotate_z(F + math.PI))
 }

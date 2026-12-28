@@ -4,33 +4,33 @@ import "core:log"
 import "forge:gpu"
 import "pack"
 
-// What the ground is made of, up close. In the order of ground_material.slang. They come from the packs, where they have these names.
+// Close-range ground materials, in the order of ground_material.slang. Resolved by name from the packs.
 Ground_Kind :: enum { Grass, Shrubs, Rock, Soil, Stones, Sand, Snow, Asphalt, Asphalt_New, Asphalt_Worn, Asphalt_Old }
 
 Ground_Materials :: struct {
-	list:       [Ground_Kind]Maybe(Pack_Material), // nil if no pack has it
-	grey, flat: u32, // textures for those that aren't loaded
+	list:       [Ground_Kind]Maybe(Pack_Material), // nil if no pack contains it
+	grey, flat: u32, // fallback textures for non-resident materials
 	buffers:    [gpu.FRAMES_IN_FLIGHT]gpu.Buffer, // [Ground_Kind]Ground_Material
 }
 
 Pack_Material :: struct {
 	using material: pack.Material,
-	textures:       [2]int, // color and normal, in Models.textures
+	textures:       [2]int, // color and normal, indices into Models.textures
 }
 
 // Must match Material in shaders/common/frame.slang.
 Ground_Material :: struct {
 	average: [3]f32,
-	color:   u32, // textures
+	color:   u32, // texture index
 	normal:  u32,
 	repeats: f32, // see pack.Material
 	largest: f32,
 	_:       u32,
 }
 
-// If a pack isn't there or is broken, the ground only has colors.
+// Missing or corrupt packs degrade to untextured ground colors.
 materials_create :: proc(m: ^Ground_Materials, device: ^gpu.Device, models: ^Models) -> gpu.Error {
-	// One block of 4 x 4 pixels of a grey that is half as high as possible, and one that faces up.
+	// BC block with constant gray and medium height, and one with a flat normal.
 	GREY :: [?]u8{128, 128, 0, 0, 0, 0, 0, 0, 0x10, 0x84, 0x10, 0x84, 0, 0, 0, 0}
 	FLAT :: [?]u8{128, 128, 0, 0, 0, 0, 0, 0, 128, 128, 0, 0, 0, 0, 0, 0}
 	grey, flat := GREY, FLAT
@@ -42,7 +42,7 @@ materials_create :: proc(m: ^Ground_Materials, device: ^gpu.Device, models: ^Mod
 	return nil
 }
 
-// Again when the packs change.
+// Call again when the packs change.
 materials_find :: proc(m: ^Ground_Materials, models: ^Models) {
 	m.list = {}
 	missing: bit_set[Ground_Kind]
@@ -51,10 +51,10 @@ materials_find :: proc(m: ^Ground_Materials, models: ^Models) {
 		switch {
 		case err == nil:                             material = found
 		case err == pack.Error(pack.Pack_Error.Not_Found): missing += {kind}
-		case: log.errorf("The ground looks simple, as the packs have no usable material %v: %v", kind, err)
+		case: log.errorf("Ground material %v is unusable, using flat colors: %v", kind, err)
 		}
 	}
-	if missing != {} { log.warnf("The ground looks simple, as no pack in data/packs has these materials: %v", missing) }
+	if missing != {} { log.warnf("Ground materials missing from data/packs, using flat colors: %v", missing) }
 }
 
 @(private="file")
@@ -66,7 +66,7 @@ material_find :: proc(models: ^Models, kind: Ground_Kind) -> (m: Pack_Material, 
 	for p in models.packs {
 		id   := pack.find(p.pack, .Material, names[kind]) or_continue
 		from := pack.read_material(p.pack, id) or_return
-		if from.repeats <= 0 { continue } // of a model, such as a "Rock"
+		if from.repeats <= 0 { continue } // a material of a model, such as "Rock"
 		color, has_color   := p.textures[from.color]
 		normal, has_normal := p.textures[from.normal]
 		if !has_color || !has_normal { return m, .Corrupt }
@@ -75,12 +75,12 @@ material_find :: proc(models: ^Models, kind: Ground_Kind) -> (m: Pack_Material, 
 	return m, .Not_Found
 }
 
-// Returns where the shaders find them in this frame. Until their textures are there, the ground only has colors.
+// Returns the GPU address for this frame. Materials are flat colors until their textures are resident.
 materials_update :: proc(m: ^Ground_Materials, models: ^Models, frame: gpu.Frame, height: f64) -> gpu.Address {
-	VISIBLE_BELOW :: 60_000 // m. From higher up, the ground only has colors anyway, so they can go.
+	VISIBLE_BELOW :: 60_000 // m. Above this only flat colors are visible, so the textures are evicted.
 	table: [Ground_Kind]Ground_Material
 	for &out, kind in table {
-		out = {average = 0.2234, color = m.grey, normal = m.flat, repeats = 1} // of GREY
+		out = {average = 0.2234, color = m.grey, normal = m.flat, repeats = 1} // value of GREY
 		from := m.list[kind].? or_continue
 		if height > VISIBLE_BELOW { continue }
 		color, normal := texture_use(models, from.textures[0]), texture_use(models, from.textures[1])

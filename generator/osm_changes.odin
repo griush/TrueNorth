@@ -1,6 +1,6 @@
-package terrain_tool
+package generator
 
-import "../../terrain"
+import "../terrain"
 import "core:compress/deflate"
 import "core:fmt"
 import "core:math"
@@ -12,10 +12,10 @@ import "core:strings"
 import "core:time"
 
 /*
-Which roads and buildings changed since we downloaded them. Geofabrik has a small file with all changes of each day ("OsmChange", which is XML),
-so we don't need to download everything again to know that.
+Detects changes of roads and buildings since the download, from the daily OsmChange diffs (XML) by Geofabrik, without downloading the full extract
+again.
 
-Most changes don't matter to us, such as the name of a street. So this compares what we would read from each road and building before and after.
+Most changes are irrelevant, such as names, so the parsed representation of each element is compared before and after.
 */
 Road_Or_Building :: struct {
 	road:        terrain.Road_Kind,
@@ -44,7 +44,7 @@ Changed_Way :: struct {
 
 @(private="file")
 Changed_Files :: struct {
-	nodes:     map[i64][2]f64, // where they are now, as longitude and latitude in degrees
+	nodes:     map[i64][2]f64, // current positions, as longitude and latitude in degrees
 	ways:      map[i64]Changed_Way,
 	relations: map[i64]Changed_Relation,
 }
@@ -57,7 +57,7 @@ Changed_Relation :: struct {
 	deleted: bool,
 }
 
-// Compares the region with what Geofabrik has now, and prints what it finds. This never changes what we downloaded.
+// Compares the region to the current Geofabrik data and prints the result. The cache is not modified.
 osm_file_changes :: proc(region: terrain.Region, path: string) -> (changed, ok: bool) {
 	area := region.header.area
 	info, info_err := os.stat(path, context.temp_allocator)
@@ -71,11 +71,11 @@ osm_file_changes :: proc(region: terrain.Region, path: string) -> (changed, ok: 
 		name      := file_path[strings.last_index_any(file_path, "/\\") + 1:]
 		cached_info, err := os.stat(file_path, context.temp_allocator)
 		if err != nil {
-			fmt.printfln("  roads and buildings: %s is not in the cache anymore, so there is nothing to compare with", name)
+			fmt.printfln("  roads and buildings: %s is not cached, comparison not possible", name)
 			return true, true
 		}
 		if time.diff(info.modification_time, cached_info.modification_time) > 0 {
-			fmt.printfln("  roads and buildings: %s is newer than this region", name)
+			fmt.printfln("  roads and buildings: the cached %s is newer than this region", name)
 			return true, true
 		}
 		file := osm_open(file_path) or_return
@@ -84,12 +84,12 @@ osm_file_changes :: proc(region: terrain.Region, path: string) -> (changed, ok: 
 		newest = max(newest, until)
 	}
 	for c, i in ([]Changes{roads, houses}) {
-		fmt.printfln("  %s: %d changes (%d new, %d different, %d deleted)", "roads" if i == 0 else "buildings", c.added + c.changed + c.deleted, c.added, c.changed, c.deleted)
+		fmt.printfln("  %s: %d changes (%d added, %d modified, %d deleted)", "roads" if i == 0 else "buildings", c.added + c.changed + c.deleted, c.added, c.changed, c.deleted)
 		if c != {} { changed = true }
 	}
 	year, month, day := time.date(time.unix(i64(newest), 0))
 	hour, minute, _  := time.clock(time.unix(i64(newest), 0))
-	fmt.printfln("  Changes of roads and buildings after %d-%02d-%02d %02d:%02d UTC are not in there yet. New ones come once a day.", year, int(month), day, hour, minute)
+	fmt.printfln("  Diffs are published daily: changes to roads and buildings after %d-%02d-%02d %02d:%02d UTC are not included.", year, int(month), day, hour, minute)
 	return changed, true
 }
 
@@ -124,10 +124,10 @@ count_changes :: proc(file: ^Osm_File, area: terrain.Area, roads, houses: ^Chang
 	last: int
 	last, newest = change_state(fmt.tprintf("%s/state.txt", file.updates)) or_return
 	if last <= file.number { return file.time, true }
-	fmt.printfln("  getting %d day%s of changes of %s...", last - file.number, "" if last == file.number + 1 else "s", file.path[strings.last_index_any(file.path, "/\\") + 1:])
+	fmt.printfln("  fetching diffs for %d day%s of %s...", last - file.number, "" if last == file.number + 1 else "s", file.path[strings.last_index_any(file.path, "/\\") + 1:])
 
 	all: Changed_Files
-	moved_nodes: [dynamic]i64 // sorted. Also new ones.
+	moved_nodes: [dynamic]i64 // sorted, including new nodes
 	defer delete(moved_nodes)
 	for number in file.number + 1..=last {
 		url  := fmt.tprintf("%s/%03d/%03d/%03d.osc.gz", file.updates, number / 1_000_000, number / 1000 % 1000, number % 1000)
@@ -146,7 +146,7 @@ count_changes :: proc(file: ^Osm_File, area: terrain.Area, roads, houses: ^Chang
 		read_changes(string(text[:]), &all)
 	}
 
-	// Points can also change without moving, such as when they become a crossing.
+	// Nodes can also change without moving, for example when tagged as a crossing.
 	{
 		ids := make([dynamic]i64, 0, len(all.nodes))
 		defer delete(ids)
@@ -158,7 +158,7 @@ count_changes :: proc(file: ^Osm_File, area: terrain.Area, roads, houses: ^Chang
 		for id, i in ids { if linalg.distance(before[i], all.nodes[id]) > 1e-7 { append(&moved_nodes, id) } }
 	}
 
-	// What we have. The ways of changed buildings with a courtyard have no tags that we want themselves.
+	// Cached elements. Member ways of building relations have no relevant tags of their own.
 	also: [dynamic]i64
 	defer delete(also)
 	for _, r in all.relations { append(&also, ..r.members) }
@@ -169,14 +169,14 @@ count_changes :: proc(file: ^Osm_File, area: terrain.Area, roads, houses: ^Chang
 
 	Found :: struct {
 		info:  Road_Or_Building,
-		nodes: []i64, // to know if it's in the area
+		nodes: []i64, // to test for the area
 		kind:  enum { New, Different, Deleted },
 	}
 	found: [dynamic]Found
 	defer delete(found)
 	old := make(map[i64]int, len(ways) * 2)
 	defer delete(old)
-	moved: map[i64]struct{} // ways that aren't where they were
+	moved: map[i64]struct{} // ways with modified geometry
 	defer delete(moved)
 	for way, i in ways {
 		old[way.id] = i
@@ -223,7 +223,7 @@ count_changes :: proc(file: ^Osm_File, area: terrain.Area, roads, houses: ^Chang
 		append(&found, Found{r.info, nodes_of(r.members[0], ways, old, all), .New})
 	}
 
-	// Which of those are in the area? For that, we need to know where the first node of each is.
+	// Determines which of them are in the area, by the position of their first node.
 	ids: [dynamic]i64
 	defer delete(ids)
 	for f in found { if len(f.nodes) > 0 { append(&ids, f.nodes[0]) } }
@@ -253,7 +253,7 @@ count_changes :: proc(file: ^Osm_File, area: terrain.Area, roads, houses: ^Chang
 	return newest, true
 }
 
-// The number of the last day of changes, and its date.
+// Sequence number and date of the latest diff.
 @(private="file")
 change_state :: proc(url: string) -> (number: int, date: u32, ok: bool) {
 	path := cached(GEOFABRIK_CACHE + "/state.txt")
@@ -274,7 +274,7 @@ change_state :: proc(url: string) -> (number: int, date: u32, ok: bool) {
 	return number, date, number > 0
 }
 
-// Only understands the XML that Geofabrik writes: a list of tags in < and >.
+// Minimal XML tokenizer for the output of Geofabrik.
 @(private="file")
 read_changes :: proc(text: string, all: ^Changed_Files) {
 	attribute :: proc(tag, name: string) -> string {
@@ -288,7 +288,7 @@ read_changes :: proc(text: string, all: ^Changed_Files) {
 
 	deleted: bool
 	id:      i64
-	list:    [dynamic]i64 // nodes or members
+	list:    [dynamic]i64 // node references or members
 	tags:    [dynamic]Osm_Tag
 	defer delete(tags)
 	rest := text

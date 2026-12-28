@@ -1,31 +1,27 @@
 package flight
 
 /*
-How strips affect each other, and planes the ground: the "lifting line" theory of Prandtl, from 1918, solved with numbers.
+Numerical lifting line theory (Prandtl, 1918): mutual induction between strips, and ground effect.
 
-A wing makes lift because air goes faster over it than below it, which is the same as air that goes around it: a vortex
-along the wing. How much goes around is the "circulation", and lift is proportional to it. But a vortex can't just end
-in the air. Where the lift changes from one strip to the next, and most of all at the tips, it bends and continues
-behind the plane. So every strip is a horseshoe: one part along the wing, and two legs that go back forever. The legs of
-neighbours with the same lift cancel out.
+Lift corresponds to a bound vortex along the wing, with a strength given by the circulation. As vortices can't end in the fluid, spanwise changes of
+circulation are shed as trailing vortices. Each strip is modeled as a horseshoe vortex, with a bound segment and two semi-infinite trailing legs.
 
-Each horseshoe moves the air everywhere around it ("Biot-Savart", the same law as for the magnetism around a wire). That
-gives us, without any extra rules:
-	- Less lift near the tips, and "induced drag": the wing flies in air that it pushes down itself.
-	- Downwash on the tail, depending on where the tail is.
-	- Ground effect: the ground stops that air from going down.
+The induced velocities follow from the Biot-Savart law. Several effects result without additional models:
+	- spanwise lift distribution and induced drag
+	- downwash at the horizontal tail
+	- ground effect
 
-The lift of a strip depends on the air around it, and the air on the lift of all strips. See `circulation_advance`.
+Lift and induced velocity are mutually dependent for all strips. For the solver, see `circulation_advance`.
 */
 
 import "core:math"
 import "core:math/linalg"
 
 /*
-How fast the air moves at `point` because of a horseshoe with a circulation of 1 m²/s. It goes from far behind to `a`,
-along the wing to `b`, and back again. `behind` has length 1. Multiply by the circulation.
+Velocity induced at `point` by a horseshoe vortex of unit circulation. It runs from infinity to `a`, along the wing to `b`, and back to infinity.
+`behind` is the unit vector of the trailing legs.
 
-Close to an infinitely thin vortex air would move infinitely fast. Real ones have a core, where it slows down again.
+A viscous core model removes the singularity at the vortex line.
 */
 @(private)
 horseshoe :: proc(point, a, b, behind: [3]f64, core: f64, with_middle: bool) -> (velocity: [3]f64) {
@@ -47,14 +43,14 @@ horseshoe :: proc(point, a, b, behind: [3]f64, core: f64, with_middle: bool) -> 
 	return velocity / (4 * math.PI)
 }
 
-// The ends of a strip. The air goes around it from the first to the second like the fingers of a right hand.
+// End points of the bound segment, ordered by the right-hand rule for the circulation.
 @(private)
 strip_ends :: proc(strip: ^Strip) -> (a, b: [3]f64) {
 	half := strip.along * strip.width / 2 * strip.side
 	return strip.position - half, strip.position + half
 }
 
-// The ground below, in the plane's axes. It acts like a mirror: as if there was another plane below it, upside down.
+// Ground plane in body axes, modeled with mirror image vortices.
 @(private)
 Mirror :: struct {
 	exists: bool,
@@ -65,7 +61,7 @@ Mirror :: struct {
 @(private)
 mirror_make :: proc(state: State, model: ^Model, environment: Environment) -> Mirror {
 	g := environment.ground
-	if g.up == 0 || g.height > 2 * model.wing_span { return {} } // too far away to matter
+	if g.up == 0 || g.height > 2 * model.wing_span { return {} } // negligible ground effect
 	return {true, to_body(state, g.up), max(g.height, 0)}
 }
 
@@ -74,7 +70,7 @@ mirror_point  :: proc(m: Mirror, p: [3]f64) -> [3]f64 { return p - m.up * 2 * (l
 @(private)
 mirror_vector :: proc(m: Mirror, v: [3]f64) -> [3]f64 { return v - m.up * 2 * linalg.dot(m.up, v) }
 
-// Where the air goes that leaves the wings, in the plane's axes.
+// Direction of the trailing vortices, in body axes.
 @(private)
 wake_direction :: proc(state: State, environment: Environment) -> [3]f64 {
 	r := readings(state, environment.air)
@@ -82,10 +78,11 @@ wake_direction :: proc(state: State, environment: Environment) -> [3]f64 {
 }
 
 /*
-How much of a vortex a strip makes, 0 to 1. `cos` is that of the angle between where it goes and where the air comes from.
+Fraction of the circulation that is shed as an organized vortex, 0 to 1. `cos` is the cosine of the angle between the strip velocity and the relative
+wind.
 
-Only air from the front leaves a wing smoothly. From behind or from the side, as when parked in the wind, it breaks away. The strip
-still feels that wind, but it makes no clean vortex. Ours would blow over the wing itself, get stronger from that, and explode.
+With reversed or lateral inflow, as when parked in wind, the flow separates. The strip still experiences forces, but trailing vortices would pass over
+the wing itself and cause a numerical instability.
 */
 @(private)
 vortex_formed :: proc(cos: f64) -> f64 {
@@ -94,8 +91,8 @@ vortex_formed :: proc(cos: f64) -> f64 {
 }
 
 /*
-How fast the plane makes the air move at some point, in m/s. Both are in the plane's axes, relative to its center of
-mass. Only for looking at it: this treats all strips as if they were of other wings.
+Velocity induced by the aircraft at a point, in m/s. Both are in body axes, relative to the center of mass. For visualization only, as it uses the
+core model for distinct wings.
 */
 air_moved_by_plane :: proc(state: State, model: ^Model, environment: Environment, point: [3]f64) -> (velocity: [3]f64) {
 	behind := wake_direction(state, environment)
@@ -111,16 +108,16 @@ air_moved_by_plane :: proc(state: State, model: ^Model, environment: Environment
 	return
 }
 
-STALL_REACH :: 0.65 // chords, how far a stall disturbs the air along the wing. Chosen so that it spreads evenly.
+STALL_REACH :: 0.65 // chords, spanwise range of stall coupling. Chosen for smooth propagation.
 
-CORE :: 0.25 // size of a vortex, in chords of the wing that makes it
+CORE :: 0.25 // vortex core radius, in chords of the generating wing
 
-// How much the circulation of a strip (row) would change with that of any other (column), because of the air it moves.
+// Influence matrix: derivative of the circulation of a strip (row) with respect to that of another one (column).
 @(private)
 Influence :: [MAX_STRIPS][MAX_STRIPS]f64
 
 /*
-How fast the air moves at every strip because of all of them, in the plane's axes.
+Induced velocity at every strip, in body axes.
 */
 @(private)
 induced_velocities :: proc(state: State, model: ^Model, environment: Environment, influence: ^Influence) -> (induced: [MAX_STRIPS][3]f64) {
@@ -133,8 +130,8 @@ induced_velocities :: proc(state: State, model: ^Model, environment: Environment
 	#no_bounds_check for &at, i in strips {
 		image := mirror_point(mirror, at.position)
 		for &from, j in strips {
-			// The part along the wing doesn't move the air on the wing itself, as that is on the same line. And there the legs
-			// are always half a strip away, so they only need a core for when the air comes from the side.
+			// The bound segment is collinear with the strips of the same wing, so it induces no velocity there. The trailing legs are at least half a strip
+			// away, so a core is only needed for lateral inflow.
 			same := at.wing == from.wing
 			core := 0.05 * from.width if same else CORE * from.chord
 			v    := horseshoe(at.position, a[j], b[j], behind, core, !same)
@@ -151,12 +148,11 @@ induced_velocities :: proc(state: State, model: ^Model, environment: Environment
 }
 
 /*
-Moves the circulation of every strip towards what its lift says it should be. `amount` is how far: in reality the wake
-needs a moment to form, about the time to fly a few chords, and a very large number finds the end at once.
+Relaxes the circulation of every strip towards the value consistent with its lift. `amount` is the relaxation factor: the wake develops over several
+chord lengths, and a very large value gives the steady state.
 
-Just moving each strip by itself doesn't work. More lift on one means less on its neighbours, which then means more on
-that one again, and with narrow strips that grows until it explodes. So we solve for the change of all strips together,
-so that it's right for the circulation *after* the change ("implicit"). That is stable for any step.
+Explicit updates are unstable for narrow strips, due to the strong coupling between neighbors. The system is therefore solved implicitly for all
+changes, which is unconditionally stable.
 
 Row i of the equations:  (1 + amount) * change[i] - amount * sum(influence[i][j] * change[j]) = amount * (wanted[i] - now[i])
 */
@@ -171,9 +167,8 @@ circulation_advance :: proc(state: ^State, model: ^Model, f: ^Forces, influence:
 			change[i] = amount * (f.strips[i].circulation - state.circulation[i])
 		}
 		/*
-		A strip that stalls loses lift, which makes its neighbours fly in better air, so they don't stall. Then every other
-		strip stalls, and it stays like that. Real air doesn't, as what comes loose from the wing also disturbs the air next to
-		it. So stalled strips share their circulation with their neighbours, and the stall spreads along the wing.
+		In post-stall, lifting line theory has spurious solutions with alternating stalled strips, as a stalled strip reduces the induced angle of
+		its neighbors. Separation spreads spanwise in reality, so the circulation of stalled strips is smoothed over their neighbors.
 		*/
 		for i in 1..<n {
 			one, other := &model.strips[i - 1], &model.strips[i]
@@ -188,7 +183,7 @@ circulation_advance :: proc(state: ^State, model: ^Model, f: ^Forces, influence:
 			influence[i][i - 1]     -= shared
 			influence[i - 1][i]     -= shared
 		}
-		// Gaussian elimination. The diagonal is large, as a strip affects itself the most, so no need to reorder rows.
+		// Gaussian elimination without pivoting, as the matrix is diagonally dominant.
 		for k in 0..<n {
 			pivot := 1 / influence[k][k]
 			for i in k + 1..<n {
@@ -210,7 +205,7 @@ circulation_advance :: proc(state: ^State, model: ^Model, f: ^Forces, influence:
 	return
 }
 
-// As if the plane had been flying like this for a while. Call it after putting a plane in the middle of the air.
+// Initializes the circulation to the steady state. Call after placing an aircraft in flight.
 settle :: proc(state: ^State, model: ^Model, controls: Controls, environment: Environment) {
 	state.surfaces = controls
 	if model.engine.propeller.blades > 0 {

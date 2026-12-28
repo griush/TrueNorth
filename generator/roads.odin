@@ -1,9 +1,9 @@
-package terrain_tool
+package generator
 
-import "../../airports"
-import "../../earth"
-import "../../roads"
-import "../../terrain"
+import "../airports"
+import "../earth"
+import "../roads"
+import "../terrain"
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
@@ -14,21 +14,20 @@ import "core:strings"
 import "core:sync"
 
 /*
-Roads from OpenStreetMap. There, a road is many pieces: a new one starts whenever something changes, such as its speed limit. So this first finds
-out how all of them are connected:
+Roads from OpenStreetMap. Roads are split into many ways, one for each change of attributes. The network is reconstructed first:
 
-	1. Where three or more meet is a junction. All pieces are cut there, which leaves "edges" from one junction to the next.
-	2. At each end of an edge, we look for the one that continues it the best: straight on, and the same type of road. The others end there.
-	3. Following those gives long roads that go through many junctions, and package roads makes one smooth curve out of each.
-	4. Every tile gets the pieces of road that touch it.
+	1. Nodes shared by three or more segments are junctions. Ways are split there, which results in a graph of edges.
+	2. At each junction, edges are paired with their best continuation, by direction and class. Unpaired edges end there.
+	3. Chains of paired edges form long roads through many junctions, each fitted with a single smooth curve by package roads.
+	4. The curves are distributed to all tiles that they intersect.
 */
 Roads :: map[terrain.Tile][dynamic]terrain.Road
 
-// Curves can be this far from the points on the map, in meters, for each level. Less detailed tiles are only seen from far away.
+// Fitting tolerance in meters, per level.
 @(private="file", rodata)
 TOLERANCE := [terrain.ROADS_LEVEL + 1]f64{8 = 6, 9 = 3, 10 = 1.5, 11 = 0.75}
 
-// What we assume if the map doesn't say it. `lane` and `sides` are in meters.
+// Defaults for missing tags. `lane` and `sides` are in meters.
 @(private="file")
 Usual :: struct { lanes: int, lane, sides: f64 }
 @(private="file", rodata)
@@ -50,7 +49,7 @@ Way_Kind :: struct {
 	taxi:       Taxi_Kind,
 }
 
-// Taxiways are connected like roads, but then they go to their airport and not into tiles. Their width is 0 if the map doesn't say it.
+// Taxiways use the same graph, but are stored with their airport instead of in tiles. Their width is 0 if not tagged.
 Taxi_Kind :: struct {
 	name:    string,
 	is_lane: bool,
@@ -59,11 +58,11 @@ Taxi_Kind :: struct {
 
 Taxi_Line :: struct {
 	kind:      Way_Kind,
-	knots:     []roads.Knot, // on the map
+	knots:     []roads.Knot, // projected
 	junctions: []bool,
 }
 
-// The type of a road from its tags, and if it's one that cars or planes use.
+// Classifies a way by its tags. Only roads for cars and taxiways are used.
 road_kind :: proc(tags: []Osm_Tag) -> (kind: Way_Kind, ok: bool) {
 	lanes, width := 0, 0.0
 	surface, grade, name: string
@@ -87,7 +86,7 @@ road_kind :: proc(tags: []Osm_Tag) -> (kind: Way_Kind, ok: bool) {
 			case "residential", "living_street":                 kind.class = .Residential
 			case "service", "raceway", "busway", "bus_guideway": kind.class = .Service
 			case "track":                                        kind.class = .Track
-			case:                                                return // paths, and roads that aren't built yet
+			case:                                                return // paths, and roads under construction
 			}
 		case "aeroway":
 			if value != "taxiway" && value != "taxilane" { return }
@@ -97,9 +96,9 @@ road_kind :: proc(tags: []Osm_Tag) -> (kind: Way_Kind, ok: bool) {
 		case "taxiway", "taxiway:type": if value == "taxilane" { kind.taxi.is_lane = true }
 		case "ref":                     name = value
 		case "service":
-			if value == "parking_aisle" || value == "drive-through" { return } // these belong to a parking lot, which we don't have
+			if value == "parking_aisle" || value == "drive-through" { return } // part of parking lots, which are not modeled
 		case "area":
-			if value == "yes" { return } // a square
+			if value == "yes" { return } // pedestrian area
 		case "lanes":     lanes = strconv.parse_int(value) or_else 0
 		case "width":
 			value, _ = strings.remove_all(value, " m", context.temp_allocator)
@@ -122,7 +121,7 @@ road_kind :: proc(tags: []Osm_Tag) -> (kind: Way_Kind, ok: bool) {
 	if !is_road { return }
 	if kind.class == .Taxiway {
 		kind.taxi.surface = surface_from(surface, 3000)
-		if kind.taxi.surface == .Grass { return } // there is grass already
+		if kind.taxi.surface == .Grass { return } // indistinguishable from the ground
 		clean, _ := strings.replace_all(name, "\t", " ", context.temp_allocator)
 		kind.taxi.name = strings.clone(clean)
 		kind.flags &= {.Bridge, .Tunnel}
@@ -155,23 +154,23 @@ road_kind :: proc(tags: []Osm_Tag) -> (kind: Way_Kind, ok: bool) {
 @(private="file")
 Edge :: struct {
 	way:         int,
-	first, last: int,    // which of its nodes
-	partners:    [2]int, // the edges that continue it before the first and after the last node, or -1. See `Edge_End`.
+	first, last: int,    // node range
+	partners:    [2]int, // continuing edges at the first and last node, or -1. See `Edge_End`.
 	used:        bool,
 }
 
-// Two times the number of an edge, and 1 more for its last node.
+// Twice the edge index, plus 1 for its last node.
 @(private="file")
 Edge_End :: int
 
 @(private="file")
 Network :: struct {
 	ways:   []Osm_Way(Way_Kind),
-	places: [][2]f64,  // of each node, on a map where angles are right. The numbers of nodes in `ways` are indices here.
-	degree: []u8,      // how many pieces of road leave from each node
+	places: [][2]f64,  // per node, in a conformal projection. Node IDs in `ways` are replaced by indices into this.
+	degree: []u8,      // number of incident segments per node
 	edges:  []Edge,
 	area:   terrain.Area,
-	mutex:  sync.Mutex, // for what is below
+	mutex:  sync.Mutex, // protects the fields below
 	roads:  Roads,
 	taxiways: [dynamic]Taxi_Line,
 	points_before, points_after: int,
@@ -179,7 +178,7 @@ Network :: struct {
 }
 
 roads_load :: proc(area: terrain.Area, files: []Osm_File, airport_areas: []Airport_Area, max_level: u8) -> (result: Roads, taxiways: []Taxi_Line, ok: bool) {
-	fmt.println("Connecting roads...")
+	fmt.println("Building the road network...")
 	n := Network{area = area}
 	ways: [dynamic]Osm_Way(Way_Kind)
 	ids:  []i64
@@ -192,7 +191,7 @@ roads_load :: proc(area: terrain.Area, files: []Osm_File, airport_areas: []Airpo
 			}
 			append(&ways, ..some)
 		}
-		// Roads that go from one file to another are in both.
+		// Ways across extract boundaries are present in both.
 		slice.sort_by(ways[:], proc(a, b: Osm_Way(Way_Kind)) -> bool { return a.id < b.id })
 		n.ways = slice.unique_proc(ways[:], proc(a, b: Osm_Way(Way_Kind)) -> bool { return a.id == b.id })
 
@@ -214,7 +213,7 @@ roads_load :: proc(area: terrain.Area, files: []Osm_File, airport_areas: []Airpo
 		count := 0
 		for id in way.nodes {
 			index, _ := slice.binary_search(ids, id)
-			if math.is_nan(n.places[index].x) { continue } // the edge of the file
+			if math.is_nan(n.places[index].x) { continue } // outside of the extract
 			way.nodes[count] = i64(index)
 			count += 1
 		}
@@ -229,7 +228,7 @@ roads_load :: proc(area: terrain.Area, files: []Osm_File, airport_areas: []Airpo
 
 	total := 0.0
 	for l in n.length { total += l }
-	fmt.printfln("%.0f km of roads: %d points became %d", total / 1000, n.points_before, n.points_after)
+	fmt.printfln("%.0f km of roads: %d points simplified to %d", total / 1000, n.points_before, n.points_after)
 	slice.sort_by(n.taxiways[:], proc(a, b: Taxi_Line) -> bool {
 		if a.knots[0].at != b.knots[0].at { return a.knots[0].at.x < b.knots[0].at.x if a.knots[0].at.x != b.knots[0].at.x else a.knots[0].at.y < b.knots[0].at.y }
 		return a.knots[1].at.x < b.knots[1].at.x if a.knots[1].at.x != b.knots[1].at.x else a.knots[1].at.y < b.knots[1].at.y
@@ -247,8 +246,7 @@ touches_area :: proc(n: Network, nodes: []i64) -> bool {
 	return low.x <= n.area.east && high.x >= n.area.west && low.y <= n.area.north && high.y >= n.area.south
 }
 
-// Mercator: longitude and latitude to a flat map with the right angles, which is what curves need. The further from the equator, the larger
-// everything is.
+// Mercator projection of longitude and latitude. Conformal, as required for curve fitting, with a scale that increases with latitude.
 to_map :: proc(degrees: [2]f64) -> [2]f64 {
 	return {math.to_radians(degrees.x), math.atanh(math.sin(math.to_radians(degrees.y)))} * earth.EQUATOR_RADIUS
 }
@@ -257,7 +255,7 @@ from_map :: proc(at: [2]f64) -> earth.Location {
 	return {longitude = at.x / earth.EQUATOR_RADIUS, latitude = math.asin(math.tanh(at.y / earth.EQUATOR_RADIUS))}
 }
 
-// How many units a meter is.
+// Map units per meter.
 map_scale :: proc(at: [2]f64) -> f64 { return math.cosh(at.y / earth.EQUATOR_RADIUS) }
 
 // Steps 1 and 2.
@@ -284,7 +282,7 @@ connect_edges :: proc(n: ^Network) {
 	Leaving :: struct {
 		node:      i64,
 		end:       Edge_End,
-		direction: [2]f64, // away from the node
+		direction: [2]f64, // pointing away from the node
 	}
 	leaving := make([]Leaving, len(edges) * 2)
 	defer delete(leaving)
@@ -293,7 +291,7 @@ connect_edges :: proc(n: ^Network) {
 		for side in 0..<2 {
 			from := n.places[nodes[0 if side == 0 else len(nodes) - 1]]
 			step: [2]f64
-			// The first few meters are often drawn in a hurry.
+			// The first few meters are often inaccurate.
 			for i in 1..<len(nodes) {
 				step = n.places[nodes[i if side == 0 else len(nodes) - 1 - i]] - from
 				if linalg.length(step) > 5 * map_scale(from) { break }
@@ -323,7 +321,7 @@ connect_edges :: proc(n: ^Network) {
 				around := .Roundabout in kind_a.flags && .Roundabout in kind_b.flags
 				turn   := math.to_degrees(math.acos(clamp(-linalg.dot(a.direction, b.direction), -1, 1)))
 				if turn > (80 if around else 45) { continue }
-				// One must go in and the other out.
+				// Compatible one-way directions.
 				if .One_Way in kind_a.flags && .One_Way in kind_b.flags && (a.end & 1 == b.end & 1) == ((.Backwards in kind_a.flags) == (.Backwards in kind_b.flags)) { continue }
 				cost := turn + 10 * abs(f64(kind_a.class) - f64(kind_b.class))
 				if (.Link in kind_a.flags) != (.Link in kind_b.flags) { cost += 15 }
@@ -344,7 +342,7 @@ connect_edges :: proc(n: ^Network) {
 @(private="file")
 follow_edges :: proc(n: ^Network, max_level: u8) {
 	Chain :: struct {
-		steps:  []Edge_End, // the end where we enter each edge
+		steps:  []Edge_End, // the end at which each edge is entered
 		closed: bool,
 	}
 	chains: [dynamic]Chain
@@ -361,7 +359,7 @@ follow_edges :: proc(n: ^Network, max_level: u8) {
 	for edge, e in n.edges {
 		for side in 0..<2 { if !n.edges[e].used && edge.partners[side] < 0 { follow(n, e * 2 + side, &chains) } }
 	}
-	for edge, e in n.edges { if !edge.used { follow(n, e * 2, &chains) } } // what is left are circles
+	for edge, e in n.edges { if !edge.used { follow(n, e * 2, &chains) } } // remaining edges form closed loops
 
 	Job :: struct {
 		n:         ^Network,
@@ -377,10 +375,10 @@ follow_edges :: proc(n: ^Network, max_level: u8) {
 	})
 }
 
-// A part of a road where nothing changes.
+// A section with constant attributes.
 @(private="file")
 Stretch :: struct {
-	point: int, // where it starts
+	point: int, // start index
 	kind:  Way_Kind,
 }
 
@@ -402,7 +400,7 @@ make_road :: proc(n: ^Network, steps: []Edge_End, closed: bool, max_level: u8) {
 		count := edge.last - edge.first + 1
 		for i in 0..<count {
 			node := way.nodes[edge.first + i if step & 1 == 0 else edge.last - i]
-			if i == 0 && len(points) > 0 { continue } // the last one of the edge before
+			if i == 0 && len(points) > 0 { continue } // shared with the previous edge
 			is_junction := n.degree[node] >= 3
 			append(&points, roads.Point{n.places[node], is_junction || len(points) == 0})
 			append(&junctions, is_junction)
@@ -416,7 +414,7 @@ make_road :: proc(n: ^Network, steps: []Edge_End, closed: bool, max_level: u8) {
 		wanted := false
 		for s in stretches { wanted ||= s.kind.class < until || level == terrain.ROADS_LEVEL }
 		if !wanted { break }
-		TAXIWAY_TOLERANCE :: 0.3 // there are lines on them
+		TAXIWAY_TOLERANCE :: 0.3 // lower, as centerline markings are visible
 		tolerance := TAXIWAY_TOLERANCE if stretches[0].kind.class == .Taxiway else TOLERANCE[level]
 		knots     := roads.fit(points[:], tolerance, scale, closed, context.temp_allocator)
 		if len(knots) < 2 { continue }
@@ -456,12 +454,12 @@ add_taxiway :: proc(n: ^Network, knots: []roads.Knot, junctions: []bool, kind: W
 	append(&n.taxiways, line)
 }
 
-// Adds a stretch of road to all tiles that it touches.
+// Adds a road section to all tiles that it intersects.
 @(private="file")
 put_in_tiles :: proc(n: ^Network, knots: []roads.Knot, junctions: []bool, kind: Way_Kind, along, scale: f64, level: u8) {
 	Part :: struct {
 		tile:  terrain.Tile,
-		first: int, // knots
+		first: int, // half width plus roadside, in samples
 		last:  int,
 		start: f64,
 	}
@@ -524,7 +522,7 @@ put_in_tiles :: proc(n: ^Network, knots: []roads.Knot, junctions: []bool, kind: 
 	for part in open { finish(n, part, knots, junctions, kind) }
 }
 
-// The order in which they are made is random, as many threads do it.
+// Sorted, as the thread order is not deterministic.
 roads_sorted :: proc(list: []terrain.Road) -> []terrain.Road {
 	slice.sort_by(list, proc(a, b: terrain.Road) -> bool {
 		if a.class != b.class { return a.class < b.class }
@@ -537,19 +535,19 @@ roads_sorted :: proc(list: []terrain.Road) -> []terrain.Road {
 }
 
 /*
-Makes the ground along roads smooth. Satellites measured the top of buildings and trees too, so without this streets would go up and down.
+Smooths the terrain along roads. The elevation model includes buildings and trees, which would cause undulating streets.
 
-Bumps along a road that are shorter than 100 m or so are not real, as nobody builds roads like that. So each height becomes the lowest one around
-it, and then the highest one of those around it: that removes bumps, but leaves slopes as they are ("morphological opening").
+Bumps with a wavelength below about 100 m are not plausible for roads. They are removed by a morphological opening of the longitudinal profile, erosion
+followed by dilation, which preserves gradients.
 
-Neighbors must agree about their edge, so this also looks at all roads in the tiles around this one.
+Roads of adjacent tiles are included, for consistent results at tile edges.
 */
 roads_into_ground :: proc(source: ^Region_Source, header: terrain.Header, tile: terrain.Tile, out: ^Tile_Layers) {
 	if tile.level != terrain.ROADS_LEVEL { return }
 	STEP  :: 10.0 // m
-	BUMP  :: 5    // steps, to both sides
-	LEVEL :: 12.0 // m next to the road that are as high as it is. The closest heights that we store can be 14 m away.
-	FADE  :: 35.0 // m, from there to the ground as it was
+	BUMP  :: 5    // steps, filter radius
+	LEVEL :: 12.0 // m beside the road at road level. The nearest height samples can be 14 m away.
+	FADE  :: 35.0 // m, transition to the original terrain
 	spacing := terrain.level_spacing(tile.level)
 
 	Sum :: struct { heights, weights, most: f64 }
@@ -599,7 +597,7 @@ roads_into_ground :: proc(source: ^Region_Source, header: terrain.Header, tile: 
 				for _ in 0..<2 {
 					copy(lowest[:], heights[:])
 					for &h, i in heights {
-						// The same number to both sides, or the ends would move up or down.
+						// Symmetric window, to avoid a bias at the ends.
 						steps := min(3, i, len(heights) - 1 - i)
 						some  := around(lowest[:], i, steps)
 						h = math.sum(some) / f64(len(some))
@@ -635,7 +633,7 @@ roads_into_ground :: proc(source: ^Region_Source, header: terrain.Header, tile: 
 		if sum.weights == 0 || out.heights[i] == terrain.NO_DATA || out.heights[i] == sea { continue }
 		before := terrain.sample_to_height(header, out.heights[i])
 		height := math.lerp(before, sum.heights / sum.weights, sum.most)
-		if before > 0 { height = max(height, 0.2) } // still land
+		if before > 0 { height = max(height, 0.2) } // preserve land
 		out.heights[i] = terrain.height_to_sample(header, height)
 	}
 }

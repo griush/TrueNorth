@@ -12,19 +12,19 @@ import "core:testing"
 
 @(private="file") PATH :: #directory + "../assets/packs/default.pack"
 
-// The assets are in another repository, and everything has to work without them.
+// Assets are in a separate repository and optional.
 @(private="file")
 are_here :: proc(paths: ..string) -> bool {
 	for path in paths {
 		if !os.is_file(path) {
-			log.warnf("Not tested, as it isn't here: %s", path)
+			log.warnf("Skipped, file not found: %s", path)
 			return false
 		}
 	}
 	return true
 }
 
-// Everything in the pack of the game can be read, and refers to something that exists.
+// All entries of default.pack are readable, and all references are valid.
 @(test)
 test_trees :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
@@ -43,7 +43,7 @@ test_trees :: proc(t: ^testing.T) {
 		model, model_err := read_model(pack, e.id)
 		if !testing.expect_value(t, model_err, nil) { continue }
 		defer delete(model.data)
-		testing.expect(t, model.low.z > -5 && model.low.z < 0.3) // stands on the ground, and may have roots
+		testing.expect(t, model.low.z > -5 && model.low.z < 0.3) // base near z = 0, with a tolerance for roots
 		testing.expect(t, model.size.z > 0.1 && model.size.z < 120)
 		testing.expect_value(t, len(model.versions), 3)
 
@@ -90,7 +90,7 @@ temporary_path :: proc(t: ^testing.T, pattern: string) -> string {
 	return path
 }
 
-// What is in a pack stays exactly the same when it's written again, and more can be added.
+// A round trip preserves all entries exactly, and allows adding more.
 @(test)
 test_copy :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
@@ -130,7 +130,7 @@ test_copy :: proc(t: ^testing.T) {
 	testing.expect_value(t, read, material)
 }
 
-// Files that can't become a model say why, and never crash.
+// Invalid files must be rejected with a message, without crashing.
 @(test)
 test_broken_gltf :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
@@ -141,32 +141,32 @@ test_broken_gltf :: proc(t: ^testing.T) {
 		b := builder_create()
 		defer builder_destroy(&b)
 		problem, _ := add_gltf(&b, path).?
-		testing.expectf(t, strings.contains(problem, expected), "%q instead of %q", problem, expected, loc = loc)
+		testing.expectf(t, strings.contains(problem, expected), "got %q, expected %q", problem, expected, loc = loc)
 		testing.expect_value(t, len(b.entries), 0, loc)
 	}
 	START :: `{"asset": {"copyright": "me"}, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}], `
-	try(t, "", "not a glTF")
-	try(t, "hello", "not a glTF")
-	try(t, "glTF", "not a glTF")
-	try(t, "glTF\x02\x00\x00\x00\xff\xff\xff\xff\xff\xff\xff\xffJSON", "not complete")
-	try(t, "{}", "nothing in it")
+	try(t, "", "not a valid glTF")
+	try(t, "hello", "not a valid glTF")
+	try(t, "glTF", "not a valid glTF")
+	try(t, "glTF\x02\x00\x00\x00\xff\xff\xff\xff\xff\xff\xff\xffJSON", "truncated")
+	try(t, "{}", "scene is empty")
 	try(t, `{"extensionsRequired": ["KHR_draco_mesh_compression"]}`, "KHR_draco_mesh_compression")
-	try(t, `{"buffers": [{"uri": "../secret", "byteLength": 1}]}`, "another folder")
-	try(t, `{"buffers": [{"uri": "%2e%2e/secret", "byteLength": 1}]}`, "another folder")
-	try(t, `{"buffers": [{"uri": "/etc/hostname", "byteLength": 1}]}`, "another folder")
-	try(t, `{"buffers": [{"uri": "data:;base64,AAAA", "byteLength": 4}]}`, "not complete")
-	try(t, `{"scenes": [{"nodes": [7]}]}`, "broken")
-	try(t, `{"scenes": [{"nodes": [0]}], "nodes": [{"children": [0]}]}`, "broken")
-	try(t, START + `"meshes": [{"primitives": [{"mode": 1}]}]}`, "only triangles")
+	try(t, `{"buffers": [{"uri": "../secret", "byteLength": 1}]}`, "outside of its directory")
+	try(t, `{"buffers": [{"uri": "%2e%2e/secret", "byteLength": 1}]}`, "outside of its directory")
+	try(t, `{"buffers": [{"uri": "/etc/hostname", "byteLength": 1}]}`, "outside of its directory")
+	try(t, `{"buffers": [{"uri": "data:;base64,AAAA", "byteLength": 4}]}`, "truncated")
+	try(t, `{"scenes": [{"nodes": [7]}]}`, "invalid node index")
+	try(t, `{"scenes": [{"nodes": [0]}], "nodes": [{"children": [0]}]}`, "invalid node hierarchy")
+	try(t, START + `"meshes": [{"primitives": [{"mode": 1}]}]}`, "only triangle lists")
 	try(t, START + `"meshes": [{"primitives": [{}]}]}`, "no material")
 	MATERIAL :: START + `"materials": [{"name": "m", "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}], "meshes": [{"primitives": [` +
 		`{"material": 0, "attributes": {"POSITION": 0, "TEXCOORD_0": 0}}]}], `
-	try(t, MATERIAL + `"accessors": []}`, "vertices are broken")
+	try(t, MATERIAL + `"accessors": []}`, "invalid vertex accessor")
 	try(t, MATERIAL + `"buffers": [{"uri": "data:;base64,AAAA", "byteLength": 3}], "bufferViews": [{"buffer": 0, "byteLength": 3}],` +
-		`"accessors": [{"bufferView": 0, "componentType": 5126, "count": 1000, "type": "VEC3"}]}`, "vertices are broken")
+		`"accessors": [{"bufferView": 0, "componentType": 5126, "count": 1000, "type": "VEC3"}]}`, "invalid vertex accessor")
 }
 
-// A small pyramid of a single color, as others could make it.
+// A minimal pyramid with a uniform color, as a third-party exporter would write it.
 @(test)
 test_add_and_remove :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
@@ -190,14 +190,14 @@ test_add_and_remove :: proc(t: ^testing.T) {
 	defer builder_destroy(&b)
 	options := IMPORT_NORMAL
 	testing.expect_value(t, add_gltf(&b, green, "tree"), nil)
-	testing.expect(t, add_gltf(&b, green) != nil, "the same name twice")
+	testing.expect(t, add_gltf(&b, green) != nil, "duplicate name")
 	options.name, options.scale = "large", 10
-	testing.expect_value(t, add_gltf(&b, green, "", options), nil) // shares its material
+	testing.expect_value(t, add_gltf(&b, green, "", options), nil) // reuses its material
 	testing.expect_value(t, len(b.entries), 4)
 	options.name, options.scale = "red", 1
-	testing.expect_value(t, add_gltf(&b, red, "", options), nil) // has another one with the same name
+	testing.expect_value(t, add_gltf(&b, red, "", options), nil) // has a different material with the same name
 	testing.expect_value(t, len(b.entries), 7)
-	testing.expect(t, add_gltf(&b, nobody, "", options) != nil, "nobody made it")
+	testing.expect(t, add_gltf(&b, nobody, "", options) != nil, "no author")
 
 	path := temporary_path(t, "fsim-*.pack")
 	defer os.remove(path)
@@ -219,11 +219,11 @@ test_add_and_remove :: proc(t: ^testing.T) {
 	c := builder_create()
 	defer builder_destroy(&c)
 	testing.expect_value(t, builder_add_pack(&c, pack), nil)
-	testing.expect(t, builder_remove(&c, pack, material) != nil, "two models use it")
-	testing.expect(t, builder_change(&c, small, "large", "") != nil, "the name is taken")
+	testing.expect(t, builder_remove(&c, pack, material) != nil, "material with two references")
+	testing.expect(t, builder_change(&c, small, "large", "") != nil, "name in use")
 	testing.expect_value(t, builder_change(&c, small, "small", "rock"), nil)
 	testing.expect_value(t, builder_remove(&c, pack, large), nil)
-	testing.expect_value(t, len(c.entries), 6) // the other one still has the material
+	testing.expect_value(t, len(c.entries), 6) // the material is still referenced by the other model
 	red_id, _ := find(pack, .Model, "red")
 	testing.expect_value(t, builder_remove(&c, pack, red_id), nil)
 	testing.expect_value(t, len(c.entries), 3)
@@ -231,7 +231,7 @@ test_add_and_remove :: proc(t: ^testing.T) {
 	testing.expect(t, found && id == small)
 }
 
-// A wavy square: fewer triangles, but the same shape and outline.
+// An undulating square: simplification must preserve shape and boundary.
 @(test)
 test_simplify :: proc(t: ^testing.T) {
 	N :: 40
@@ -252,18 +252,18 @@ test_simplify :: proc(t: ^testing.T) {
 
 	area: f32
 	for c, i in simple.corners {
-		testing.expect(t, linalg.length(c.uv - points[c.point].xy) < 1e-6) // images stay where they were
+		testing.expect(t, linalg.length(c.uv - points[c.point].xy) < 1e-6) // UVs are preserved
 		if i % 3 == 0 {
 			a, b, d := points[c.point], points[simple.corners[i + 1].point], points[simple.corners[i + 2].point]
 			up := linalg.cross(b - a, d - a).z / 2
-			testing.expect(t, up > 0) // nothing turned over
+			testing.expect(t, up > 0) // no flipped triangles
 			area += up
 		}
 	}
-	testing.expectf(t, abs(area - 1) < 0.002, "seen from above, the area is %v", area)
+	testing.expectf(t, abs(area - 1) < 0.002, "projected area: %v", area)
 }
 
-// Files from other people can be broken in any way. That must be an error, and never a crash.
+// Fuzzing: corrupt input must produce an error, never a crash.
 @(test)
 test_broken :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)

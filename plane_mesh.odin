@@ -5,20 +5,20 @@ import "core:math/linalg"
 import "flight"
 
 /*
-Makes the plane that you see from its design, so that it always looks like what is flying.
+Generates the aircraft mesh from its flight model design, so that rendering and simulation always agree.
 
-All of it is made again for every frame. That sounds wasteful, but it's only a few thousand vertices, and it lets the
-control surfaces move and the design change without anything special for either.
+The mesh is rebuilt every frame. At a few thousand vertices the cost is negligible, and it covers control surface deflection and live design changes
+without special cases.
 */
 Plane_Mesh :: struct {
 	vertices: [MAX_PLANE_VERTICES]Plane_Vertex,
 	count:    int,
-	solid:    int, // how many of them, from the first, are not transparent. The propeller comes after.
+	solid:    int, // number of opaque vertices, at the start. The propeller follows.
 }
 
 MAX_PLANE_VERTICES :: 24 * 1024
 
-// Must match the one in shaders/plane.slang.
+// Must match shaders/plane.slang.
 Plane_Vertex :: struct {
 	position: [3]f32,
 	normal:   [3]f32,
@@ -33,7 +33,7 @@ Material :: struct {
 }
 
 @(private="file") WHITE  :: Material{{0.85, 0.85, 0.87}, 0.04}
-@(private="file") GREY   :: Material{{0.62, 0.62, 0.65}, 0.04} // what moves
+@(private="file") GREY   :: Material{{0.62, 0.62, 0.65}, 0.04} // movable surfaces
 @(private="file") RED    :: Material{{0.55, 0.03, 0.03}, 0.04}
 @(private="file") GREEN  :: Material{{0.03, 0.50, 0.08}, 0.04}
 @(private="file") GLASS  :: Material{{0.02, 0.03, 0.04}, 0.12}
@@ -53,7 +53,7 @@ plane_mesh :: proc(
 	for w, i in model.wheels[:model.wheel_count] { add_wheel(mesh, design.body, w, model.center, contacts[i]) }
 	if main := design.wings[0]; main.mirrored { add_struts(mesh, main) }
 
-	// The spinner, in front of the propeller.
+	// Propeller spinner.
 	front := design.engine.position
 	add_tube(mesh, front + {0, -0.10, 0}, front + {0, 0.08, 0}, 0.17, 0.15, RED)
 	add_tube(mesh, front + {0,  0.08, 0}, front + {0, 0.18, 0}, 0.15, 0.09, RED)
@@ -63,20 +63,19 @@ plane_mesh :: proc(
 	add_propeller(mesh, design.engine, propeller_angle, propeller_speed)
 }
 
-// ---- Body
+// ---- Fuselage
 
 /*
-Joins the cross-sections of the body, which is called "lofting". Each is a "superellipse": a circle with a higher power
-than 2, which makes it more and more like a box with round corners.
+Lofts the fuselage cross-sections. Each is a superellipse: exponents above 2 approach a rounded rectangle.
 */
 @(private="file")
 add_body :: proc(mesh: ^Plane_Mesh, body: flight.Body) {
-	POINTS  :: 24 // a multiple of 4, so that there is one exactly at the belt
+	POINTS  :: 24 // a multiple of 4, to place a vertex exactly on the beltline
 	QUARTER :: POINTS / 4
 
 	Ring :: [POINTS + 1][3]f64
 	rings:   [flight.MAX_BODY_SECTIONS]Ring
-	normals: [flight.MAX_BODY_SECTIONS]Ring // of the part behind each ring
+	normals: [flight.MAX_BODY_SECTIONS]Ring // for the segment behind each ring
 	body := body
 	sections := body.sections[:body.section_count]
 	if len(sections) < 2 { return }
@@ -98,14 +97,14 @@ add_body :: proc(mesh: ^Plane_Mesh, body: flight.Body) {
 		}
 	}
 
-	// Bends of less than about 30 degrees look round, and sharper ones look like an edge.
+	// Smooth normals for creases below about 30 degrees, and hard edges above.
 	smooth :: proc(own, other: [3]f64) -> [3]f64 {
 		return linalg.normalize0(own + other) if linalg.dot(own, other) > 0.86 else own
 	}
 	last := len(sections) - 1
 	for s, i in sections[:last] {
 		for k in 0..<POINTS {
-			above := min(k, POINTS - 1 - k) - QUARTER // how many steps above the belt
+			above := min(k, POINTS - 1 - k) - QUARTER // steps above the beltline
 			material := WHITE
 			if above < -1 { material = RED }
 			if s.windows == .All && above >= 0                 { material = GLASS }
@@ -133,27 +132,27 @@ add_body :: proc(mesh: ^Plane_Mesh, body: flight.Body) {
 @(private="file") PROFILE_STEPS  :: 8
 @(private="file") PROFILE_POINTS :: 2 * PROFILE_STEPS + 1
 
-// Position and normal, with x from the front (0) to the back (1) and y up, both in chords.
+// Position and normal. x is chordwise from the leading (0) to the trailing edge (1), and y is up, both in chords.
 @(private="file")
 Outline :: [PROFILE_POINTS]struct { position, normal: [2]f64 }
 
 /*
-The part of a wing's cross-section between `from` and `to`. It goes from the back over the top to the front, and
-below it to the back again. This is the shape of the "NACA 4-digit" profiles, that of the Cessna's wing.
+The section of an airfoil between the chordwise stations `from` and `to`, from the trailing edge over the upper surface to the leading edge,
+and back along the lower surface. NACA 4-digit thickness distribution, as used by the Cessna 172.
 
-`bend` turns it down around the front of the part, as control surfaces do.
+`bend` rotates it down around its leading end, for control surface deflection.
 */
 @(private="file")
 outline_make :: proc(profile: flight.Profile, from, to, bend: f64) -> (outline: Outline) {
 	THICKNESS :: 0.12
-	// The more it's curved, the more lift it has at no angle at all. This is about 2% for 2 degrees.
+	// Camber from the zero-lift angle: approximately 2% per 2 degrees.
 	camber := clamp(-profile.zero_lift_angle * 0.55, -0.1, 0.1)
 	middle :: proc(camber, x: f64) -> f64 { return 4 * camber * x * (1 - x) }
 
 	sin, cos := math.sincos(bend)
 	hinge := [2]f64{from, middle(camber, from)}
 	for &point, i in outline {
-		// Closer together at the front, where it bends the most.
+		// Cosine-like spacing, denser at the leading edge.
 		t := abs(f64(i) / PROFILE_STEPS - 1)
 		x := from + (to - from) * t * t
 		half := 5 * THICKNESS * (0.2969 * math.sqrt(x) - 0.1260 * x - 0.3516 * x * x + 0.2843 * x * x * x - 0.1036 * x * x * x * x)
@@ -167,7 +166,7 @@ outline_make :: proc(profile: flight.Profile, from, to, bend: f64) -> (outline: 
 	return
 }
 
-// The same shape as `flight.model_make` gives to it, but in as few pieces as possible instead of strips.
+// Same planform as `flight.model_make`, with the minimum number of sections instead of blade elements.
 @(private="file")
 add_wing :: proc(mesh: ^Plane_Mesh, wing: flight.Wing, controls: flight.Controls, side: f64, is_main: bool) {
 	upright  := abs(math.sin(wing.dihedral)) > 0.7
@@ -190,7 +189,7 @@ add_wing :: proc(mesh: ^Plane_Mesh, wing: flight.Wing, controls: flight.Controls
 	}
 
 	if is_main {
-		// Red on the left and green on the right, so that others can see at night which way it goes.
+		// Navigation light colors: red on the left tip, green on the right.
 		tip := flight.wing_point(wing, 1, side)
 		add_tube(mesh, tip + {0, 0.10, 0}, tip + {0, -0.10, 0}, 0.05, 0.05, GREEN if side > 0 else RED)
 	}
@@ -215,19 +214,19 @@ add_wing_piece :: proc(mesh: ^Plane_Mesh, wing: flight.Wing, outline: Outline, f
 			{ends[0][i], ends[0][i + 1], ends[1][i + 1], ends[1][i]},
 			{normals[0][i], normals[0][i + 1], normals[1][i + 1], normals[1][i]}, material)
 	}
-	// Close both ends, and the back, which is only visible in the gap in front of a control surface.
+	// Caps for both ends and for the rear face, which is visible in the hinge gap.
 	outward := linalg.normalize0(ends[1][0] - ends[0][0])
 	back    := -flight.wing_axes(wing, from, side).forward
-	if linalg.distance(outline[0].position, outline[PROFILE_POINTS - 1].position) > 0.001 { // else it's sharp
+	if linalg.distance(outline[0].position, outline[PROFILE_POINTS - 1].position) > 0.001 { // otherwise the trailing edge is sharp
 		add_quad(mesh, {ends[0][0], ends[0][PROFILE_POINTS - 1], ends[1][PROFILE_POINTS - 1], ends[1][0]}, {back, back, back, back}, RUBBER)
 	}
 	add_cap(mesh, ends[0][:], -outward, material)
 	add_cap(mesh, ends[1][:],  outward, material)
 }
 
-// ---- Other parts
+// ---- Other components
 
-// With its leg, which moves up when there is weight on it.
+// Wheel with its strut, including suspension travel.
 @(private="file")
 add_wheel :: proc(mesh: ^Plane_Mesh, body: flight.Body, wheel: flight.Model_Wheel, center: [3]f64, contact: flight.Contact) {
 	axle     := wheel.position + center + {0, 0, contact.compression}
@@ -237,7 +236,7 @@ add_wheel :: proc(mesh: ^Plane_Mesh, body: flight.Body, wheel: flight.Model_Whee
 	add_tube(mesh, axle - across * width,          axle + across * width,          wheel.radius,       wheel.radius,       RUBBER)
 	add_tube(mesh, axle - across * (width + 0.01), axle + across * (width + 0.01), wheel.radius * 0.4, wheel.radius * 0.4, METAL)
 
-	// A wheel in the middle has its leg next to it.
+	// The strut of a centerline wheel is beside it.
 	bottom := body_bottom(body, axle.y) + 0.06
 	if abs(axle.x) < 0.1 {
 		side := across * (width + 0.03)
@@ -257,7 +256,7 @@ body_bottom :: proc(body: flight.Body, y: f64) -> f64 {
 	return 0
 }
 
-// From the bottom of the body to halfway along the main wing.
+// Wing strut, from the lower fuselage to mid-span.
 @(private="file")
 add_struts :: proc(mesh: ^Plane_Mesh, wing: flight.Wing) {
 	for side in ([2]f64{-1, 1}) {
@@ -266,30 +265,30 @@ add_struts :: proc(mesh: ^Plane_Mesh, wing: flight.Wing) {
 }
 
 /*
-A propeller turns 40 times per second, so while you see one image, its blades have been almost everywhere. This is
-"motion blur": every place is as opaque as the part of the time that a blade was there.
+Propeller disk with motion blur: at 40 revolutions per second the blades sweep most of the disk within one exposure. Opacity equals the
+fraction of the exposure time during which a blade covers the point.
 */
 @(private="file")
 add_propeller :: proc(mesh: ^Plane_Mesh, engine: flight.Engine, angle, speed: f64) {
-	EXPOSURE :: 1.0 / 40 // s, about as long as our eyes mix together
+	EXPOSURE :: 1.0 / 40 // s, approximately the integration time of the eye
 	RINGS    :: 5
 	STEPS    :: 60
 	HUB      :: 0.1 // m
 
 	opacity :: proc(radius, at, swept, outer, spacing: f64) -> (covered: f64) {
-		width := math.lerp(0.17, 0.10, radius / outer) / radius // of the blade, seen from the center
-		// `at` counts back from where a blade is now. The other blades, and earlier turns, were there as well.
+		width := math.lerp(0.17, 0.10, radius / outer) / radius // angular width of the blade at this radius
+		// `at` is the angle behind the current blade position. Contributions of other blades and previous revolutions are included.
 		first := at - math.floor(at / spacing) * spacing
 		for pass := first - spacing; pass < swept + spacing; pass += spacing {
 			covered += max(min(pass + width / 2, swept) - max(pass - width / 2, 0), 0)
 		}
 		covered = min(covered / swept, 1)
-		return 1 - (1 - covered) * (1 - covered) // twice as visible as it should be, or you'd hardly see it
+		return 1 - (1 - covered) * (1 - covered) // exaggerated by a factor of 2 for visibility
 	}
 
 	if engine.propeller.blades == 0 { return }
 	outer   := engine.propeller.radius
-	spacing := math.TAU / f64(engine.propeller.blades) // between blades, as an angle
+	spacing := math.TAU / f64(engine.propeller.blades) // angular blade spacing
 	swept   := max(speed * EXPOSURE, 0.05)
 	vertices: [RINGS + 1][STEPS + 1]Plane_Vertex
 	for &ring, r in vertices {
@@ -303,7 +302,7 @@ add_propeller :: proc(mesh: ^Plane_Mesh, engine: flight.Engine, angle, speed: f6
 				normal   = {0, -1, 0},
 				color    = {0.03, 0.03, 0.03, f32(alpha)},
 			}
-			if r == RINGS { v.color.rgb = {0.8, 0.6, 0.05} } // so that people see where it ends
+			if r == RINGS { v.color.rgb = {0.8, 0.6, 0.05} } // painted tips for visibility
 		}
 	}
 	for r in 0..<RINGS {
@@ -314,11 +313,11 @@ add_propeller :: proc(mesh: ^Plane_Mesh, engine: flight.Engine, angle, speed: f6
 	}
 }
 
-// ---- Shapes
+// ---- Primitives
 
 @(private="file")
 add_vertices :: proc(mesh: ^Plane_Mesh, vertices: [$N]Plane_Vertex) {
-	if mesh.count + N > MAX_PLANE_VERTICES { return } // a huge design: better to miss a part than to crash
+	if mesh.count + N > MAX_PLANE_VERTICES { return } // vertex budget exceeded: truncate the mesh
 	(^[N]Plane_Vertex)(&mesh.vertices[mesh.count])^ = vertices
 	mesh.count += N
 }
@@ -329,7 +328,7 @@ vertex :: proc(position, normal: [3]f64, material: Material) -> Plane_Vertex {
 	return {vec3_f32(position), vec3_f32(normal), {c.r, c.g, c.b, 1}, material.gloss}
 }
 
-// Corners go around it.
+// Vertices in winding order.
 @(private="file")
 add_quad :: proc(mesh: ^Plane_Mesh, corners, normals: [4][3]f64, material: Material) {
 	a := vertex(corners[0], normals[0], material)
@@ -339,7 +338,7 @@ add_quad :: proc(mesh: ^Plane_Mesh, corners, normals: [4][3]f64, material: Mater
 	add_vertices(mesh, [6]Plane_Vertex{a, b, c, a, c, d})
 }
 
-// Fills a flat outline.
+// Triangulates a planar outline.
 @(private="file")
 add_cap :: proc(mesh: ^Plane_Mesh, outline: [][3]f64, normal: [3]f64, material: Material) {
 	middle: [3]f64
@@ -356,7 +355,7 @@ add_tube :: proc(mesh: ^Plane_Mesh, from, to: [3]f64, from_radius, to_radius: f6
 	along := linalg.normalize0(to - from)
 	x     := linalg.normalize0(linalg.cross(along, [3]f64{0, 0, 1} if abs(along.z) < 0.9 else [3]f64{1, 0, 0}))
 	y     := linalg.cross(along, x)
-	slope := (from_radius - to_radius) / max(linalg.length(to - from), 0.001) // a cone also faces forward a bit
+	slope := (from_radius - to_radius) / max(linalg.length(to - from), 0.001) // axial normal component of a cone
 
 	starts, ends, normals: [SIDES + 1][3]f64
 	for i in 0..=SIDES {

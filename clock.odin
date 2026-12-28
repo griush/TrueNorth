@@ -11,14 +11,14 @@ import "core:time/datetime"
 import "core:time/timezone"
 
 /*
-What clocks on the ground say. The computer knows the rules of all time zones, with their summer times. But not where each is, so we
-take the one with the closest city in the list. Next to a border that can be the wrong one.
+Local civil time. Zone rules, including daylight saving time, come from the tz database of the operating system. The zone of a location is that of
+the nearest city in the list, which can be wrong near borders.
 */
 Clock :: struct {
 	zones: []Time_Zone,
-	text:  []u8, // that the names are part of
+	text:  []u8, // backing storage of the names
 	name:  string,
-	rules: ^datetime.TZ_Region, // nil if there are none for this name
+	rules: ^datetime.TZ_Region, // nil if the system has no rules for this name
 }
 
 Time_Zone :: struct {
@@ -27,7 +27,7 @@ Time_Zone :: struct {
 }
 
 clock_create :: proc() -> (clock: Clock) {
-	clock.text, _ = asset_read("earth/timezones.txt", "local times come from the longitude, without summer time")
+	clock.text, _ = asset_read("earth/timezones.txt", "local time is derived from longitude, without DST")
 	zones: [dynamic]Time_Zone
 	text := string(clock.text)
 	for line in strings.split_lines_iterator(&text) {
@@ -49,12 +49,12 @@ clock_destroy :: proc(clock: ^Clock) {
 	clock^ = {}
 }
 
-// Looks up the time zone of this place, in degrees.
+// Finds the time zone of a location, in degrees.
 clock_move :: proc(clock: ^Clock, latitude, longitude: f64) {
 	closest: string
 	least := math.INF_F64
 	for zone in clock.zones {
-		// Close enough to distances, for choosing one.
+		// Approximate metric, sufficient for comparison.
 		across := math.remainder(zone.longitude - longitude, 360) * math.cos(latitude * math.RAD_PER_DEG)
 		away   := across * across + (zone.latitude - latitude) * (zone.latitude - latitude)
 		if away < least { closest, least = zone.name, away }
@@ -66,12 +66,12 @@ clock_move :: proc(clock: ^Clock, latitude, longitude: f64) {
 	ok: bool
 	clock.rules, ok = timezone.region_load(closest)
 	if !ok {
-		log.warnf("This computer doesn't know the time zone %s, so local times there come from the longitude", closest)
+		log.warnf("Time zone %s not found on this system: local time there is derived from longitude", closest)
 		clock.rules = nil
 	}
 }
 
-// How much clocks at this longitude are ahead of UTC, in seconds.
+// Offset from UTC at this location, in seconds.
 clock_offset :: proc(clock: Clock, longitude: f64, now: astronomy.Time) -> f64 {
 	utc := time.unix(i64(now), 0)
 	if clock.rules != nil {
@@ -85,20 +85,20 @@ clock_offset :: proc(clock: Clock, longitude: f64, now: astronomy.Time) -> f64 {
 	return math.round(longitude / 15) * 3600
 }
 
-// What clocks say at this place, from 0 to 24.
+// Local time at this location, in hours from 0 to 24.
 clock_hour :: proc(clock: ^Clock, latitude, longitude: f64, now: astronomy.Time) -> f64 {
 	clock_move(clock, latitude, longitude)
 	days := (f64(now) + clock_offset(clock^, longitude, now)) / SECONDS_PER_DAY
 	return (days - math.floor(days)) * 24
 }
 
-// The moment when clocks there say this. A day that doesn't exist, like February 30, becomes the last one of that month.
+// Converts local time to an absolute time. Days beyond the end of the month are clamped, such as February 30.
 clock_moment :: proc(clock: Clock, longitude: f64, year, month, day, hour, minute: int) -> astronomy.Time {
 	last, _    := datetime.last_day_of_month(i64(year), i8(month))
 	ordinal, _ := datetime.components_to_ordinal(i64(year), i8(month), min(i8(day), last))
 	days       := ordinal - datetime.unsafe_date_to_ordinal({1970, 1, 1})
 	local      := astronomy.Time(days * SECONDS_PER_DAY + i64(hour * 3600 + minute * 60))
-	// The offset depends on the moment, which depends on the offset. Twice is enough, also on the day when it changes.
+	// The offset depends on the result, so iterate. Two iterations suffice, including at DST transitions.
 	moment := local - astronomy.Time(clock_offset(clock, longitude, local))
 	return local - astronomy.Time(clock_offset(clock, longitude, moment))
 }

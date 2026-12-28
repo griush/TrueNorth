@@ -11,14 +11,13 @@ import "roads"
 import "terrain"
 
 /*
-Taxiways and aprons for the graphics card. Taxiways are drawn as roads, see road_tiles.odin. Aprons are outlines, and in the same grid of squares
-we store which borders are close, and if the middle of the square is on an apron. Then a pixel only has to count how many borders there are
-between it and the middle.
+GPU data for taxiways and aprons. Taxiways are rendered like roads, see road_tiles.odin. Aprons are polygons: each grid cell stores the nearby
+edges, and whether its center is inside. The shader determines containment by counting the edges crossed between the pixel and the cell center.
 */
-Pavement :: struct { // of one airport
+Pavement :: struct { // per airport
 	center:   [3]f64,
-	radius:   f64,    // m, for all of it
-	taxiways: []airports.Taxiway, // in what `airports.parse` returned
+	radius:   f64,    // m, bounding radius
+	taxiways: []airports.Taxiway, // views into the result of `airports.parse`
 	aprons:   []Apron_Borders,
 	markings: []Marking,
 	lights:   []Airport_Light,
@@ -26,19 +25,19 @@ Pavement :: struct { // of one airport
 
 Apron_Borders :: struct {
 	concrete: bool,
-	longest:  [2]earth.Location, // its longest side: the slabs of concrete are parallel to it
-	borders:  []Apron_Border,    // the apron is to their left
+	longest:  [2]earth.Location, // the longest edge. Concrete slabs are aligned to it.
+	borders:  []Apron_Border,    // counterclockwise: the interior is on the left
 }
 
 Apron_Border :: struct {
 	from, to: earth.Location,
-	inner:    bool, // there is another apron on the other side, so nobody must see it
+	inner:    bool, // shared with an adjacent apron, so not rendered
 }
 
-// The same on a flat map, in meters.
+// In the 2D projection, in meters.
 Apron_Outline :: struct {
 	concrete: bool,
-	angle:    f64, // radians, of the longest side
+	angle:    f64, // radians, heading of the longest edge
 	borders:  []Flat_Border,
 }
 
@@ -47,17 +46,17 @@ Flat_Border :: struct {
 	inner:    bool,
 }
 
-// These two must match shaders/common/pavement.slang. After Apron_Grid come its borders, and then its lists.
+// Must match shaders/common/pavement.slang. Apron_Grid is followed by its edges, and then by its lists.
 Apron_Grid :: struct {
 	borders: gpu.Address,
 	lists:   gpu.Address,
 	starts:  [ROAD_GRID * ROAD_GRID + 1]u32,
-	middles: [ROAD_GRID * ROAD_GRID]u32, // how many aprons of asphalt the middle of the square is on: 8 bits, the same for concrete, and the angle in 256 steps
+	middles: [ROAD_GRID * ROAD_GRID]u32, // number of asphalt aprons that contain the cell center: 8 bits, likewise for concrete, and the slab heading in 256 steps
 }
 
 Gpu_Border :: struct {
 	from, to: [2]f32,
-	kind:     u32, // 1 is concrete, 2 inner
+	kind:     u32, // 1 is concrete, 2 is an inner edge
 }
 
 pavement_make :: proc(airport: airports.Airport) -> (p: Pavement) {
@@ -66,7 +65,7 @@ pavement_make :: proc(airport: airports.Airport) -> (p: Pavement) {
 	p.markings = markings_make(airport)
 	for t in airport.taxiways { for point in t.points { p.radius = max(p.radius, linalg.distance(p.center, earth.position(point.location))) } }
 
-	// On a flat map around the airport.
+	// In a 2D projection around the airport.
 	Outline :: struct {
 		using flat: Apron_Outline,
 		low, high:  [2]f64,
@@ -92,15 +91,15 @@ pavement_make :: proc(airport: airports.Airport) -> (p: Pavement) {
 				b := points[(c + 1) % len(points)]
 				area += a.x * b.y - b.x * a.y
 			}
-			if (area < 0) == (r == 0) { slice.reverse(points) } // the apron must be to the left, also next to a hole
+			if (area < 0) == (r == 0) { slice.reverse(points) } // enforce the winding order, reversed for holes
 			for a, c in points { if b := points[(c + 1) % len(points)]; a != b { append(&all, Flat_Border{from = a, to = b}) } }
 		}
 		o.borders = all[:]
 	}
 
 	/*
-	Aprons often touch or overlap. Pixels fade at borders, so between two aprons there would be a line of grass. So cut borders where they meet
-	others, and then find out for each piece if there is another apron on its other side.
+	Aprons are often adjacent or overlapping. Edges are antialiased, so shared ones would show as a line of grass. Edges are therefore split at
+	their intersections, and each segment is tested for another apron on its opposite side.
 	*/
 	p.aprons = make([]Apron_Borders, len(outlines))
 	for o, i in outlines {
@@ -119,7 +118,7 @@ pavement_make :: proc(airport: airports.Airport) -> (p: Pavement) {
 				if i == j || other.concrete != o.concrete || other.low.x > high.x || other.high.x < low.x || other.low.y > high.y || other.high.y < low.y { continue }
 				append(&near, other)
 				for b in other.borders {
-					// Where it goes through ours, and also where it only touches it with its end.
+					// Includes both proper intersections and touching end points.
 					from, to := linalg.dot(b.from - border.from, outward), linalg.dot(b.to - border.from, outward)
 					if from * to < 0 { append(&cuts, linalg.dot(math.lerp(b.from, b.to, from / (from - to)) - border.from, step) / (length * length)) }
 					if abs(from) < 0.1 { append(&cuts, linalg.dot(b.from - border.from, step) / (length * length)) }
@@ -162,7 +161,7 @@ pavement_destroy :: proc(p: Pavement) {
 
 apron_has :: proc(apron: Apron_Outline, at: [2]f64) -> bool { return winding(apron.borders, at) > 0 }
 
-// How many times these borders go around a place, counted to the left.
+// Winding number of these edges around a point, counterclockwise.
 winding :: proc(borders: []Flat_Border, at: [2]f64) -> (count: int) {
 	for b in borders {
 		if (b.from.y > at.y) == (b.to.y > at.y) { continue }
@@ -172,12 +171,12 @@ winding :: proc(borders: []Flat_Border, at: [2]f64) -> (count: int) {
 }
 
 /*
-Adds what is between `low` and `high` to a map. `place` puts a location on it, in meters.
+Rasterizes the pavement between `low` and `high` into a grid. `place` projects a location to its coordinates, in meters.
 */
 pavement_into_map :: proc(p: Pavement, m: ^Road_Map, low, high: [2]f64, data: rawptr, place: proc(data: rawptr, l: earth.Location) -> [2]f64) {
 	context.allocator = context.temp_allocator
 	for t in p.taxiways {
-		if t.width == 0 { continue } // only a line
+		if t.width == 0 { continue } // marking only
 		kind := terrain.Road_Kind{class = .Taxiway, width = u8(math.round(t.width * 4)), lanes = 1}
 		switch t.surface {
 		case .Asphalt:       kind.surface = .Asphalt
@@ -252,8 +251,8 @@ pavement_into_tile :: proc(pavements: []Pavement, tile: terrain.Tile, m: ^Road_M
 }
 
 /*
-The strip of grass next to a runway is a mesh above the terrain, so it needs its own map of the taxiways that go through it. This one is a square
-around the runway: x is across, from its left, and y along. Nil if there is nothing next to it.
+The runway shoulder is a separate mesh above the terrain, so it needs its own map of the taxiways crossing it. The map is a square in
+runway coordinates: x is lateral from the left edge, and y is longitudinal. nil if there is no pavement.
 */
 pavement_for_runway :: proc(p: Pavement, shape: airports.Shape) -> []u8 {
 	Data :: struct { shape: airports.Shape, corner: [2]f64 }
@@ -270,30 +269,30 @@ pavement_for_runway :: proc(p: Pavement, shape: airports.Shape) -> []u8 {
 	return road_map_pack(m)
 }
 
-// m, of the side of that square, and where it starts: across and along the runway.
+// m: side of that square, and its lateral and longitudinal origin.
 runway_map_size   :: proc(shape: airports.Shape) -> f64 { return shape.length + 2 * (airports.SLOPE_WIDTH + 2) }
 runway_map_corner :: proc(shape: airports.Shape) -> [2]f64 { return {-runway_map_size(shape) / 2, -airports.SLOPE_WIDTH - 2} }
 
 /*
-The bytes of an Apron_Grid, with addresses that start at 0. Nil if there are no aprons. `to_taxiway` is how many meters it is from the middle of each
-square to the closest taxiway, and `close` is the same for aprons. Gaps between them are paved if they are at most `gap` wide.
+Serialized Apron_Grid, with addresses relative to 0. nil if there are no aprons. `to_taxiway` is the distance in meters from each cell center to
+the nearest taxiway, and `close` is the equivalent for aprons. Gaps up to `gap` wide between them are paved.
 */
 apron_grid_make :: proc(m: Road_Map, to_square: matrix[2, 2]f64, size: f64, to_taxiway: []f32, gap: f32) -> (bytes: []u8, close: []f32) {
 	if len(m.aprons) == 0 { return }
 	context.allocator = context.temp_allocator
 	entries := make([dynamic]Grid_Entry)
 	borders := make([dynamic]Gpu_Border)
-	counts  := make([][2]int, ROAD_GRID * ROAD_GRID) // of asphalt and concrete
+	counts  := make([][2]int, ROAD_GRID * ROAD_GRID) // asphalt and concrete
 	middles := make([]u32, ROAD_GRID * ROAD_GRID)
-	near    := (1 + m.extra) / size + 0.01             // squares
+	near    := (1 + m.extra) / size + 0.01             // cells
 	reach   := (TAXIWAY_SIDES + m.extra) / size + 0.01
 	close    = make([]f32, ROAD_GRID * ROAD_GRID)
 	for &c in close { c = max(f32) }
-	left    := 1 if linalg.determinant(to_square) > 0 else -1 // some tiles are mirrored
+	left    := 1 if linalg.determinant(to_square) > 0 else -1 // some tiles have a mirrored parametrization
 
 	for apron in m.aprons {
 		if len(borders) + len(apron.borders) > int(max(u16)) { break }
-		// How many borders are to the right of the middle of each square, counted at the last square that they are to the right of.
+		// Number of edges to the right of each cell center, by a scan over the last cell where this holds for each edge.
 		changes := make([]int, ROAD_GRID * ROAD_GRID)
 		for b in apron.borders {
 			from, to := to_square * b.from, to_square * b.to
@@ -313,7 +312,7 @@ apron_grid_make :: proc(m: Road_Map, to_square: matrix[2, 2]f64, size: f64, to_t
 					closest := from + step * clamp(linalg.dot(middle - from, step) / max(linalg.dot(step, step), 1e-12), 0, 1)
 					away    := linalg.distance(middle, closest)
 					square  := u32(y * ROAD_GRID + x)
-					// As for taxiways: only if we see it in the square, or if it can have a gap.
+					// As for taxiways: only edges that are visible in the cell, or that can bound a gap.
 					is_gap := !b.inner && max(f32((away - 0.75) * size), 0) + max(to_taxiway[square] - f32(0.75 * size), 0) < gap
 					if away < 0.7072 + near || is_gap { append(&entries, Grid_Entry{square, u16(len(borders))}) }
 					close[square] = min(close[square], f32(away * size))
@@ -332,7 +331,7 @@ apron_grid_make :: proc(m: Road_Map, to_square: matrix[2, 2]f64, size: f64, to_t
 				close[y * ROAD_GRID + x] = 0
 			}
 		}
-		// The slabs of a square where only a corner is on the apron.
+		// Slab alignment for cells with only a corner on the apron.
 		for e in entries { if middles[e.square] == 0 { middles[e.square] = angle << 16 } }
 	}
 

@@ -3,7 +3,7 @@ package fsim
 import "core:math"
 import "forge:gpu"
 
-// Explained in shaders/bloom.slang.
+// See shaders/bloom.slang.
 Bloom :: struct {
 	device:          ^gpu.Device,
 	opening_rows:    gpu.Pipeline,
@@ -15,10 +15,10 @@ Bloom :: struct {
 	back:            gpu.Pipeline,
 	cells:           gpu.Buffer,
 	pattern:         gpu.Buffer,
-	made_for:        Bloom_Constants, // that `pattern` is for
+	made_for:        Bloom_Constants, // parameters that `pattern` was computed for
 }
 
-// What the shader that shows the picture needs.
+// Inputs of the tone mapping shader.
 Bloom_Result :: struct {
 	cells: gpu.Address,
 	size:  [2]f32,
@@ -39,7 +39,7 @@ Bloom_Constants :: struct {
 	reach:     f32,
 }
 
-// The picture is never larger than this in the grid. The rest is for glare that leaves the screen.
+// Maximum extent of the image inside the FFT grid. The remainder is padding for glare beyond the screen edges.
 @(private="file") LARGEST :: [2]f64{1280, 640}
 
 bloom_create :: proc(b: ^Bloom, device: ^gpu.Device) -> gpu.Error {
@@ -61,7 +61,7 @@ bloom_create :: proc(b: ^Bloom, device: ^gpu.Device) -> gpu.Error {
 	return nil
 }
 
-// Calculates the light that goes astray in `image`, which is `size` pixels large.
+// Convolves `image`, of `size` pixels, with the glare point spread function.
 bloom_draw :: proc(b: ^Bloom, cmd: ^gpu.Command_Buffer, image: gpu.Texture, size: [2]int, g: Graphics) -> Bloom_Result {
 	full  := [2]f64{f64(size.x), f64(size.y)}
 	scale := min(LARGEST.x / full.x, LARGEST.y / full.y, 1)
@@ -84,7 +84,7 @@ bloom_draw :: proc(b: ^Bloom, cmd: ^gpu.Command_Buffer, image: gpu.Texture, size
 		gpu.cmd_dispatch(cmd, {groups, 1, 1})
 	}
 	pattern := constants
-	pattern.image = 0 // it doesn't depend on what is in the picture
+	pattern.image = 0 // the kernel is independent of the image
 	if b.made_for != pattern {
 		b.made_for = pattern
 		run(cmd, b.opening_rows,    &constants, BLOOM_GRID.y)

@@ -7,16 +7,16 @@ import "earth"
 import "forge:gpu"
 
 /*
-Shadows of trees and buildings. This is a "shadow map": a picture of the world as the Sun sees it, that only has how far away everything is. If
-a point is further from the Sun than what is in the picture, then something is in front of it, and it's in the shadow.
+Cascaded shadow maps for trees and buildings: orthographic depth maps rendered from the light direction. A point is in shadow if its light-space
+depth exceeds the stored one.
 
-One picture can't be large and sharp at the same time. So there are three around the camera, each larger than the one before ("cascades").
+Three nested cascades around the camera trade range against resolution.
 */
 Near_Shadow_Maps :: struct {
 	maps:       [NEAR_SHADOWS]gpu.Texture,
-	places:     [NEAR_SHADOWS]Near_Shadow_Place, // when each was drawn
-	redraw:     bit_set[0..<NEAR_SHADOWS],      // which of them, in this frame
-	right, up, sun: [3]f64, // which way they face
+	places:     [NEAR_SHADOWS]Near_Shadow_Place, // parameters of the last render of each cascade
+	redraw:     bit_set[0..<NEAR_SHADOWS],      // cascades to render in this frame
+	right, up, sun: [3]f64, // light-space basis
 	anchor:     [3]f64,
 	frame:      int,
 	constants:  Near_Shadows,
@@ -25,15 +25,15 @@ Near_Shadow_Maps :: struct {
 
 Near_Shadow_Place :: struct {
 	center:    [3]f64,
-	half_size: f64, // 0 if it wasn't drawn yet
+	half_size: f64, // 0 if not rendered yet
 }
 
 NEAR_SHADOWS       :: 3
-NEAR_SHADOW_PIXELS :: 2048                 // as in shadow.slang
-NEAR_SHADOW_SIZES  :: [NEAR_SHADOWS]f64{150, 1400, 6000} // m, half of a side. The last one is only for buildings.
-NEAR_SHADOW_DEPTH  :: 9000.0               // m, as in frame.slang
+NEAR_SHADOW_PIXELS :: 2048                 // must match shadow.slang
+NEAR_SHADOW_SIZES  :: [NEAR_SHADOWS]f64{150, 1400, 6000} // m, half extents. The last cascade only contains buildings.
+NEAR_SHADOW_DEPTH  :: 9000.0               // m, must match frame.slang
 
-// These must match frame.slang.
+// Must match frame.slang.
 Near_Shadow :: struct {
 	center:    [3]f32,
 	half_size: f32,
@@ -52,9 +52,9 @@ near_shadows_create :: proc(s: ^Near_Shadow_Maps, device: ^gpu.Device) -> gpu.Er
 	return nil
 }
 
-// Decides where they are, and which ones to draw again in this frame.
+// Updates the cascade placement, and schedules the cascades to render in this frame.
 near_shadows_place :: proc(s: ^Near_Shadow_Maps, device: ^gpu.Device, ground: ^Ground, camera: Camera, sun: [3]f64, show, jumped: bool) {
-	MOST_ABOVE :: 6000 // m. From higher up, we wouldn't see them.
+	MOST_ABOVE :: 6000 // m. Not discernible from higher altitude.
 	axes  := earth.axes(camera.position)
 	above := max(earth.height(camera.position) - ground_height(ground, camera.position), 0)
 	s.redraw    = {}
@@ -72,16 +72,16 @@ near_shadows_place :: proc(s: ^Near_Shadow_Maps, device: ^gpu.Device, ground: ^G
 	s.constants.right, s.constants.up = vec3_f32(s.right), vec3_f32(s.up)
 	if jumped || linalg.distance(s.anchor, camera.position) > 10_000 { s.anchor = camera.position }
 
-	// They are around the ground below the camera. Higher up we see further, and less detail.
+	// Centered on the ground below the camera. The extents grow with height, at decreasing resolution.
 	sizes := NEAR_SHADOW_SIZES
 	for sizes[0] < 600 && above > sizes[0] * 1.5 { sizes[0] *= 2 }
 	under := camera.position - axes.up * above
 	for &place, i in s.places {
-		// The large ones move so little on the screen that they don't need to be new in every frame. Never both at once.
+		// The outer cascades have little screen-space motion, so they are updated in alternate frames.
 		EVERY, TURN := [NEAR_SHADOWS]int{1, 8, 32}, [NEAR_SHADOWS]int{0, 0, 4}
 		if jumped || place.half_size == 0 || s.frame % EVERY[i] == TURN[i] || linalg.distance(place.center, under) > sizes[i] / 7 {
 			s.redraw += {i}
-			// In whole pixels, or they would shimmer when we move.
+			// Snapped to texels, to prevent shimmering.
 			pixel := sizes[i] * 2 / NEAR_SHADOW_PIXELS
 			from  := under - s.anchor
 			place.half_size = sizes[i]
@@ -92,28 +92,28 @@ near_shadows_place :: proc(s: ^Near_Shadow_Maps, device: ^gpu.Device, ground: ^G
 	}
 }
 
-// Could something here throw a shadow in the map? `depth` is how far from its center we look, towards the Sun and away from it.
+// Tests whether a caster can affect the cascade. `depth` is the range from its center along the light axis, in both directions.
 near_shadows_reach :: proc(s: ^Near_Shadow_Maps, index: int, around: Sphere, depth := NEAR_SHADOW_DEPTH) -> bool {
 	from := around.center - s.places[index].center
 	size := s.places[index].half_size + around.radius
 	return abs(linalg.dot(from, s.right)) < size && abs(linalg.dot(from, s.up)) < size && abs(linalg.dot(from, s.sun)) < depth
 }
 
-// After `forests_update`. Returns where the shaders find a `Near_Shadows`.
+// Call after `forests_update`. Returns the GPU address of a `Near_Shadows`.
 near_shadows_draw :: proc(
 	s: ^Near_Shadow_Maps, forests: ^Forest_Renderer, buildings: ^Building_Renderer, windsocks: ^Windsock_Renderer,
 	ground: ^Ground, frame: gpu.Frame, frame_address: gpu.Address, camera: Camera,
 ) -> gpu.Address {
 	cmd := frame.cmd
 	if !forests.drawn && !buildings.near && len(windsocks.near) == 0 {
-		s.constants.show = false // it would only take time
-		s.places = {}            // they are old when we get to a forest
+		s.constants.show = false // avoids the sampling cost
+		s.places = {}            // invalidated, as they are outdated when needed again
 	} else {
 		for i in s.redraw {
 			gpu.cmd_begin_rendering(cmd, NEAR_SHADOW_PIXELS, {}, gpu.Depth_Target{texture = s.maps[i], load_op = .Clear})
 			if i < TREE_SHADOWS { forests_draw_shadow(forests, cmd, frame.index, i) }
 			buildings_draw_shadow(buildings, s, ground, cmd, frame_address, camera, i)
-			if i == 0 { windsocks_draw_shadow(windsocks, s, cmd, frame_address, camera, i) } // the others have too large pixels
+			if i == 0 { windsocks_draw_shadow(windsocks, s, cmd, frame_address, camera, i) } // the other cascades lack the resolution
 			gpu.cmd_end_rendering(cmd)
 		}
 	}

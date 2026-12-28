@@ -15,17 +15,17 @@ import "core:path/filepath"
 import "core:strings"
 
 /*
-glTF is the format that most 3D programs and libraries can write: a text (JSON) that says what there is, and large files with only numbers. A
-.glb is the same in one file. The names in these structs are those of the format: https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html
+glTF 2.0 importer. The scene description is JSON, with binary buffers, and .glb is the single-file container. Field names follow the
+specification: https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html
 
-Vertices are in a "buffer". A "view" is a part of one, and an "accessor" says which numbers are there. We only read what we can draw: no
-animations, and of materials only the color, its transparency and the bumps.
+Vertex data is addressed through accessors into views of buffers. Only the supported subset is parsed: no animations, and only base color, alpha
+and normal maps of materials.
 */
 @(private)
 Gltf :: struct {
 	asset:              struct {
 		copyright: string,
-		extras:    struct { author, license, source: string }, // Sketchfab writes these instead
+		extras:    struct { author, license, source: string }, // written by Sketchfab
 	},
 	scene:              int,
 	scenes:             []struct { nodes: []int },
@@ -45,7 +45,7 @@ Gltf_Node :: struct {
 	name:        string,
 	mesh:        Maybe(int),
 	children:    []int,
-	transform:   Maybe([16]f32) `json:"matrix"`, // or else these:
+	transform:   Maybe([16]f32) `json:"matrix"`, // alternatively:
 	translation: Maybe([3]f32),
 	rotation:    Maybe([4]f32),
 	scale:       Maybe([3]f32),
@@ -70,7 +70,7 @@ Gltf_Material :: struct {
 		baseColorTexture: Maybe(Gltf_Texture),
 	},
 	extensions: struct {
-		// How older files say the same.
+		// Equivalent legacy extension.
 		KHR_materials_pbrSpecularGlossiness: Maybe(struct {
 			diffuseFactor:  Maybe([4]f32),
 			diffuseTexture: Maybe(Gltf_Texture),
@@ -103,12 +103,12 @@ Gltf_Accessor :: struct {
 	sparse:        Maybe(struct { count: int }),
 }
 
-// Triangles with the same material. Points at the same place are only there once, even where corners differ.
+// Triangles with a common material. Positions are deduplicated, even if other attributes differ.
 @(private)
 Piece :: struct {
 	material: int,
 	points:   [][3]f32,
-	corners:  []Corner, // 3 for each triangle
+	corners:  []Corner, // 3 per triangle
 }
 
 @(private)
@@ -124,23 +124,23 @@ Source_Model :: struct {
 	pieces: []Piece,
 }
 
-// Rows from top to bottom.
+// Row-major, top to bottom.
 @(private)
 Image :: struct {
 	size:   [2]int,
-	pixels: [][4]f32, // from 0 to 1, as in the file
+	pixels: [][4]f32, // 0 to 1, in the encoding of the file
 }
 
 @(private)
 Gltf_Source :: struct {
 	using file: Gltf,
 	folder:     string,
-	bytes:      [][]u8, // of each buffer
+	bytes:      [][]u8, // contents of each buffer
 }
 
 @(private) MAX_CORNERS :: 100_000_000
 
-// Allocates all over the place: call with an allocator that can throw away everything at once. `problem` is a text for people.
+// Performs many small allocations, so an arena is recommended. `problem` is a user-facing message.
 @(private)
 _gltf_open :: proc(path: string) -> (source: Gltf_Source, problem: Problem) {
 	content, read_err := os.read_entire_file(path, context.allocator)
@@ -148,14 +148,14 @@ _gltf_open :: proc(path: string) -> (source: Gltf_Source, problem: Problem) {
 	source.folder = filepath.dir(path)
 
 	text   := content
-	binary: []u8 // of a .glb
+	binary: []u8 // BIN chunk of a .glb
 	if strings.has_prefix(string(content), "glTF") {
 		text = nil
 		for at := 12; at + 8 <= len(content); {
 			size := int((^u32le)(&content[at])^)
 			kind := string(content[at + 4:at + 8])
 			at   += 8
-			if size > len(content) - at { return source, "this .glb is not complete" }
+			if size > len(content) - at { return source, "the .glb file is truncated" }
 			switch kind {
 			case "JSON":    text   = content[at:][:size]
 			case "BIN\x00": binary = content[at:][:size]
@@ -163,11 +163,11 @@ _gltf_open :: proc(path: string) -> (source: Gltf_Source, problem: Problem) {
 			at += mem.align_forward_int(size, 4)
 		}
 	}
-	if err := json.unmarshal(text, &source.file, .JSON); err != nil { return source, fmt.aprintf("this is not a glTF 2.0 file: %v", err) }
+	if err := json.unmarshal(text, &source.file, .JSON); err != nil { return source, fmt.aprintf("not a valid glTF 2.0 file: %v", err) }
 	for extension in source.extensionsRequired {
-		// Of materials, what we don't know only makes them look a bit different.
+		// Unsupported material extensions only affect the appearance.
 		if extension == "KHR_texture_transform" || extension == "KHR_mesh_quantization" || strings.has_prefix(extension, "KHR_materials_") { continue }
-		return source, fmt.aprintf("it needs the extension %s, which we can't read. Export it without that.", extension)
+		return source, fmt.aprintf("it requires the unsupported extension %s. Export it without this extension", extension)
 	}
 	for &m in source.materials {
 		old := m.extensions.KHR_materials_pbrSpecularGlossiness.? or_continue
@@ -177,26 +177,26 @@ _gltf_open :: proc(path: string) -> (source: Gltf_Source, problem: Problem) {
 	source.bytes = make([][]u8, len(source.buffers))
 	for buffer, i in source.buffers {
 		bytes := binary if i == 0 && buffer.uri == "" else _gltf_file(source, buffer.uri) or_return
-		if len(bytes) < buffer.byteLength { return source, "one of its buffers is not complete" }
+		if len(bytes) < buffer.byteLength { return source, "a buffer is truncated" }
 		source.bytes[i] = bytes
 	}
 	return
 }
 
-// Something that a glTF file refers to: another file next to it, or in the text itself.
+// Resolves a URI: a file relative to the glTF file, or an embedded data URI.
 @(private="file")
 _gltf_file :: proc(source: Gltf_Source, uri: string) -> (bytes: []u8, problem: Problem) {
 	if strings.has_prefix(uri, "data:") {
 		comma := strings.index_byte(uri, ',')
-		if comma < 0 || !strings.has_suffix(uri[:comma], ";base64") { return nil, "it has data that isn't in base64" }
+		if comma < 0 || !strings.has_suffix(uri[:comma], ";base64") { return nil, "a data URI is not base64-encoded" }
 		decoded, err := base64.decode(uri[comma + 1:])
-		if err != nil { return nil, "it has broken base64 data" }
+		if err != nil { return nil, "a data URI contains invalid base64" }
 		return decoded, nil
 	}
 	name, ok := net.percent_decode(uri)
-	// Somebody else made this file, so it doesn't get to choose just any file of this computer.
+	// The file is untrusted, so path traversal is rejected.
 	if !ok || name == "" || strings.contains(name, "..") || strings.contains_any(name, ":\\") || name[0] == '/' {
-		return nil, fmt.aprintf("it refers to a file in another folder: %q", uri)
+		return nil, fmt.aprintf("it references a file outside of its directory: %q", uri)
 	}
 	path := strings.concatenate({source.folder, "/", name})
 	content, err := os.read_entire_file(path, context.allocator)
@@ -204,13 +204,13 @@ _gltf_file :: proc(source: Gltf_Source, uri: string) -> (bytes: []u8, problem: P
 	return content, nil
 }
 
-// A list of N numbers for each vertex, whatever type they have in the file. Integers in colors and uvs are parts of the largest one.
+// A vertex attribute with N components, converted from any component type. Normalized integers are scaled for colors and UVs.
 @(private="file")
 _gltf_numbers :: proc(source: Gltf_Source, index: int, type: string, $N: int) -> (values: [][N]f32, problem: Problem) {
-	BROKEN :: "its vertices are broken"
+	BROKEN :: "invalid vertex accessor"
 	if index < 0 || index >= len(source.accessors) { return nil, BROKEN }
 	a := source.accessors[index]
-	if a.sparse != nil { return nil, "it has sparse accessors, which we can't read" }
+	if a.sparse != nil { return nil, "sparse accessors are not supported" }
 	view_index, has_view := a.bufferView.?
 	if !has_view || view_index < 0 || view_index >= len(source.bufferViews) || a.type != type { return nil, BROKEN }
 	view := source.bufferViews[view_index]
@@ -244,7 +244,7 @@ _gltf_numbers :: proc(source: Gltf_Source, index: int, type: string, $N: int) ->
 			case 5125: n = f32((^u32le)(at)^)
 			case 5126: n = f32((^f32le)(at)^)
 			}
-			if math.is_nan(n) || math.is_inf(n) { return nil, "it has vertices that are not at a real place" }
+			if math.is_nan(n) || math.is_inf(n) { return nil, "vertex positions are not finite" }
 		}
 	}
 	return
@@ -252,7 +252,7 @@ _gltf_numbers :: proc(source: Gltf_Source, index: int, type: string, $N: int) ->
 
 @(private="file")
 _gltf_indices :: proc(source: Gltf_Source, index, vertex_count: int) -> (indices: []u32, problem: Problem) {
-	BROKEN :: "its triangles are broken"
+	BROKEN :: "invalid index accessor"
 	if index < 0 || index >= len(source.accessors) { return nil, BROKEN }
 	a := source.accessors[index]
 	view_index, has_view := a.bufferView.?
@@ -277,31 +277,31 @@ _gltf_indices :: proc(source: Gltf_Source, index, vertex_count: int) -> (indices
 	return
 }
 
-// Each node that isn't a part of another becomes a model, with everything that is a part of it. Where it is in the scene doesn't matter, as
-// files often have several next to each other, only to look at them.
+// Each root node becomes a model, including its children. Root transforms are discarded, as files often arrange several models side by side for
+// presentation.
 @(private)
 _gltf_models :: proc(source: Gltf_Source) -> (models: []Source_Model, problem: Problem) {
-	if source.scene < 0 || source.scene >= len(source.scenes) { return nil, "there is nothing in it" }
+	if source.scene < 0 || source.scene >= len(source.scenes) { return nil, "the scene is empty" }
 	result := make([dynamic]Source_Model)
 	for root in source.scenes[source.scene].nodes {
 		pieces := make([dynamic]Piece)
-		if root < 0 || root >= len(source.nodes) { return nil, "it is broken" }
+		if root < 0 || root >= len(source.nodes) { return nil, "invalid node index" }
 		if problem = _gltf_visit(source, root, 1, 0, &pieces); problem != nil { return }
-		if len(pieces) == 0 { continue } // a camera or a light
+		if len(pieces) == 0 { continue } // camera or light
 		name := source.nodes[root].name
 		append(&result, Source_Model{name if name != "" else fmt.aprintf("model %d", len(result) + 1), pieces[:]})
 	}
-	if len(result) == 0 { return nil, "there are no models in it" }
+	if len(result) == 0 { return nil, "it contains no meshes" }
 	return result[:], nil
 }
 
 @(private="file")
 _gltf_visit :: proc(source: Gltf_Source, index: int, parent: matrix[4, 4]f32, depth: int, pieces: ^[dynamic]Piece) -> (problem: Problem) {
-	if index < 0 || index >= len(source.nodes) || depth > 64 { return "it is broken" } // or it contains itself
+	if index < 0 || index >= len(source.nodes) || depth > 64 { return "invalid node hierarchy" } // or a cycle
 	node  := source.nodes[index]
 	local := (matrix[4, 4]f32)(1)
 	if m, has_matrix := node.transform.?; has_matrix {
-		local = transmute(matrix[4, 4]f32)m // both go column by column
+		local = transmute(matrix[4, 4]f32)m // both are column-major
 	} else {
 		if r, ok := node.rotation.?; ok { local = linalg.matrix4_from_quaternion(quaternion(x = r.x, y = r.y, z = r.z, w = r.w)) }
 		if s, ok := node.scale.?;    ok { local = local * linalg.matrix4_scale(s) }
@@ -311,9 +311,9 @@ _gltf_visit :: proc(source: Gltf_Source, index: int, parent: matrix[4, 4]f32, de
 	transform := parent * local
 
 	if mesh, has_mesh := node.mesh.?; has_mesh {
-		if mesh < 0 || mesh >= len(source.meshes) { return "it is broken" }
+		if mesh < 0 || mesh >= len(source.meshes) { return "invalid mesh index" }
 		for primitive in source.meshes[mesh].primitives {
-			if (primitive.mode.? or_else 4) != 4 { return "it has lines, points or strips. Export it with only triangles." }
+			if (primitive.mode.? or_else 4) != 4 { return "unsupported primitive type: only triangle lists are supported" }
 			piece := _gltf_piece(source, primitive, transform) or_return
 			append(pieces, piece)
 		}
@@ -327,20 +327,20 @@ _gltf_visit :: proc(source: Gltf_Source, index: int, parent: matrix[4, 4]f32, de
 @(private="file")
 _gltf_piece :: proc(source: Gltf_Source, primitive: Gltf_Primitive, transform: matrix[4, 4]f32) -> (piece: Piece, problem: Problem) {
 	material, has_material := primitive.material.?
-	if !has_material || material < 0 || material >= len(source.materials) { return piece, "a part of it has no material" }
+	if !has_material || material < 0 || material >= len(source.materials) { return piece, "a primitive has no material" }
 	piece.material = material
 	color, has_color := source.materials[material].pbrMetallicRoughness.baseColorTexture.?
 
 	at, has_at := primitive.attributes.POSITION.?
-	if !has_at { return piece, "a part of it has no vertices" }
+	if !has_at { return piece, "a primitive has no vertices" }
 	positions := _gltf_numbers(source, at, "VEC3", 3) or_return
 	normals: [][3]f32
 	if n, ok := primitive.attributes.NORMAL.?; ok { normals = _gltf_numbers(source, n, "VEC3", 3) or_return }
 	place := color.extensions.KHR_texture_transform
 	uv_at, has_uv := (primitive.attributes.TEXCOORD_1 if (place.texCoord.? or_else color.texCoord) == 1 else primitive.attributes.TEXCOORD_0).?
-	if !has_uv && has_color { return piece, fmt.aprintf("the part with the material %q doesn't say how its image goes on it (it needs a UV map)", source.materials[material].name) }
+	if !has_uv && has_color { return piece, fmt.aprintf("the primitive with the material %q has no UV coordinates", source.materials[material].name) }
 	uvs := _gltf_numbers(source, uv_at, "VEC2", 2) or_return if has_uv else make([][2]f32, len(positions))
-	if len(uvs) != len(positions) || (normals != nil && len(normals) != len(positions)) { return piece, "its vertices are broken" }
+	if len(uvs) != len(positions) || (normals != nil && len(normals) != len(positions)) { return piece, "vertex attributes have different lengths" }
 
 	indices: []u32
 	if i, ok := primitive.indices.?; ok {
@@ -349,9 +349,9 @@ _gltf_piece :: proc(source: Gltf_Source, primitive: Gltf_Primitive, transform: m
 		indices = make([]u32, len(positions))
 		for &i, n in indices { i = u32(n) }
 	}
-	if len(indices) % 3 != 0 { return piece, "its triangles are broken" }
+	if len(indices) % 3 != 0 { return piece, "vertex indices are out of range" }
 
-	// The same places become the same point. In glTF x is right too, but y is up and z backwards.
+	// Deduplicates positions. Converts the axes from glTF (y up, z backward) to z up.
 	linear := (matrix[3, 3]f32)(transform)
 	turned := linalg.transpose(linalg.inverse(linear)) if abs(linalg.determinant(linear)) > 1e-12 else (matrix[3, 3]f32)(1)
 	mirror := linalg.determinant(linear) < 0
@@ -360,7 +360,7 @@ _gltf_piece :: proc(source: Gltf_Source, primitive: Gltf_Primitive, transform: m
 	which  := make([]u32, len(positions))
 	for p, i in positions {
 		q := transform * [4]f32{p.x, p.y, p.z, 1}
-		v := [3]f32{q.x, -q.z, q.y} + 0 // which makes -0 the same as 0
+		v := [3]f32{q.x, -q.z, q.y} + 0 // normalizes -0 to 0
 		number, found := known[v]
 		if !found {
 			number = u32(len(points))
@@ -399,10 +399,10 @@ _gltf_piece :: proc(source: Gltf_Source, primitive: Gltf_Primitive, transform: m
 
 @(private)
 _gltf_image :: proc(source: Gltf_Source, texture: Gltf_Texture) -> (result: Image, problem: Problem) {
-	BROKEN :: "one of its images is broken"
+	BROKEN :: "an image has an invalid buffer view"
 	if texture.index < 0 || texture.index >= len(source.textures) { return result, BROKEN }
 	image_index := source.textures[texture.index].source.? or_else -1
-	if image_index < 0 || image_index >= len(source.images) { return result, "it has images that are not PNG or JPEG" }
+	if image_index < 0 || image_index >= len(source.images) { return result, "unsupported image format: only PNG and JPEG are supported" }
 	from := source.images[image_index]
 	bytes: []u8
 	if view_index, in_buffer := from.bufferView.?; in_buffer {
@@ -421,10 +421,10 @@ _gltf_image :: proc(source: Gltf_Source, texture: Gltf_Texture) -> (result: Imag
 	switch {
 	case strings.has_prefix(string(bytes), "\x89PNG"):     loaded, err = png.load_from_bytes(_png_essentials(bytes))
 	case strings.has_prefix(string(bytes), "\xFF\xD8\xFF"): loaded, err = jpeg.load_from_bytes(bytes)
-	case: return result, "it has images that are not PNG or JPEG"
+	case: return result, "unsupported image format: only PNG and JPEG are supported"
 	}
 	if err != nil { return result, fmt.aprintf("cannot read the image %s: %v", from.uri, err) }
-	if loaded.width > MAX_TEXTURE || loaded.height > MAX_TEXTURE { return result, fmt.aprintf("the image %s is larger than %d pixels", from.uri, MAX_TEXTURE) }
+	if loaded.width > MAX_TEXTURE || loaded.height > MAX_TEXTURE { return result, fmt.aprintf("the image %s exceeds %d pixels", from.uri, MAX_TEXTURE) }
 
 	result.size   = {loaded.width, loaded.height}
 	result.pixels = make([][4]f32, loaded.width * loaded.height)
@@ -434,15 +434,15 @@ _gltf_image :: proc(source: Gltf_Source, texture: Gltf_Texture) -> (result: Imag
 			if img.depth == 16 { return f32(([^]u16)(raw_data(img.pixels))[i]) / 65535 }
 			return f32(img.pixels[i]) / 255
 		}
-		// One channel is gray, and the second or fourth is alpha.
+		// 1 channel is grayscale, and channel 2 or 4 is alpha.
 		for c in 0..<3 { pixel[c] = value(loaded, i * channels + (c if channels >= 3 else 0)) }
 		pixel.a = value(loaded, i * channels + channels - 1) if channels % 2 == 0 else 1
 	}
 	return
 }
 
-// A PNG is a list of chunks. Those that only describe the image start with a small letter. Blender writes two color profiles, which isn't allowed,
-// and Odin's reader refuses the whole image for it. We don't use them anyway, only `tRNS`, which is transparency.
+// Strips ancillary PNG chunks. Blender writes both color profile chunks, which violates the specification and is rejected by core:image/png. Only
+// `tRNS` (transparency) is needed.
 @(private="file")
 _png_essentials :: proc(file: []u8) -> []u8 {
 	kept := make([dynamic]u8, 0, len(file))

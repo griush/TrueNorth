@@ -5,17 +5,17 @@ import "core:slice"
 import "forge:gpu"
 import "weather"
 
-// A map of the planet with the height where snow starts, for the ground. Must match shaders/common/ground_color.slang.
+// Global map of the snow line elevation, for the ground shader. Must match shaders/common/ground_color.slang.
 @(private="file") SNOW_CELLS :: [2]int{256, 128}
 
 Snow_Map :: struct {
 	device:  ^gpu.Device,
-	lines:   [SNOW_CELLS.x * SNOW_CELLS.y]i16, // m, from the north pole to the south pole, and from 180 degrees west to east
+	lines:   [SNOW_CELLS.x * SNOW_CELLS.y]i16, // m, from the north to the south pole, and from 180 degrees west to east
 	buffers: [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
-	stale:   int,  // how many of those don't have the latest lines
-	turn:    int,  // of the weather.Snow that it's made from
-	row:     int,  // that is next
-	left:    int,  // rows that are still from an older one
+	stale:   int,  // number of buffers with outdated contents
+	turn:    int,  // revision of the weather.Snow it was computed from
+	row:     int,  // next row to update
+	left:    int,  // remaining outdated rows
 	fast:    bool,
 	started: bool,
 }
@@ -26,10 +26,10 @@ snow_create :: proc(s: ^Snow_Map, device: ^gpu.Device) -> gpu.Error {
 	return nil
 }
 
-// Returns where the shaders find the map. It changes twice a day, and then we make a few rows in each frame.
+// Returns the GPU address of the map. It changes twice per simulated day, amortized over rows per frame.
 snow_update :: proc(s: ^Snow_Map, frame: gpu.Frame, snow: ^weather.Snow) -> gpu.Address {
 	if !s.started || s.turn != snow.turn {
-		s.fast = !s.started || abs(snow.turn - s.turn) > 1 // somebody changed the time
+		s.fast = !s.started || abs(snow.turn - s.turn) > 1 // discontinuous time change
 		s.left = SNOW_CELLS.y
 		s.turn = snow.turn
 	}

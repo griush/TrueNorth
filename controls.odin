@@ -9,19 +9,19 @@ import "flight"
 import "folders"
 import "forge:input"
 
-// Everything the player can do with a key, a button or a stick. The files in data/devices say with which.
+// All input actions. The files in data/devices bind them to keys, buttons and axes.
 Action :: enum {
-	Pitch,    // positive raises the nose
-	Roll,     // positive is right
-	Yaw,      // positive is right
+	Pitch,    // positive is nose up
+	Roll,     // positive is right wing down
+	Yaw,      // positive is nose right
 	Throttle,
-	Trim,     // more than half raises the nose
-	Brake,    // 1 is all the way
+	Trim,     // above 0.5 is nose up
+	Brake,    // 1 is full braking
 	Flaps_Down, // one step
 	Flaps_Up,
-	Look_X,   // turns the chase camera around the plane. Positive is right
+	Look_X,   // rotates the chase camera. Positive is right
 	Look_Y,   // positive is up
-	Look_Reset, // behind the plane again
+	Look_Reset, // recenters the view
 	Switch_Camera,
 	Restart,
 }
@@ -48,15 +48,15 @@ FLIGHT_ACTIONS :: bit_set[Action]{.Pitch, .Roll, .Yaw, .Throttle, .Trim, .Brake,
 controls_create :: proc() -> ^input.State {
 	controls := input.create(ACTION_KINDS)
 
-	// The devices we know come first, so that the player's own changes replace them.
+	// Default profiles are loaded first, so that user profiles override them.
 	known: int
 	if folder, ok := folders.data(); ok { known = controls_load_folder(controls, fmt.tprintf("%s/devices", folder)) }
-	if known == 0 { log.error("There are no files in data/devices, so not even the keyboard works.") }
+	if known == 0 { log.error("data/devices contains no input profiles: all input devices are disabled, including the keyboard") }
 	if folder, ok := devices_folder(); ok { controls_load_folder(controls, folder) }
 	return controls
 }
 
-// Returns how many files there are. None is fine for the player's own folder: they didn't change anything yet.
+// Returns the number of profiles loaded. 0 is valid for the user directory.
 @(private="file")
 controls_load_folder :: proc(controls: ^input.State, folder: string) -> (count: int) {
 	files, err := os.read_all_directory_by_path(folder, context.temp_allocator)
@@ -79,7 +79,7 @@ controls_load :: proc(controls: ^input.State, name, text: string) {
 	if error := input.profile_add(controls, text); error != "" { log.errorf("%s: %s", name, error) }
 }
 
-// Back to how it came with the game, until it's saved. Does nothing for a device that didn't come with it.
+// Restores the default bindings, without saving. No effect for devices without a default profile.
 controls_reset :: proc(controls: ^input.State, profile: input.Profile) {
 	id     := profile.ids[0]
 	folder := folders.data() or_else ""
@@ -108,7 +108,7 @@ controls_save :: proc(controls: ^input.State, profile: input.Profile) -> (ok: bo
 	return true
 }
 
-// The player's own changes.
+// User profiles.
 @(private="file")
 devices_folder :: proc() -> (folder: string, ok: bool) {
 	folder = folders.settings() or_return

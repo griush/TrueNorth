@@ -1,8 +1,8 @@
-package terrain_tool
+package generator
 
-import "../../airports"
-import "../../earth"
-import "../../terrain"
+import "../airports"
+import "../earth"
+import "../terrain"
 import "core:encoding/json"
 import "core:fmt"
 import "core:math"
@@ -14,20 +14,19 @@ import "core:strings"
 import "core:time"
 
 /*
-Runways from OpenStreetMap, a map of the world that everybody can edit. We ask a public server for only those in the
-area. Volunteers draw runways as lines, often in several pieces, and don't always say how wide they are. So this puts the
-pieces together, and fills in what is missing.
+Runways from OpenStreetMap, queried through the Overpass API for the requested area. Runways are mapped as ways, often split into several segments and
+without a width. Segments are merged, and missing attributes are completed from other sources.
 */
 @(rodata)
-OVERPASS := [?]string{"https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter"} // by volunteers
+OVERPASS := [?]string{"https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter"} // public instances
 OSM_CACHE  :: "openstreetmap"
 OSM_NOTICE :: `Coastlines, airports, roads and buildings: © OpenStreetMap contributors, available under the Open Database License. See openstreetmap.org/copyright.`
 
-SHORTEST_RUNWAY :: 250 // m. Shorter ones are for model planes.
+SHORTEST_RUNWAY :: 250 // m. Shorter ones are for model aircraft.
 
 Osm_Element :: struct {
 	tags:     map[string]string,
-	lat, lon: f64, // of a node
+	lat, lon: f64, // of nodes
 	bounds:   struct { minlat, minlon, maxlat, maxlon: f64 },
 	geometry: []struct { lat, lon: f64 },
 }
@@ -35,21 +34,21 @@ Osm_Element :: struct {
 Osm_Answer :: struct {
 	elements: []Osm_Element,
 	remark:   string,
-	osm3s:    struct { timestamp_osm_base: string }, // it has all changes that people made until then
+	osm3s:    struct { timestamp_osm_base: string }, // timestamp of the database state
 }
 
 COASTLINES :: `way["natural"="coastline"]`
 RUNWAYS    :: `way["aeroway"="runway"]`
 AERODROMES :: `nwr["aeroway"="aerodrome"]`
 
-osm_again:  bool // download everything again, also what we have
-osm_oldest: u32  // of all answers that we used, see Header.osm_time
+osm_again:  bool // ignore the cache
+osm_oldest: u32  // oldest timestamp of all responses, see Header.osm_time
 
 osm_path :: proc(name: string, area: terrain.Area) -> string {
 	return cached(fmt.tprintf(OSM_CACHE + "/%s_%v_%v_%v_%v.json", name, area.south, area.west, area.north, area.east))
 }
 
-// Downloads what is in the area, unless we already have it.
+// Runs an Overpass query for the area, with caching.
 osm_download :: proc(filter, name: string, area: terrain.Area) -> (elements: []Osm_Element, ok: bool) {
 	path := osm_path(name, area)
 	if osm_again || !os.exists(path) {
@@ -73,13 +72,13 @@ osm_ask :: proc(query, path: string, seconds := 60) -> (ok: bool) {
 		}}, context.temp_allocator)
 		if err == nil && state.exit_code == 0 { break }
 		if try == TRIES - 1 || err != nil {
-			fmt.eprintfln("cannot download from OpenStreetMap, as its servers are often busy. Try again later. %s %v", strings.trim_space(string(message)), err)
+			fmt.eprintfln("Overpass query failed: servers may be overloaded, try again later. %s %v", strings.trim_space(string(message)), err)
 			return
 		}
-		fmt.println("  a server is busy, trying another...")
+		fmt.println("  server overloaded, trying the next one...")
 		time.sleep(5 * time.Second)
 	}
-	// It can also say in the answer itself that it was too busy. Then keep what we had.
+	// Timeouts can also be reported inside a successful response. The cached response is preserved in that case.
 	osm_read(unfinished) or_return
 	return os.rename(unfinished, path) == nil
 }
@@ -102,14 +101,14 @@ osm_time :: proc(answer: Osm_Answer) -> u32 {
 }
 
 osm_date :: proc(seconds: u32) -> string {
-	if seconds == 0 { return "an unknown date" }
+	if seconds == 0 { return "unknown date" }
 	year, month, day := time.date(time.unix(i64(seconds), 0))
 	return fmt.tprintf("%d-%02d-%02d", year, int(month), day)
 }
 
 /*
-Did somebody change anything that we use in this area, since `from`? OpenStreetMap as a whole changes every second, so its date alone
-says nothing. This only asks how many changes there are, which is a lot less to download than the data itself.
+Checks for relevant changes in the area since `from`. The database timestamp changes constantly, so it is not conclusive. The query only returns
+change counts, which is much smaller than the data.
 */
 osm_has_changed :: proc(area: terrain.Area, from: u32) -> (changed, ok: bool) {
 	if from == 0 { return true, true }
@@ -119,17 +118,17 @@ osm_has_changed :: proc(area: terrain.Area, from: u32) -> (changed, ok: bool) {
 
 	Layer :: struct { filter, name, title: string }
 	for layer in ([]Layer{{COASTLINES, "coast", "coastlines"}, {RUNWAYS, "runways", "runways"}, {AERODROMES, "airports", "airports"}}) {
-		// A line doesn't count as changed when somebody only moves its points, so look at those too.
+		// Moving a node doesn't modify the way that contains it, so nodes are included.
 		osm_ask(fmt.tprintf(
 			`[out:json][timeout:60];%s(%v,%v,%v,%v)->.all;(nwr.all(newer:"%s");node(w.all)(newer:"%s"););out count;.all out count;`,
 			layer.filter, area.south, area.west, area.north, area.east, date, date,
-		), path, 15) or_return // the answer takes less than a second, or never comes
+		), path, 15) or_return // s. Responses take less than a second, or time out.
 		answer := osm_read(path) or_return
 		if len(answer.elements) != 2 { return }
 		new_ones := strconv.parse_int(answer.elements[0].tags["total"]) or_return
 		total    := strconv.parse_int(answer.elements[1].tags["total"]) or_return
 
-		// What was deleted isn't in the answer. But then there are fewer than in our download, if we still have it.
+		// Deleted elements are not reported, but detected by comparing the total count to the cached response.
 		deleted := 0
 		if os.exists(osm_path(layer.name, area)) {
 			if before, read := osm_read(osm_path(layer.name, area)); read && osm_time(before) == from { deleted = max(len(before.elements) - total, 0) }
@@ -140,23 +139,23 @@ osm_has_changed :: proc(area: terrain.Area, from: u32) -> (changed, ok: bool) {
 	return changed, true
 }
 
-// A straight piece of runway. In degrees: longitude, latitude.
+// A straight runway segment, in degrees: longitude, latitude.
 @(private="file")
 Piece :: struct {
 	ends:      [2][2]f64,
 	displaced: [2]f64,
 	ref:       string,
-	width:     f64, // 0 if we don't know
+	width:     f64, // 0 if unknown
 	surface:   string,
 	used:      bool,
 }
 
-// Everything here stays in memory until the program ends.
+// All allocations persist until the process exits.
 osm_airports :: proc(area: terrain.Area) -> (list: []airports.Airport, ok: bool) {
-	fmt.println("Getting airports...")
+	fmt.println("Fetching airports...")
 	ways   := osm_download(RUNWAYS,    "runways",  area) or_return
 	places := osm_download(AERODROMES, "airports", area) or_return
-	known  := our_airports(with_lights = true) or_return // by others, to fill in what is missing
+	known  := our_airports(with_lights = true) or_return // fallback data from OurAirports
 
 	pieces: [dynamic]Piece
 	for way in ways {
@@ -167,10 +166,10 @@ osm_airports :: proc(area: terrain.Area) -> (list: []airports.Airport, ok: bool)
 	join_pieces(pieces[:])
 
 	found: [dynamic]airports.Airport
-	runways: [dynamic][dynamic]airports.Runway // of each
-	owners: map[int]int // from `places` to `found`
+	runways: [dynamic][dynamic]airports.Runway // per airport
+	owners: map[int]int // maps `places` to `found`
 
-	// The longest first, as other shapes on top of them are the same runway again.
+	// Descending length, so that duplicates of a runway are detected against the longest one.
 	slice.sort_by(pieces[:], proc(a, b: Piece) -> bool { return piece_length(a) > piece_length(b) })
 	for piece, i in pieces {
 		length := piece_length(piece)
@@ -183,7 +182,7 @@ osm_airports :: proc(area: terrain.Area) -> (list: []airports.Airport, ok: bool)
 		}
 		if duplicate { continue }
 
-		// The smallest airport around it, but rather one with an official code: there can be a heliport in the middle.
+		// The smallest enclosing aerodrome, with priority for those with an ICAO code, as heliports can be nested.
 		owner, smallest := -1, math.inf_f64(1)
 		for place, p in places {
 			b := place.bounds
@@ -211,7 +210,7 @@ osm_airports :: proc(area: terrain.Area) -> (list: []airports.Airport, ok: bool)
 				airport.code = near.code
 				if airport.name == "" { airport.name = near.name }
 			}
-			// Two of these are the same airport if they have the same code.
+			// Aerodromes with identical codes are merged.
 			for f, k in found { if airport.code != "" && f.code == airport.code { index, exists = k, true } }
 			if !exists {
 				if airport.name == "" { airport.name = "Airfield" }
@@ -253,7 +252,7 @@ osm_piece :: proc(way: Osm_Element) -> (piece: Piece, ok: bool) {
 		return piece, true
 	}
 
-	// Someone drew around it. Of all rectangles along one of the sides, the smallest one is the runway.
+	// Runway mapped as an area: use the minimum-area rectangle aligned to one of its edges.
 	scale := earth.meters_per_degree(math.to_radians(points[0].y))
 	best  := math.inf_f64(1)
 	for i in 1..<n {
@@ -285,7 +284,7 @@ to_meters :: proc(from, to: [2]f64) -> [2]f64 {
 @(private="file")
 piece_length :: proc(p: Piece) -> f64 { return linalg.length(to_meters(p.ends[0], p.ends[1])) }
 
-// Puts the pieces of a runway together: those that touch, and point in the same direction.
+// Merges adjacent collinear runway segments.
 @(private="file")
 join_pieces :: proc(pieces: []Piece) {
 	again := true
@@ -301,7 +300,7 @@ join_pieces :: proc(pieces: []Piece) {
 						two := linalg.normalize0(to_meters(b.ends[end_b], b.ends[1 - end_b]))
 						if linalg.dot(one, two) < math.cos(f64(math.to_radians(3.0))) { continue }
 
-						// The displaced part of the end is all of a piece that is only that.
+						// Segments tagged as displaced thresholds.
 						displaced := b.displaced[1 - end_b]
 						if a.displaced[0] > 0 && a.displaced[0] == a.displaced[1] && b.displaced == 0 {
 							a.displaced[end_a] = 0
@@ -322,7 +321,7 @@ join_pieces :: proc(pieces: []Piece) {
 	}
 }
 
-// Is `b` drawn on top of `a`?
+// Whether `b` overlaps `a`.
 @(private="file")
 same_runway :: proc(a, b: Piece) -> bool {
 	along  := linalg.normalize0(to_meters(a.ends[0], a.ends[1]))
@@ -341,10 +340,10 @@ osm_runway :: proc(piece: Piece, near: ^airports.Airport) -> (r: airports.Runway
 	}
 	length    := airports.runway_length(r)
 	direction := math.to_degrees(airports.heading(r, 0))
-	for &end in r.ends { if end.displaced > length * 0.4 { end.displaced = 0 } } // surely a mistake
+	for &end in r.ends { if end.displaced > length * 0.4 { end.displaced = 0 } } // implausible value
 
-	// The names, such as "06L/24R". Each belongs to the end where you start in that direction. That is a magnetic
-	// one, which in most places is less than 20 degrees off.
+	// Assigns designators such as "06L/24R" to runway ends. They refer to the magnetic heading at takeoff, with a declination of less than 20 degrees in
+	// most regions.
 	ref := strings.trim_prefix(piece.ref, "RWY ")
 	separator := strings.index_any(ref, "/-")
 	names: [2]string
@@ -357,7 +356,7 @@ osm_runway :: proc(piece: Piece, near: ^airports.Airport) -> (r: airports.Runway
 	r.width   = piece.width
 	surface  := piece.surface
 
-	// Maybe the other list knows more.
+	// Complete missing attributes from OurAirports.
 	if near != nil {
 		for other in near.runways {
 			turned := math.to_degrees(airports.heading(other, 0))
@@ -367,7 +366,7 @@ osm_runway :: proc(piece: Piece, near: ^airports.Airport) -> (r: airports.Runway
 			place  := airports.to_runway(airports.shape_make(airports.Runway{ends = r.ends, width = 1}), middle)
 			if abs(place.y) > 60 || place.x < 0 || place.x > length { continue }
 			r.lights = other.lights
-			// The map often lacks these, or somebody marked all of a runway. The other list has them from the authorities.
+			// Displaced thresholds are often missing or incorrect in OpenStreetMap. OurAirports uses official data.
 			for &end, i in r.ends {
 				if known := other.ends[1 - i if swap else i].displaced; known > 0 { end.displaced = known }
 			}
@@ -386,7 +385,7 @@ osm_runway :: proc(piece: Piece, near: ^airports.Airport) -> (r: airports.Runway
 		names = {fmt.aprintf("%02d", number if number > 0 else 36), fmt.aprintf("%02d", (number + 17) % 36 + 1)}
 	}
 	for &end, i in r.ends { end.name = names[i] }
-	if leading_number(names[0]) > leading_number(names[1]) { r.ends = {r.ends[1], r.ends[0]} } // 06/24, not 24/06
+	if leading_number(names[0]) > leading_number(names[1]) { r.ends = {r.ends[1], r.ends[0]} } // normalized to ascending order
 
 	if r.width == 0 { r.width = usual_width(length) }
 	if surface != "known" { r.surface = surface_from(surface, length) }
@@ -396,14 +395,14 @@ osm_runway :: proc(piece: Piece, near: ^airports.Airport) -> (r: airports.Runway
 @(private="file")
 angle_between :: proc(a, b: f64) -> f64 { return abs(math.mod(a - b + 540 + 360, 360) - 180) }
 
-// "45 m" is 45, and 0 if it doesn't start with a number.
+// Parses a numeric prefix, such as 45 in "45 m". 0 if there is none.
 leading_number :: proc(text: string) -> f64 {
 	end := 0
 	for end < len(text) && (text[end] >= '0' && text[end] <= '9' || text[end] == '.') { end += 1 }
 	return strconv.parse_f64(text[:end]) or_else 0
 }
 
-// Both lists have many words for the same. Without any, most short runways are grass.
+// Normalizes the surface names of both sources. Defaults to grass for short runways without data.
 surface_from :: proc(text: string, length: f64) -> airports.Surface {
 	has :: proc(text: string, words: ..string) -> bool {
 		for word in words { if strings.contains(text, word) { return true } }
@@ -420,7 +419,7 @@ surface_from :: proc(text: string, length: f64) -> airports.Surface {
 	return .Asphalt if length > 1000 else .Grass
 }
 
-// Which tile keeps which airports. See terrain.Layer.
+// Assigns airports to tiles, see terrain.Layer.
 airports_by_tile :: proc(list: []airports.Airport, level: u8) -> map[terrain.Tile]string {
 	texts: map[terrain.Tile]string
 	for airport in list {

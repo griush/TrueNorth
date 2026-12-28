@@ -15,7 +15,7 @@ test_data_folder :: proc(t: ^testing.T) {
 
 	make_folder(t, roots[0], "/data")
 	_, too_early := data_in(roots)
-	testing.expect(t, !too_early, "a data folder of somebody else")
+	testing.expect(t, !too_early, "unrelated data directory")
 
 	make_folder(t, roots[1], "/data/devices")
 	found, ok := data_in(roots)
@@ -28,7 +28,7 @@ test_data_folder :: proc(t: ^testing.T) {
 	testing.expect_value(t, found, ROOT + "/first/data")
 }
 
-// The only test that uses the variable, as tests run at the same time.
+// The only test that modifies the environment variable, as tests run in parallel.
 @(test)
 test_variable :: proc(t: ^testing.T) {
 	ROOT :: "build/test_folders_variable"
@@ -49,12 +49,12 @@ test_variable :: proc(t: ^testing.T) {
 	_, developing = assets()
 	testing.expect(t, developing)
 
-	// No other place, even if the game is installed.
+	// No fallback, even if the game is installed.
 	testing.expect(t, os.set_env(VARIABLE, ROOT + "/wrong") == nil)
 	_, ok = data()
 	testing.expect(t, !ok)
 
-	// Empty is the same as not set.
+	// Empty is equivalent to unset.
 	testing.expect(t, os.set_env(VARIABLE, "") == nil)
 	testing.expect_value(t, installed(), ODIN_OS != .Windows)
 }

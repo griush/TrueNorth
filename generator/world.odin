@@ -1,6 +1,6 @@
-package terrain_tool
+package generator
 
-import "../../terrain"
+import "../terrain"
 import "core:fmt"
 import "core:math"
 import "core:os"
@@ -8,10 +8,10 @@ import "core:slice"
 import "core:time"
 
 /*
-The whole Earth with little detail, which comes with the game. Regions fill in the detail.
+Global terrain at low resolution, which is included in the game. Regions provide higher detail.
 
-Heights are from ETOPO 2022, by NOAA: land, ice and sea floor, one for every arcminute, or 1.9 km. It doesn't
-say what is sea, as some land is lower than that. So coastlines come from Natural Earth, a map of the world.
+Elevation is from ETOPO 2022 by NOAA: land, ice surface and bathymetry at 1 arcminute, or 1.9 km. As land can lie below sea level, the land mask is
+derived from Natural Earth coastlines.
 */
 WORLD_FILE      :: "assets/earth/world.terrain"
 WORLD_MAX_LEVEL :: terrain.WORLD_MAX_LEVEL
@@ -21,13 +21,13 @@ WORLD_COASTS    :: "natural-earth/ne_10m_land.zip"
 WORLD_HEIGHTS_URL :: "https://www.ngdc.noaa.gov/mgg/global/relief/ETOPO2022/data/60s/60s_surface_elev_gtif/ETOPO_2022_v1_60s_N90W180_surface.tif"
 WORLD_COASTS_URL  :: "https://naciscdn.org/naturalearth/10m/physical/ne_10m_land.zip"
 
-// Both are free to use without any condition, but it's fair to say who made them.
-WORLD_NOTICE :: `Whole Earth: ETOPO 2022 by NOAA National Centers for Environmental Information, and coastlines made with Natural Earth.`
+// Both are in the public domain. Attribution is voluntary.
+WORLD_NOTICE :: `Global terrain: ETOPO 2022 by NOAA National Centers for Environmental Information, and coastlines from Natural Earth.`
 
 WORLD_WIDTH  :: 360 * 60
 WORLD_HEIGHT :: 180 * 60
 
-// Row by row, from the north pole and longitude -180.
+// Row-major, from the north pole and longitude -180.
 World :: struct {
 	heights: []f32,
 	land:    []bool,
@@ -35,7 +35,7 @@ World :: struct {
 
 generate_world :: proc() -> (ok: bool) {
 	start := time.tick_now()
-	fmt.println("Getting the source data, 470 MB...")
+	fmt.println("Fetching source data, 470 MB...")
 	download(WORLD_HEIGHTS_URL, cached(WORLD_HEIGHTS)) or_return
 	download(WORLD_COASTS_URL,  cached(WORLD_COASTS))  or_return
 
@@ -45,7 +45,7 @@ generate_world :: proc() -> (ok: bool) {
 	}
 	defer { delete(world.heights); delete(world.land) }
 	if !world_load(world) {
-		fmt.eprintfln("cannot read %s or %s. If you delete them, they will be downloaded again.", cached(WORLD_HEIGHTS), cached(WORLD_COASTS))
+		fmt.eprintfln("%s or %s is corrupt. Delete them to download them again.", cached(WORLD_HEIGHTS), cached(WORLD_COASTS))
 		return
 	}
 
@@ -63,7 +63,7 @@ generate_world :: proc() -> (ok: bool) {
 	return write_region(WORLD_FILE, {
 		min_level     = 0,
 		max_level     = WORLD_MAX_LEVEL,
-		// In steps of 3 m, as the file must stay small. Like for other regions, height 0 is exact.
+		// Quantized to 3 m, to limit the file size. 0 is represented exactly, as in regions.
 		height_offset = -1050,
 		height_scale  = 3,
 		height_zero   = .EGM2008,
@@ -79,19 +79,19 @@ world_load :: proc(world: World) -> (ok: bool) {
 		tiff_decode(file, WORLD_WIDTH, WORLD_HEIGHT, 256, world.heights) or_return
 	}
 
-	// Needs the program `unzip`.
+	// Requires the `unzip` executable.
 	state, shapes, _, err := os.process_exec({command = {"unzip", "-p", cached(WORLD_COASTS), "ne_10m_land.shp"}}, context.allocator)
 	defer delete(shapes)
 	if err != nil || state.exit_code != 0 { return }
 	draw_land(shapes, world.land) or_return
 
 	for &land, i in world.land {
-		// Ice floating around Antarctica and tiny islands are not on the map.
+		// Antarctic ice shelves and small islands are missing from Natural Earth.
 		land ||= world.heights[i] > 0
 	}
 
-	// The two sources don't agree exactly on where coasts are, so some land has the depth of the sea next to it.
-	// Real land that is lower than the sea is either further away from it, or only a few meters lower.
+	// Coastlines of the two sources differ slightly, so some land pixels have bathymetry. Actual land below sea level is either farther inland,
+	// or only a few meters deep.
 	for row in 0..<WORLD_HEIGHT {
 		for column in 0..<WORLD_WIDTH {
 			height := &world.heights[row * WORLD_WIDTH + column]
@@ -110,9 +110,8 @@ world_load :: proc(world: World) -> (ok: bool) {
 }
 
 /*
-Fills in what is land, from a file in the "shapefile" format: outlines of land, and of water inside it, as long
-lists of points. A place is on land when a line from there to the west crosses an odd number of outlines. So for
-each row we collect all crossings, sort them, and everything from the 1st to the 2nd is land, 3rd to 4th, etc.
+Rasterizes the land mask from a shapefile with polygons for land and inland water. Scanline fill with the even-odd rule: for each row, the edge
+crossings are collected and sorted, and every span between an odd and an even crossing is land.
 */
 draw_land :: proc(file: []u8, land: []bool) -> (ok: bool) {
 	number :: proc(file: []u8, at: int, $T: typeid) -> (value: T, ok: bool) {
@@ -128,7 +127,7 @@ draw_land :: proc(file: []u8, land: []bool) -> (ok: bool) {
 	for at := 100; at < len(file); {
 		shape := at + 8
 		size  := int(number(file, at + 4, i32be) or_return) * 2
-		if size < 44 || (number(file, shape, i32le) or_return) != 5 { return } // 5 = polygons
+		if size < 44 || (number(file, shape, i32le) or_return) != 5 { return } // 5 = polygon
 		outline_count := int(number(file, shape + 36, i32le) or_return)
 		point_count   := int(number(file, shape + 40, i32le) or_return)
 		points        := shape + 44 + outline_count * 4
@@ -143,7 +142,7 @@ draw_land :: proc(file: []u8, land: []bool) -> (ok: bool) {
 					f64(number(file, points + i * 16,     f64le) or_return),
 					f64(number(file, points + i * 16 + 8, f64le) or_return),
 				}
-				p = {p.x + 180, 90 - p.y} * 60 // now in pixels
+				p = {p.x + 180, 90 - p.y} * 60 // in pixels
 				defer previous = p
 				if i == first { continue }
 				top, bottom := min(p.y, previous.y), max(p.y, previous.y)
@@ -180,7 +179,7 @@ world_tile_heights :: proc(world: ^World, header: terrain.Header, tile: terrain.
 			longitude := math.to_degrees(place.longitude)
 			size      := to_degrees(place, spacing)
 
-			// The average height of all land around it, but it's sea if most of it is.
+			// Mean elevation of the covered land, or sea if land is the minority.
 			sum: f64
 			land: int
 			for j in 0..<count {
@@ -197,7 +196,7 @@ world_tile_heights :: proc(world: ^World, header: terrain.Header, tile: terrain.
 			height := 0.0
 			if land * 2 > count * count {
 				height = sum / f64(land)
-				if height == 0 { height = 0.1 } // exactly 0 means sea
+				if height == 0 { height = 0.1 } // exactly 0 is reserved for the sea
 			}
 			out.heights[terrain.sample_index(x, y)] = terrain.height_to_sample(header, height)
 		}

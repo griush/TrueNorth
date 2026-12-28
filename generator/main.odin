@@ -1,12 +1,15 @@
 /*
-Makes region files for fsim: real terrain for a part of the world. See `USAGE`.
-*/
-package terrain_tool
+Terrain generator: creates region files from public geodata. Implements `fsim terrain`, see `USAGE`.
 
-import "../../airports"
-import "../../earth"
-import "../../folders"
-import "../../terrain"
+The game runs it as a child process: it requires several GB of memory, which are only released on exit, reports progress on the standard output, and can
+be terminated independently.
+*/
+package generator
+
+import "../airports"
+import "../earth"
+import "../folders"
+import "../terrain"
 import "core:fmt"
 import "core:math"
 import "core:os"
@@ -17,68 +20,73 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 
-USAGE :: `Makes terrain for fsim from Copernicus heights, ESA WorldCover ground cover and colors, and OpenStreetMap coastlines, runways, roads and buildings, which it downloads.
+USAGE :: `Generates terrain regions from Copernicus elevation data, ESA WorldCover land cover and Sentinel-2 imagery, and OpenStreetMap coastlines, runways,
+roads and buildings. The source data is downloaded and cached.
 
-	terrain <south> <west> <north> <east> <file> [level]
-		Makes a region file. The area is in degrees, and all of it gets full detail: the file has 10 km more on each
-		side, where the game changes to the coarse Earth. Each level more is twice as detailed and up to 4 times as
-		large; the default is 11, with a height every 20 m. A file without a folder goes where the game finds it.
-		Catalonia: terrain 40.5 0.15 42.9 3.35 catalonia.terrain
+	fsim terrain <south> <west> <north> <east> <file> [level]
+		Generates a region file. The area is in degrees, and is covered entirely at full detail: an additional margin of 10 km is used for the
+		transition to the global terrain. Each LOD level doubles the resolution, for up to 4 times the size. The default is 11, a sample spacing
+		of 20 m. A file name without a directory is written to the terrain directory of the game.
+		Catalonia: fsim terrain 40.5 0.15 42.9 3.35 catalonia.terrain
 
-	terrain check <file>
-		Asks OpenStreetMap if somebody changed coastlines, airports, roads or buildings in that area since the file was made.
+	fsim terrain check <file>
+		Checks whether coastlines, airports, roads or buildings in the region have changed in OpenStreetMap since it was generated.
 
-	terrain update <file>
-		The same, and if there are changes, makes the file again with them. Also for files of an older version of the game.
+	fsim terrain update <file>
+		Regenerates the region if there are changes, or if it has an older format version.
 
-	terrain world
-		Makes assets/earth/world.terrain and world_colors.bin, the coarse Earth that comes with the game. Only in the source code folder.
+	fsim terrain world
+		Generates assets/earth/world.terrain and world_colors.bin, the global terrain. Requires the source directory.
 
-	terrain lights
-		Makes assets/earth/world_lights.bin, the lights of all cities at night. Only in the source code folder.
+	fsim terrain lights
+		Generates assets/earth/world_lights.bin, the global night lights. Requires the source directory.
 
-	terrain airports
-		Makes assets/earth/airports.txt, the list of all airports that comes with the game. Only in the source code folder.
+	fsim terrain airports
+		Generates assets/earth/airports.txt, the global airport list. Requires the source directory.
 
-	terrain materials
-		Makes what the ground looks like up close again, in assets/packs/default.pack. The rest of that stays as it is. Only in the source code folder.
+	fsim terrain materials
+		Regenerates the ground materials in assets/packs/default.pack, and preserves its other entries. Requires the source directory.
 
-	terrain info <file> [<latitude> <longitude>]
-		Shows what is in a region file, and the height and ground cover of a place.
+	fsim terrain info <file> [<latitude> <longitude>]
+		Prints the contents of a region file, and optionally elevation and land cover at a location.
 `
 
 CACHE         :: "copernicus-30m"
 DEFAULT_LEVEL :: 11
 
-// Less detailed levels cover so much that they come from the whole Earth in the game itself.
+// Coarser levels are part of the global terrain.
 MIN_LEVEL :: terrain.WORLD_MAX_LEVEL + 1
+MAX_LEVEL :: 13
 
-// Where all downloads stay. The constants called CACHE are folders in it.
+// Root of the download cache. The CACHE constants are subdirectories.
 cache_folder: string
 
-main :: proc() {
+// `args` are the arguments after `fsim terrain`. The process must exit afterwards, as resources are not released.
+command :: proc(args: []string) -> (ok: bool) {
 	if _, found := folders.data(); !found {
 		fmt.eprintln(folders.data_problem())
-		os.exit(1)
+		return false
 	}
 	folder, found := folders.cache()
 	if !found {
-		fmt.eprintln("There is no folder for downloads, as HOME is not set.")
-		os.exit(1)
+		fmt.eprintln("No cache directory: HOME is not set.")
+		return false
 	}
 	cache_folder = strings.clone(folder)
-	ok, understood := run(os.args[1:])
+	understood: bool
+	ok, understood = run(args)
 	if !understood { fmt.eprint(USAGE) }
-	if !ok { os.exit(1) }
+	return ok
 }
 
+@(private="file")
 run :: proc(args: []string) -> (ok, understood: bool) {
 	switch {
 	case (len(args) == 2 || len(args) == 4) && args[0] == "info":
 		ok = info(args[1] if os.exists(args[1]) else region_path(args[1]), args[2:])
 		return ok, ok
 	case len(args) == 2 && (args[0] == "check" || args[0] == "update"):
-		// Kept until the end, because making it frees everything temporary.
+		// Persistent allocation, as generation clears the temporary allocator.
 		return check(strings.clone(args[1] if os.exists(args[1]) else region_path(args[1])), args[0] == "update"), true
 	case len(args) == 1 && args[0] == "world":
 		return generate_world(), true
@@ -90,38 +98,38 @@ run :: proc(args: []string) -> (ok, understood: bool) {
 		return generate_world_airports(), true
 	case len(args) == 5 || len(args) == 6:
 		area: [4]f64
-		for &value, i in area { value = strconv.parse_f64(args[i]) or_else math.nan_f64() } // which makes every comparison false
+		for &value, i in area { value = strconv.parse_f64(args[i]) or_else math.nan_f64() } // NaN, which fails all comparisons below
 		a     := terrain.Area{area[0], area[1], area[2], area[3]}
 		level := DEFAULT_LEVEL
 		if len(args) == 6 { level = strconv.parse_int(args[5]) or_else -1 }
 		if !(a.south >= -90 && a.south < a.north && a.north <= 90 && a.west >= -180 && a.west < a.east && a.east <= 180) ||
-		   level < MIN_LEVEL || level > 13 {
-			fmt.eprintln("The area or level is not valid.\n")
+		   level < MIN_LEVEL || level > MAX_LEVEL {
+			fmt.eprintln("Invalid area or level.\n")
 			return
 		}
-		// Kept until the end, because making it frees everything temporary.
+		// Persistent allocation, as generation clears the temporary allocator.
 		path := strings.clone(region_path(args[4]))
 		larger := terrain.area_with_blend(a)
-		fmt.printfln("With %d km more around it, where the game changes to the coarse Earth: %v to %v north, %v to %v east",
+		fmt.printfln("Including the transition margin of %d km: %v to %v north, %v to %v east",
 			terrain.BLEND_DISTANCE / 1000, larger.south, larger.north, larger.west, larger.east)
 		return make_folder_for(path) && generate(larger, path, u8(level)), true
 	}
 	return
 }
 
-// The path of a downloaded file.
+// Path of a file in the cache.
 cached :: proc(name: string) -> string {
 	return fmt.tprintf("%s/%s", cache_folder, name)
 }
 
-// Just a name means the folder where the game finds its terrain.
+// Bare file names refer to the terrain directory.
 region_path :: proc(path: string) -> string {
 	if strings.contains_any(path, "/\\") { return path }
 	folder, ok := folders.terrain_new()
 	return fmt.tprintf("%s/%s", folder, path) if ok else path
 }
 
-// Calls `work` for 0 to count - 1, on several threads at the same time, and waits until all are done.
+// Parallel for: calls `work` for 0 to count - 1 on several threads, and waits for completion.
 parallel :: proc(count, threads: int, data: ^$T, work: proc(data: ^T, index: int)) {
 	Shared :: struct {
 		data:  ^T,
@@ -153,11 +161,11 @@ generate :: proc(area: terrain.Area, path: string, level: u8) -> (ok: bool) {
 	tiles := tiles_in(area, level)
 	defer delete(tiles)
 
-	// These stay in memory until the program ends.
+	// Persists until the process exits.
 	source := Region_Source{
 		heights = {new([180][360]Square)}, cover = {new([60][120]Cover_Square)}, satellite = {new([180][360]Satellite_Square)},
 	}
-	list := osm_airports(area) or_return // first, as it's quick and may fail
+	list := osm_airports(area) or_return // first, as it is fast and the most likely to fail
 	load(source.heights, area, level) or_return
 	source.coast = coast_load(area) or_return
 	cover_load(source.cover, area, level) or_return
@@ -176,7 +184,7 @@ generate :: proc(area: terrain.Area, path: string, level: u8) -> (ok: bool) {
 	for &file in files { osm_close(&file) }
 	bare_ground(source.heights, outlines)
 	airports_smooth_ground(source.areas, source.heights)
-	airports_remove_buildings(source.areas, outlines) // only now, as they are in the heights
+	airports_remove_buildings(source.areas, outlines) // after `bare_ground`, which requires them
 	airports_add_marks(list, source.areas, marks, outlines)
 	source.runways   = runways_fit(source.heights, list)
 	source.buildings = buildings_load(outlines, source.satellite, level)
@@ -187,8 +195,8 @@ generate :: proc(area: terrain.Area, path: string, level: u8) -> (ok: bool) {
 	return write_region(path, {
 		min_level     = MIN_LEVEL,
 		max_level     = u32(level),
-		// Up to 11,237 m, in steps of 19 cm. The measurements are off by more than that. These numbers are exact
-		// in f32, also at height 0, which means sea.
+		// Range up to 11,237 m with a step of 19 cm, which is below the measurement error. Exactly representable in f32, including 0, which is sea
+		// level.
 		height_offset = -1050,
 		height_scale  = 0.1875,
 		height_zero   = .EGM2008,
@@ -207,16 +215,16 @@ check :: proc(path: string, update: bool) -> (ok: bool) {
 	header := region.header
 	defer terrain.region_close(&region)
 
-	fmt.printfln("%s has data from OpenStreetMap of %s.", path, osm_date(header.osm_time))
+	fmt.printfln("%s: OpenStreetMap data of %s.", path, osm_date(header.osm_time))
 	changed := osm_has_changed(header.area, header.osm_time) or_return
 	changed_files := osm_file_changes(region, path) or_return
-	terrain.region_close(&region) // Windows can't replace a file that is open
+	terrain.region_close(&region) // open files can't be replaced on Windows
 	changed ||= changed_files
 	is_old  := header.version < terrain.VERSION
-	if is_old { fmt.println("It was made by an older version of this program, so it lacks something, such as buildings.") }
+	if is_old { fmt.println("The file has an older format version, without some data layers.") }
 	switch {
-	case !changed && !is_old: fmt.println("Nothing new.")
-	case !update:             fmt.printfln("There is something new: `terrain update %s` makes it again.", path)
+	case !changed && !is_old: fmt.println("No changes.")
+	case !update:             fmt.printfln("Changes found. To regenerate it: fsim terrain update %s", path)
 	case:
 		osm_again = changed
 		return generate(header.area, path, u8(header.max_level))
@@ -257,14 +265,14 @@ region_tile :: proc(source: ^Region_Source, header: terrain.Header, tile: terrai
 	runways_into_tile(source.runways, header, tile, out)
 	if tile in source.roads { out.roads = roads_sorted(source.roads[tile][:]) }
 	if tile in source.buildings { out.buildings = buildings_sorted(source.buildings[tile][:]) }
-	// A runway on a pier.
+	// Runway on a pier.
 	sea := terrain.height_to_sample(header, 0)
 	for &s, i in out.shore { if out.heights[i] != sea { s = max(s, 0) } }
 	out.has_shore = true
 	return true
 }
 
-// Layers that the tile doesn't have stay nil.
+// Missing layers remain nil.
 layers_compress :: proc(layers: ^Tile_Layers) -> (compressed: [terrain.Layer][]u8, err: terrain.Error) {
 	compressed[.Heights] = terrain.heights_compress(&layers.heights, context.temp_allocator) or_return
 	if layers.has_cover { compressed[.Cover] = terrain.cover_compress(&layers.cover, context.temp_allocator) or_return }
@@ -275,19 +283,19 @@ layers_compress :: proc(layers: ^Tile_Layers) -> (compressed: [terrain.Layer][]u
 	return
 }
 
-// Makes all tiles, on all processor cores, and writes them to a file. `make_tile` returns false if it has no data.
+// Generates all tiles in parallel and writes them to a file. `make_tile` returns false if there is no data.
 write_region :: proc(
 	path: string, header: terrain.Header, tiles: []terrain.Tile, notice: string, source: ^$Source_Type,
 	make_tile: proc(source: ^Source_Type, header: terrain.Header, tile: terrain.Tile, out: ^Tile_Layers) -> bool,
-	start: time.Tick, texts: map[terrain.Tile]string = nil, // the Airports layer
+	start: time.Tick, texts: map[terrain.Tile]string = nil, // contents of the Airports layer
 ) -> (ok: bool) {
-	fmt.printfln("Making %d tiles...", len(tiles))
+	fmt.printfln("Generating %d tiles...", len(tiles))
 	Job :: struct {
 		source:    ^Source_Type,
 		make_tile: proc(source: ^Source_Type, header: terrain.Header, tile: terrain.Tile, out: ^Tile_Layers) -> bool,
 		tiles:     []terrain.Tile,
 		writer:    terrain.Writer,
-		mutex:     sync.Mutex, // for everything below, and `writer`
+		mutex:     sync.Mutex, // protects the fields below, and `writer`
 		done:      int,
 		err:       terrain.Error,
 	}
@@ -326,12 +334,12 @@ write_region :: proc(
 	return true
 }
 
-// All tiles that are at least partly in the area, for all levels. The least detailed come first.
+// All tiles of all levels that intersect the area, coarsest first.
 tiles_in :: proc(area: terrain.Area, max_level: u8) -> []terrain.Tile {
 	found: map[terrain.Tile]struct{}
 	defer delete(found)
 
-	// Walk over the area in steps much smaller than a tile, and see on which one we are.
+	// Samples the area at a spacing much smaller than a tile.
 	step := terrain.level_spacing(max_level) * terrain.QUADS / earth.METERS_PER_DEGREE / 8 // degrees
 	rows := int(math.ceil((area.north - area.south) / step))
 	for row in 0..=rows {
@@ -363,7 +371,7 @@ tiles_in :: proc(area: terrain.Area, max_level: u8) -> []terrain.Tile {
 	return tiles
 }
 
-// Downloads and reads all squares of the area.
+// Downloads and loads all cells of the area.
 load :: proc(source: Source, area: terrain.Area, level: u8) -> (ok: bool) {
 	download(SERVER   + "/tileList.txt", cached(CACHE + "/list.txt"))     or_return
 	download(SERVER90 + "/tileList.txt", cached(CACHE + "/list-90m.txt")) or_return
@@ -390,19 +398,19 @@ load :: proc(source: Source, area: terrain.Area, level: u8) -> (ok: bool) {
 			column := c %% 360
 			square := &source.squares[row][column]
 			switch {
-			case square.kind != .Not_Loaded: // twice, when going around the whole Earth
+			case square.kind != .Not_Loaded: // duplicate, for areas that span all longitudes
 			case strings.contains(string(list), square_name(row, column, 10)):
 				if !slice.contains(job.wanted[:], [2]int{row, column}) { append(&job.wanted, [2]int{row, column}) }
 			case strings.contains(string(list90), square_name(row, column, 30)):
 				square.kind = .Missing
-				fmt.printfln("Warning: %s is not public, so it will have no data.", square_name(row, column, 10))
+				fmt.printfln("Warning: %s is not public, so this area has no data.", square_name(row, column, 10))
 			case:
 				square.kind = .Sea
 			}
 		}
 	}
 
-	fmt.printfln("Getting %d squares of source data, about 40 MB each and 70 MB in memory...", len(job.wanted))
+	fmt.printfln("Fetching %d elevation cells, about 40 MB each and 70 MB in memory...", len(job.wanted))
 	path :: proc(square: [2]int) -> string {
 		return cached(fmt.tprintf(CACHE + "/%s.tif", square_name(square[0], square[1], 10)))
 	}
@@ -445,7 +453,7 @@ info :: proc(path: string, place: []string) -> (ok: bool) {
 					for part, layer in parts { size[layer] += int(part.size) }
 				}
 			}
-			fmt.printfln("Level %2d: a height every %6.0f m, %5d tiles, %6.1f MB, ground cover %6.1f MB, shore %5.1f MB, colors %6.1f MB, roads %5.1f MB, buildings %5.1f MB", level,
+			fmt.printfln("Level %2d: spacing %6.0f m, %5d tiles, heights %6.1f MB, land cover %6.1f MB, shore %5.1f MB, colors %6.1f MB, roads %5.1f MB, buildings %5.1f MB", level,
 				terrain.level_spacing(u8(level)), count, f64(size[.Heights]) / 1e6, f64(size[.Cover]) / 1e6, f64(size[.Shore]) / 1e6, f64(size[.Colors]) / 1e6, f64(size[.Roads]) / 1e6, f64(size[.Buildings]) / 1e6)
 		}
 		for tile, parts in region.tiles {
@@ -455,7 +463,7 @@ info :: proc(path: string, place: []string) -> (ok: bool) {
 				fmt.printf("%s %s:", a.code, a.name)
 				for r in a.runways {
 					low, high, _ := slice.min_max(r.heights)
-					fmt.printf(" %s/%s %.0f x %.0f m %v at %.0f to %.0f m.", r.ends[0].name, r.ends[1].name, airports.runway_length(r), r.width, r.surface, low, high)
+					fmt.printf(" %s/%s %.0f x %.0f m %v, elevation %.0f to %.0f m.", r.ends[0].name, r.ends[1].name, airports.runway_length(r), r.width, r.surface, low, high)
 				}
 				fmt.println()
 			}
@@ -482,7 +490,7 @@ info :: proc(path: string, place: []string) -> (ok: bool) {
 		fmt.printf("Level %2d: %.1f m, %v", level, terrain.height_in_tile(h, heights, sample), type)
 		if terrain.region_read_shore(region, tile, shore) == nil {
 			step := shore[terrain.sample_index(int(math.round(sample.x)), int(math.round(sample.y)))]
-			fmt.printf(", %.0f m from the coast", terrain.shore_to_meters(step, terrain.level_spacing(tile.level)))
+			fmt.printf(", %.0f m from the coastline", terrain.shore_to_meters(step, terrain.level_spacing(tile.level)))
 		}
 		fmt.println()
 	}

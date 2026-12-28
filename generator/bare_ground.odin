@@ -1,6 +1,6 @@
-package terrain_tool
+package generator
 
-import "../../buildings"
+import "../buildings"
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
@@ -8,42 +8,40 @@ import "core:os"
 import "core:sync"
 
 /*
-Takes the buildings out of the heights. The satellite measured the top of everything, so cities are hills: up to 150 m high in Manhattan.
+Removes buildings from the elevation model. Copernicus is a surface model, so cities appear as hills, up to 150 m high in Manhattan.
 
-The usual ways to do this only look at the shape: what is narrow and high must be a building. With a height every 30 m that doesn't work, as
-those either leave most of the city, or also cut off the hills of San Francisco. But we know where the buildings are, and more or less how
-high. So:
+Purely morphological filters are not applicable at a resolution of 30 m, as they either preserve dense urban areas or remove natural hills, as in
+San Francisco. Instead, known building footprints and heights are used:
 
-	1. Subtract how much higher the buildings should have made each pixel.
-	2. What still sticks out was higher than we thought. Take the lowest height around each pixel, and then the highest of those, as in
-	   `roads_into_ground`.
-	3. We trust pixels less the more building they have, and the others fill them in ("push-pull"): average groups of 4 pixels again and again,
-	   where those that we trust count more, until there is one. Then go back, and give each pixel as much of its group as we don't trust it.
+	1. Subtract the expected contribution of the buildings from each pixel.
+	2. Remove residuals of underestimated buildings by a morphological opening, as in `roads_into_ground`.
+	3. Interpolate pixels with high building coverage from their surroundings by push-pull: a weighted pyramid is built with confidence as the weight,
+	   and each pixel is then blended with the coarser level according to its confidence.
 
-Compared to the ground as measured from planes with lasers, the average error in Manhattan went from 10.7 m to 2.7 m, in Barcelona from 6.0 m
-to 1.7 m, and in San Francisco from 2.8 m to 1.8 m. That was also how we chose the numbers here.
+Mean error relative to airborne lidar: Manhattan from 10.7 m to 2.7 m, Barcelona from 6.0 m to 1.7 m, and San Francisco from 2.8 m to 1.8 m. The
+parameters were fitted on the same data.
 */
-@(private="file") SEEN    :: 0.7 // how much of the height of a building the satellite sees
-@(private="file") TRUST   :: 2.0 // m of building in a pixel for which we half trust it
-@(private="file") REACH   :: 2   // pixels, for step 2
-@(private="file") MARGIN  :: 128 // pixels around each square, so that neighbors end up the same at their edge
-@(private="file") ALIGNED :: 128 // Groups of pixels start at multiples of this, for the same reason.
-@(private="file") PARTS   :: 8   // of a pixel in each direction, for how much of it is building
+@(private="file") SEEN    :: 0.7 // fraction of the building height visible in the elevation model
+@(private="file") TRUST   :: 2.0 // m of mean building height in a pixel for a confidence of 0.5
+@(private="file") REACH   :: 2   // pixels, filter radius of step 2
+@(private="file") MARGIN  :: 128 // pixels, overlap between blocks, for consistent results at their edges
+@(private="file") ALIGNED :: 128 // Pyramid levels are aligned to multiples of this, for the same reason.
+@(private="file") PARTS   :: 8   // supersampling per axis, for the building coverage
 
 @(private="file")
 Grid :: struct {
-	corner, size: [2]int, // in pixels: from longitude -180 and from the north pole
-	width:        int,    // of a square
+	corner, size: [2]int, // in pixels, from longitude -180 and from the north pole
+	width:        int,    // pixels per degree of longitude
 }
 
-// Changes the heights in `source`. Also finds out which large buildings are higher than `find_heights` guessed.
+// Modifies the heights in `source`. Also detects large buildings that are higher than estimated by `find_heights`.
 bare_ground :: proc(source: Source, list: []Outline) {
-	fmt.println("Removing buildings from the ground...")
+	fmt.println("Removing buildings from the elevation model...")
 	Job :: struct {
 		source:   Source,
 		list:     []Outline,
 		squares:  [dynamic][2]int, // row, column
-		results:  [dynamic][]f32,  // only at the end, as the others still need the old heights
+		results:  [dynamic][]f32,  // applied at the end, as adjacent blocks depend on the original heights
 		measured: int,
 	}
 	job := Job{source = source, list = list}
@@ -52,7 +50,7 @@ bare_ground :: proc(source: Source, list: []Outline) {
 		for column in 0..<360 { if source.squares[row][column].kind == .Land { append(&job.squares, [2]int{row, column}) } }
 	}
 	resize(&job.results, len(job.squares))
-	// Each needs about half a GB.
+	// About 0.5 GB per thread.
 	parallel(len(job.squares), min(os.get_processor_core_count(), 6), &job, proc(job: ^Job, index: int) {
 		row, column := job.squares[index].x, job.squares[index].y
 		job.results[index] = square_ground(job.source, job.list, row, column, &job.measured)
@@ -64,7 +62,7 @@ bare_ground :: proc(source: Source, list: []Outline) {
 		square.mips[0] = result
 		square_average(square, columns(job.squares[i].x))
 	}
-	fmt.printfln("Measured %d buildings from above", job.measured)
+	fmt.printfln("Heights of %d buildings measured from the elevation model", job.measured)
 }
 
 // nil if there are no buildings.
@@ -78,9 +76,9 @@ square_ground :: proc(source: Source, list: []Outline, row, column: int, measure
 	grid.size = (first + {width, ROWS} + MARGIN - grid.corner + ALIGNED - 1) / ALIGNED * ALIGNED
 	count := grid.size.x * grid.size.y
 
-	extra := make([]f32, count) // m, how much higher buildings make each pixel
+	extra := make([]f32, count) // m, contribution of buildings per pixel
 	defer delete(extra)
-	near := make([dynamic]int)  // buildings
+	near := make([dynamic]int)  // indices of buildings
 	defer delete(near)
 	for &b, i in list {
 		if b.gone { continue }
@@ -94,7 +92,7 @@ square_ground :: proc(source: Source, list: []Outline, row, column: int, measure
 	before, values, trust, spare := make([]f32, count), make([]f32, count), make([]f32, count), make([]f32, count)
 	defer { delete(before); delete(values); delete(trust); delete(spare) }
 	for &h, i in before { h = f32(raw_height(source, grid, i % grid.size.x, i / grid.size.x)) }
-	for _ in 0..<2 { blur(grid, extra, spare) } // The radar also mixes neighbors.
+	for _ in 0..<2 { blur(grid, extra, spare) } // approximates the radar footprint
 
 	for &v, i in values { v = before[i] - SEEN * extra[i] }
 	opened := make([]f32, count)
@@ -104,7 +102,7 @@ square_ground :: proc(source: Source, list: []Outline, row, column: int, measure
 	spread(grid, opened, spare, 1)
 	for &v, i in values {
 		v = math.lerp(v, opened[i], extra[i] / (extra[i] + 2))
-		trust[i] = 1 if before[i] == 0 else 1 / (1 + (extra[i] / TRUST) * (extra[i] / TRUST)) // 0 is the sea
+		trust[i] = 1 if before[i] == 0 else 1 / (1 + (extra[i] / TRUST) * (extra[i] / TRUST)) // 0 is sea
 	}
 	fill(values, trust, grid.size)
 
@@ -114,22 +112,22 @@ square_ground :: proc(source: Source, list: []Outline, row, column: int, measure
 	for &h, i in result {
 		at := (first.y + i / width - grid.corner.y) * grid.size.x + first.x + i % width - grid.corner.x
 		h   = before[at]
-		if h != 0 && extra[at] > 0 { h = values[at] if values[at] != 0 else 0.1 } // Land stays land.
+		if h != 0 && extra[at] > 0 { h = values[at] if values[at] != 0 else 0.1 } // preserve land
 	}
 	return result
 }
 
-// The height as the satellite measured it. 0 where there is no data, as it doesn't matter there.
+// Measured surface elevation. 0 where there is no data.
 @(private="file")
 raw_height :: proc(source: Source, grid: Grid, x, y: int) -> f32 {
 	row    := clamp(grid.corner.y + y, 0, 180 * ROWS - 1)
-	width  := columns(row / ROWS) // Closer to the poles there are fewer.
+	width  := columns(row / ROWS) // fewer columns at high latitudes
 	column := (grid.corner.x + x) %% (360 * grid.width) * width / grid.width
 	square := &source.squares[row / ROWS][column / width]
 	return square.mips[0][row % ROWS * width + column % width] if square.kind == .Land else 0
 }
 
-// Pixels are around their number: pixel 3 goes from 2.5 to 3.5.
+// Pixel centers are at integer coordinates.
 @(private="file")
 on_grid :: proc(grid: Grid, at: buildings.Point) -> [2]f64 {
 	place := from_map(at)
@@ -145,7 +143,7 @@ outline_on_grid :: proc(grid: Grid, b: Outline) -> (low, high: [2]f64) {
 	return linalg.min(a, c), linalg.max(a, c)
 }
 
-// Calls `visit` for every small part of a pixel that is building.
+// Calls `visit` for every subsample covered by the building.
 @(private="file")
 visit_building :: proc(grid: Grid, b: Outline, data: ^$T, visit: proc(data: ^T, pixel: int)) {
 	rings := make([][]buildings.Point, len(b.rings), context.temp_allocator)
@@ -174,14 +172,14 @@ add_building :: proc(grid: Grid, b: Outline, extra: []f32) {
 	free_all(context.temp_allocator)
 }
 
-// Finds high buildings that we don't know about. It usually sees less than there is, as the ground around it isn't bare either, so only when it's more
-// than our guess. For known buildings, that was the best of several ways to combine both.
+// Detects tall buildings without height data. The measurement is biased low, as the surrounding surface isn't bare ground either, so it is only
+// used if it exceeds the estimate. This was the most accurate combination for buildings of known height.
 @(private="file")
 measure_building :: proc(grid: Grid, b: ^Outline, before, ground: []f32, first: [2]int, measured: ^int) {
 	LARGE :: 1500.0 // m²
 	if b.known != .Guess || b.size < LARGE { return }
 	middle := linalg.array_cast(linalg.round(on_grid(grid, b.middle)), int) + grid.corner - first
-	if middle.x < 0 || middle.y < 0 || middle.x >= grid.width || middle.y >= ROWS { return } // another square does it
+	if middle.x < 0 || middle.y < 0 || middle.x >= grid.width || middle.y >= ROWS { return } // handled by another block
 
 	Data :: struct { before, ground: []f32, sum, count: f64 }
 	data := Data{before = before, ground = ground}
@@ -207,7 +205,7 @@ blur :: proc(grid: Grid, values, spare: []f32) {
 	for y in 1..<h - 1 { for x in 0..<w { i := y * w + x; values[i] = (spare[i - w] + 2 * spare[i] + spare[i + w]) / 4 } }
 }
 
-// Each pixel becomes the highest within REACH of it, or with `sign` -1 the lowest.
+// Dilation with radius REACH, or erosion with `sign` -1.
 @(private="file")
 spread :: proc(grid: Grid, values, spare: []f32, sign: f32) {
 	w, h := grid.size.x, grid.size.y
@@ -227,7 +225,7 @@ spread :: proc(grid: Grid, values, spare: []f32, sign: f32) {
 	}
 }
 
-// Step 3. `trust` is from 0 to 1.
+// Step 3. `trust` is the confidence from 0 to 1.
 @(private="file")
 fill :: proc(values, trust: []f32, size: [2]int) {
 	if size.x <= 1 && size.y <= 1 { return }
@@ -235,7 +233,7 @@ fill :: proc(values, trust: []f32, size: [2]int) {
 	less, less_trust := make([]f32, half.x * half.y), make([]f32, half.x * half.y)
 	defer { delete(less); delete(less_trust) }
 
-	// The 4 groups around a pixel, and how much of it belongs to each: more to the closest.
+	// Bilinear weights of the 4 nearest pixels of the coarser level.
 	Group :: struct { index: int, part: f32 }
 	groups :: proc(x, y: int, half: [2]int) -> (all: [4]Group) {
 		for &g, i in all {

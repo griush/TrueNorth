@@ -1,20 +1,19 @@
 package terrain
 
 /*
-What is on the ground: forest, water, a town... Not its color, as that is up to whoever draws it.
+Land cover classification: forest, water, urban and others. Independent of appearance.
 
-Tiles have twice as many of these points per side as heights, so one every 10 m at level 11. Point (x, y) is at
-sample (x / 2, y / 2) of the tile.
+The resolution is twice that of the heights, 10 m at level 11. Cell (x, y) is located at sample (x / 2, y / 2) of the tile.
 */
 Cover :: enum u8 {
-	Unknown, // no data. The open sea is also like this.
+	Unknown, // no data, including the open sea
 	Trees,
 	Shrubs,
 	Grass,
 	Crops,
 	Town,
-	Bare,    // rock, sand...
-	Snow,    // all year
+	Bare,    // rock, sand and other bare ground
+	Snow,    // permanent snow
 	Water,
 	Wetland,
 	Mangroves,
@@ -22,13 +21,13 @@ Cover :: enum u8 {
 }
 
 COVER_QUADS  :: QUADS * 2
-COVER_BORDER :: 2 // more than one, so that the game can shift borders between types a bit
+COVER_BORDER :: 2 // wider than 1, for domain warping of class boundaries
 COVER_STRIDE :: COVER_QUADS + 1 + 2 * COVER_BORDER
 
-// Row by row, including the border.
+// Row-major, including the border.
 Cover_Map :: [COVER_STRIDE * COVER_STRIDE]Cover
 
-// `x` and `y` are from -COVER_BORDER to COVER_QUADS + COVER_BORDER.
+// `x` and `y` range from -COVER_BORDER to COVER_QUADS + COVER_BORDER.
 cover_index :: proc(x, y: int) -> int {
 	return (y + COVER_BORDER) * COVER_STRIDE + x + COVER_BORDER
 }

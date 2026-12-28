@@ -1,10 +1,10 @@
-package terrain_tool
+package generator
 
-import "../../airports"
-import "../../buildings"
-import "../../earth"
-import "../../roads"
-import "../../terrain"
+import "../airports"
+import "../buildings"
+import "../earth"
+import "../roads"
+import "../terrain"
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
@@ -13,16 +13,15 @@ import "core:slice"
 import "core:strings"
 
 /*
-What the large files of OpenStreetMap know about airports: their outlines, aprons, taxiways, lights that somebody drew, and radio beacons.
+Airport features from the Geofabrik extracts: boundaries, aprons, taxiways, mapped lights and radio beacons.
 
-The rest of the generator leaves everything inside an outline alone, so there are no trees, buildings and small roads, only grass. What belongs
-there is up to the airport itself.
+The other generator stages exclude the area inside airport boundaries: trees, buildings and minor roads are omitted, and land cover is set to grass.
 */
 Airport_Area :: struct {
-	ring:      []buildings.Point, // on the map, see `to_map`
+	ring:      []buildings.Point, // projected, see `to_map`
 	low, high: buildings.Point,
-	airport:   int,    // in the list
-	grass:     [3]f32, // the usual color of the grass in it
+	airport:   int,    // index into the list
+	grass:     [3]f32, // mean satellite albedo of its grass
 	ground:    Smooth_Ground,
 }
 
@@ -31,9 +30,9 @@ Airport_Area :: struct {
 	beacon: airports.Beacon,
 }
 
-// Fills in the rest of the airports in `list`.
+// Completes the airports in `list` with these features.
 airports_details :: proc(list: []airports.Airport, area: terrain.Area, files: []Osm_File) -> (areas: []Airport_Area, beacons: []airports.Beacon, ok: bool) {
-	fmt.println("Collecting what is in airports...")
+	fmt.println("Collecting airport features...")
 	rings:  [dynamic]Outline_Ring
 	points: [dynamic]Osm_Point(Navigation)
 	for &file in files {
@@ -48,7 +47,7 @@ airports_details :: proc(list: []airports.Airport, area: terrain.Area, files: []
 		}
 		append(&points, ..some)
 	}
-	// Files overlap a bit, and threads find things in a random order.
+	// Extracts overlap, and the thread order is not deterministic.
 	slice.sort_by(rings[:], proc(a, b: Outline_Ring) -> bool { return a.id < b.id if a.id != b.id else a.order < b.order })
 	unique_rings := slice.unique_proc(rings[:], proc(a, b: Outline_Ring) -> bool { return a.id == b.id && a.order == b.order })
 	slice.sort_by(points[:], proc(a, b: Osm_Point(Navigation)) -> bool { return a.id < b.id })
@@ -89,14 +88,14 @@ airports_details :: proc(list: []airports.Airport, area: terrain.Area, files: []
 		b.location = earth.location_degrees(point.place.y, point.place.x, 0)
 		append(&stations, b)
 	}
-	fmt.printfln("%d airport areas, %d runway lights, of which %d are on the map, and %d radio beacons", len(found), lights, mapped, len(stations))
+	fmt.printfln("%d airport boundaries, %d runway lights, %d of them mapped, and %d radio beacons", len(found), lights, mapped, len(stations))
 	return found[:], stations[:], true
 }
 
 @(private="file")
 degrees_of :: proc(l: earth.Location) -> [2]f64 { return {math.to_degrees(l.longitude), math.to_degrees(l.latitude)} }
 
-// Which area a place on the map is in, or -1.
+// Index of the boundary that contains a point, or -1.
 airport_area_at :: proc(areas: []Airport_Area, at: buildings.Point) -> int {
 	for a, i in areas {
 		if at.x < a.low.x || at.x > a.high.x || at.y < a.low.y || at.y > a.high.y { continue }
@@ -107,11 +106,11 @@ airport_area_at :: proc(areas: []Airport_Area, at: buildings.Point) -> int {
 
 location_on_map :: proc(l: earth.Location) -> buildings.Point { return to_map(degrees_of(l)) }
 
-// Those that touch a tile, to not look at all of them for every place in it.
+// Boundaries that intersect a tile, as a broad phase for point queries.
 airport_areas_near :: proc(areas: []Airport_Area, tile: terrain.Tile) -> []Airport_Area {
 	near := make([dynamic]Airport_Area, context.temp_allocator)
 	low, high: buildings.Point = math.inf_f64(1), math.inf_f64(-1)
-	STEPS :: 8 // tiles are curved on this map
+	STEPS :: 8 // per side, as tile edges are curved in this projection
 	for i in 0..=STEPS {
 		for j in 0..=STEPS {
 			at  := location_on_map(terrain.tile_location(tile, [2]f64{f64(i), f64(j)} / STEPS * terrain.QUADS))
@@ -128,11 +127,11 @@ airport_areas_near :: proc(areas: []Airport_Area, tile: terrain.Tile) -> []Airpo
 	return near[:]
 }
 
-// ---- Outlines
+// ---- Polygons
 
 @(private="file") Outline_Ring :: struct {
 	id:      i64,
-	order:   int, // if one thing has several outlines
+	order:   int, // index, for features with several outer rings
 	kind:    Ring_Kind,
 	points:  []buildings.Point,
 	holes:   [][]buildings.Point,
@@ -163,7 +162,7 @@ ring_tags :: proc(tags: []Osm_Tag) -> (kind: Ring_Kind, wanted: bool) {
 	case:                         return
 	}
 	if kind.type == .Taxiway && !is_area { return }
-	// Most aprons are concrete, as asphalt gets soft below planes that are parked there.
+	// Default surface: concrete, as asphalt deforms under static aircraft loads.
 	kind.surface = surface_from(surface, 3000) if surface != "" else .Concrete if kind.type == .Apron else .Asphalt
 	return kind, kind.surface != .Grass
 }
@@ -189,7 +188,7 @@ aeroway_rings :: proc(file: ^Osm_File, rings: ^[dynamic]Outline_Ring) -> (ok: bo
 		if ring, good := ring_on_map(way.nodes, numbers, places); good { append(rings, Outline_Ring{way.id, 0, way.info, slice.clone(ring), nil}) }
 	}
 	for relation in relations {
-		pieces: [2][dynamic][]i64 // outlines and holes
+		pieces: [2][dynamic][]i64 // outer and inner rings
 		for &list in pieces { list.allocator = context.temp_allocator }
 		for m in relation.members {
 			for way in ways { if way.id == m.way { append(&pieces[int(m.inner)], way.nodes) } }
@@ -206,9 +205,9 @@ aeroway_rings :: proc(file: ^Osm_File, rings: ^[dynamic]Outline_Ring) -> (ok: bo
 	return true
 }
 
-// Everything in an airport belongs to it, and what is outside of all of them to the closest one.
+// Features are assigned to the airport boundary that contains them, or else to the nearest airport.
 airport_of :: proc(list: []airports.Airport, areas: []Airport_Area, at: buildings.Point) -> int {
-	FURTHEST :: 2000 // m from a runway. Small airfields often have no outline.
+	FURTHEST :: 2000 // m from a runway. Small airfields often have no mapped boundary.
 	if a := airport_area_at(areas, at); a >= 0 { return areas[a].airport }
 	position := earth.position(from_map(at))
 	nearest, best := f64(FURTHEST), -1
@@ -245,7 +244,7 @@ airports_add_aprons :: proc(list: []airports.Airport, areas: []Airport_Area, rin
 
 airports_add_taxiways :: proc(list: []airports.Airport, areas: []Airport_Area, lines: []Taxi_Line) {
 	all := make([][dynamic]airports.Taxiway, len(list))
-	total, known, drawn := 0.0, 0.0, 0.0 // m
+	total, known, drawn := 0.0, 0.0, 0.0 // m, statistics
 	for line in lines {
 		owner := airport_of(list, areas, line.knots[len(line.knots) / 2].at)
 		if owner < 0 { continue }
@@ -267,12 +266,12 @@ airports_add_taxiways :: proc(list: []airports.Airport, areas: []Airport_Area, l
 		total += length
 		if t.width > 0 { known += length }
 		if t.width == 0 { t.width = airports.usual_taxiway_width(list[owner]) }
-		// Somebody drew its exact shape, so this is only the line on it.
+		// The pavement is mapped as a polygon, so this is only the centerline.
 		if inside * 10 >= steps * 9 { t.width = 0; drawn += length }
 		append(&all[owner], t)
 	}
 	for &airport, i in list { airport.taxiways = all[i][:] }
-	fmt.printfln("%.0f km of taxiways: %.0f km have a width on the map, and %.0f km are on an apron or something else with an outline", total / 1000, known / 1000, drawn / 1000)
+	fmt.printfln("%.0f km of taxiways: %.0f km with a width tag, %.0f km covered by polygons", total / 1000, known / 1000, drawn / 1000)
 }
 
 on_aprons :: proc(list: []airports.Apron, at: earth.Location) -> bool {
@@ -292,23 +291,23 @@ on_aprons :: proc(list: []airports.Apron, at: earth.Location) -> bool {
 }
 
 /*
-The height of the ground in an airport, without bumps. Satellites also measured parked planes, terminals and trees, and pavement is never that
-uneven. As in `roads_into_ground`, the lowest around each place and then the highest of those removes bumps but leaves slopes, and then it's blurred.
+Smoothed terrain inside an airport. The elevation model includes parked aircraft, terminals and vegetation. As in `roads_into_ground`, a
+morphological opening removes them while preserving slopes, followed by a blur.
 */
 @(private="file") SMOOTH_MARGIN :: 8 // cells around the airport
 
 Smooth_Ground :: struct {
 	size:    [2]int,
-	cell:    f64,   // on the map
+	cell:    f64,   // cell size in map units
 	heights: []f32,
-	amounts: []f32, // from 0 outside to 1 well inside of the airport
+	amounts: []f32, // blend weight, 0 outside to 1 inside
 }
 
 airports_smooth_ground :: proc(areas: []Airport_Area, heights: Source) {
 	parallel(len(areas), os.get_processor_core_count(), &Smooth_Job{areas, heights}, proc(job: ^Smooth_Job, index: int) {
 		CELL   :: 20.0 // m
 		MARGIN :: SMOOTH_MARGIN
-		BUMP   :: 3    // cells to each side
+		BUMP   :: 3    // cells, filter radius
 		a := &job.areas[index]
 		scale := map_scale(a.low)
 		g := &a.ground
@@ -326,7 +325,7 @@ airports_smooth_ground :: proc(areas: []Airport_Area, heights: Source) {
 			g.amounts[i] = 1 if buildings.inside(a.ring, at) else 0
 			if math.is_nan(h) { h, g.amounts[i] = 0, 0 }
 		}
-		// One direction after the other.
+		// Separable filter.
 		window :: proc(from, to: []f32, size: [2]int, across: bool, reach: int, combine: proc(values: []f32) -> f32) {
 			values: [16]f32
 			for y in 0..<size.y {
@@ -355,7 +354,7 @@ airports_smooth_ground :: proc(areas: []Airport_Area, heights: Source) {
 			both(g.heights, spare, g.size, 2, average)
 			both(g.amounts, spare, g.size, 2, average)
 		}
-		for &amount in g.amounts { amount = math.smoothstep(f32(0.5), 0.95, amount) } // nothing changes at the edge
+		for &amount in g.amounts { amount = math.smoothstep(f32(0.5), 0.95, amount) } // no change at the boundary
 	})
 }
 
@@ -406,15 +405,15 @@ navigation_tags :: proc(tags: []Osm_Tag) -> (info: Navigation, wanted: bool) {
 	return info, true
 }
 
-// By the first letters of its code: the United States and Canada.
+// By ICAO prefix: the United States and Canada.
 @(private="file")
 is_american :: proc(code: string) -> bool {
 	return len(code) == 4 && (code[0] == 'K' || code[0] == 'C' || strings.has_prefix(code, "PA") || strings.has_prefix(code, "PH"))
 }
 
 /*
-Those on the map, if somebody drew nearly all of a kind, and the usual ones if we only know that a runway has lights. Then `lights` isn't
-empty yet, see `our_airports`. A PAPI can also be next to a runway without lights.
+Uses mapped lights if a type is nearly complete, and the standard layout if the runway is only known to be lit. In that case `lights` is
+non-empty, see `our_airports`. A PAPI can also exist without runway lighting.
 */
 @(private="file")
 runway_lights :: proc(r: ^airports.Runway, points: []Osm_Point(Navigation), american: bool) -> (count, mapped: int) {
@@ -450,7 +449,7 @@ runway_lights :: proc(r: ^airports.Runway, points: []Osm_Point(Navigation), amer
 		} else {
 			airports.lights_edges(r^, &rows)
 		}
-		// Who drew the lights at the edges would have drawn these too.
+		// Mapped edge lights imply that these are complete too.
 		if len(centers) > 20 {
 			mapped += len(centers)
 			for at in centers { append(&rows, airports.Light_Row{.Flush, airports.center_colors(r^, at.x), at, at, 1, 250, 0}) }
@@ -469,7 +468,7 @@ runway_lights :: proc(r: ^airports.Runway, points: []Osm_Point(Navigation), amer
 		}
 	}
 
-	// Some people draw every light of a PAPI, and others only one point for all four.
+	// A PAPI is mapped either as individual units or as a single node.
 	for end in 0..<2 {
 		found := false
 		for side in ([2]f64{-1, 1}) {
@@ -484,7 +483,7 @@ runway_lights :: proc(r: ^airports.Runway, points: []Osm_Point(Navigation), amer
 			found   = true
 			mapped += 4
 			place := sum / f64(some)
-			// The closest one must not be on the runway.
+			// The innermost unit must be outside of the runway.
 			airports.lights_papi(end, {place.x, side * max(abs(place.y), shape.half_width + 10 + 13.5)}, &rows)
 		}
 		if !found && has_lights && airports.is_paved(r^) { airports.lights_papi(end, airports.papi_place(r^, end), &rows) }
@@ -494,9 +493,9 @@ runway_lights :: proc(r: ^airports.Runway, points: []Osm_Point(Navigation), amer
 	return
 }
 
-// ---- The ground
+// ---- Terrain
 
-// Smooth ground with only grass, except for water. Before the runways, which have their own height.
+// Applies smoothed terrain and grass cover, except for water. Must precede the runways, which define their own height.
 airports_into_tile :: proc(areas: []Airport_Area, header: terrain.Header, tile: terrain.Tile, out: ^Tile_Layers) {
 	near := airport_areas_near(areas, tile)
 	if len(near) == 0 { return }
@@ -514,7 +513,7 @@ airports_into_tile :: proc(areas: []Airport_Area, header: terrain.Header, tile: 
 				if amount == 0 { continue }
 				before := terrain.sample_to_height(header, sample^)
 				height := math.lerp(before, ground_look(g, g.heights, place), amount)
-				if before > 0 { height = max(height, 0.2) } // still land
+				if before > 0 { height = max(height, 0.2) } // preserve land
 				sample^ = terrain.height_to_sample(header, height)
 			}
 		}
@@ -529,7 +528,8 @@ airports_into_tile :: proc(areas: []Airport_Area, header: terrain.Header, tile: 
 	}
 }
 
-// What the satellite sees there are taxiways and roofs, which would shine through the grass. So all of an area gets the average of its real grass.
+// Satellite albedo includes pavement and roofs, which would show through the grass. It is replaced by the mean albedo of the grass of this
+// airport.
 airports_find_grass :: proc(areas: []Airport_Area, satellite: Satellite_Source, cover: Cover_Source) {
 	STEPS :: 150
 	for &a in areas {
@@ -555,10 +555,10 @@ airports_remove_buildings :: proc(areas: []Airport_Area, list: []Outline) {
 		b.gone = true
 		count += 1
 	}
-	fmt.printfln("%d buildings in airports left out", count)
+	fmt.printfln("%d buildings in airports omitted", count)
 }
 
-// Large roads that go through an airport stay. Of the others, only the parts outside are left.
+// Major roads through an airport are preserved. Others are clipped to the outside.
 airports_cut_roads :: proc(areas: []Airport_Area, ways: []Osm_Way(Way_Kind), places: [][2]f64) -> []Osm_Way(Way_Kind) {
 	result: [dynamic]Osm_Way(Way_Kind)
 	for way in ways {
@@ -582,7 +582,7 @@ airports_cut_roads :: proc(areas: []Airport_Area, ways: []Osm_Way(Way_Kind), pla
 	return result[:]
 }
 
-// Each beacon goes into the tile that it's in, see terrain.Layer.
+// Beacons are stored in the tile that contains them, see terrain.Layer.
 beacons_by_tile :: proc(texts: ^map[terrain.Tile]string, list: []airports.Beacon, level: u8) {
 	for beacon in list {
 		tile, _ := terrain.tile_at(beacon.location, level)

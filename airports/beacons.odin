@@ -4,24 +4,24 @@ import "../earth"
 import "core:fmt"
 import "core:strings"
 
-// A transmitter that planes find their way with. Its lines start with N, see airports.odin.
+// A radio navigation aid. For its record N, see airports.odin.
 Beacon :: struct {
 	kind:      Beacon_Kind,
-	code:      string, // it also sends this in Morse code, so that pilots know that it's the right one
+	code:      string, // identifier, transmitted in Morse code
 	name:      string,
 	frequency: f64, // Hz
 	location:  earth.Location, // the height is 0
 }
 
 Beacon_Kind :: enum u8 {
-	VOR,     // tells in which direction from it you are
-	VOR_DME, // also how far away
-	NDB,     // sends the same to all sides, so a plane can only find out where it comes from
+	VOR,     // provides the bearing
+	VOR_DME, // provides bearing and distance
+	NDB,     // omnidirectional, for direction finding in the aircraft
 }
 
 BEACON_NAMES :: [Beacon_Kind]string{.VOR = "VOR", .VOR_DME = "VOR-DME", .NDB = "NDB"}
 
-// The strings point into `text`.
+// The strings are views into `text`.
 parse_beacons :: proc(text: string, allocator := context.allocator) -> []Beacon {
 	list := make([dynamic]Beacon, allocator)
 	text := text

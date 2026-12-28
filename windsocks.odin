@@ -7,8 +7,8 @@ import "forge:gpu"
 import "weather"
 
 /*
-Windsocks show pilots the wind on the ground: where it goes, and how fast. The faster it is, the more of the cloth lifts, and from 15 knots on
-all of it is straight. There is no model, as it has to bend: shaders/windsock.slang makes the triangles from the wind that our weather has there.
+Windsocks indicate surface wind direction and speed, and are fully extended from 15 knots. The geometry is procedural, as it deforms with the
+wind: shaders/windsock.slang generates it from the simulated wind at each location.
 */
 Windsock_Renderer :: struct {
 	device:          ^gpu.Device,
@@ -19,24 +19,24 @@ Windsock_Renderer :: struct {
 }
 
 Windsock :: struct {
-	position: [3]f64, // of the ground below it
+	position: [3]f64, // base, on the terrain
 	up:       [3]f64,
-	wind:     [3]f64, // m/s, as the cloth feels it: it needs a moment to follow a gust
-	phase:    f64,    // radians, of the waves in the cloth
-	known:    bool,   // has a wind
-	lit:      bool,   // at night
+	wind:     [3]f64, // m/s, low-pass filtered for the inertia of the fabric
+	phase:    f64,    // radians, of the fabric oscillation
+	known:    bool,   // the wind has been sampled
+	lit:      bool,   // illuminated at night
 }
 
-WINDSOCK_DISTANCE :: 4000.0 // m. There it is 1 pixel high.
-WINDSOCK_VERTICES :: 6 * (28 * 20 + 2 * 20 * 6 + 12 * 4) // as in the shader
+WINDSOCK_DISTANCE :: 4000.0 // m, where it covers 1 pixel
+WINDSOCK_VERTICES :: 6 * (28 * 20 + 2 * 20 * 6 + 12 * 4) // must match the shader
 
 // Must match shaders/windsock.slang.
 Windsock_Constants :: struct {
 	frame:  gpu.Address,
-	base:   [3]f32, // relative to the camera
+	base:   [3]f32, // camera-relative
 	up:     [3]f32,
-	along:  [3]f32, // where the wind goes
-	lift:   f32,    // the speed of the wind compared to 15 knots
+	along:  [3]f32, // direction of the wind
+	lift:   f32,    // wind speed relative to 15 knots
 	phase:  f32,
 	shadow: u32,
 	lit:    b32,
@@ -55,6 +55,14 @@ windsocks_create :: proc(w: ^Windsock_Renderer, device: ^gpu.Device, a: ^Airport
 	desc.vertex_entry, desc.fragment_entry, desc.color_formats = "shadow_vertex", "shadow_fragment", {}
 	w.shadow_pipeline = gpu.pipeline_create(device, desc) or_return
 
+	windsocks_find(w, a)
+	return nil
+}
+
+// Call again when the airports change.
+windsocks_find :: proc(w: ^Windsock_Renderer, a: ^Airports) {
+	delete(w.list)
+	clear(&w.near)
 	list: [dynamic]Windsock
 	for airport in a.list {
 		for at in airport.windsocks {
@@ -63,7 +71,6 @@ windsocks_create :: proc(w: ^Windsock_Renderer, device: ^gpu.Device, a: ^Airport
 		}
 	}
 	w.list = list[:]
-	return nil
 }
 
 windsocks_destroy :: proc(w: ^Windsock_Renderer) {
@@ -71,7 +78,7 @@ windsocks_destroy :: proc(w: ^Windsock_Renderer) {
 	delete(w.near)
 }
 
-// Before `scene_draw`. Only the closest ones ask our weather for their wind, as nobody sees the others.
+// Call before `scene_draw`. Wind is only sampled for windsocks within the draw distance.
 windsocks_update :: proc(w: ^Windsock_Renderer, sim: ^Simulation, ground: ^Ground, camera: Camera, dt: f64) {
 	HEIGHT :: 6.0 // m
 	clear(&w.near)
@@ -79,7 +86,7 @@ windsocks_update :: proc(w: ^Windsock_Renderer, sim: ^Simulation, ground: ^Groun
 		if linalg.distance(sock.position, camera.position) > WINDSOCK_DISTANCE { sock.known = false; continue }
 		height, ok := ground_height(ground, sock.position)
 		if !ok { continue }
-		sock.position += sock.up * (height - earth.height(sock.position)) // the terrain changes when more detail arrives
+		sock.position += sock.up * (height - earth.height(sock.position)) // the terrain height changes with its LOD
 		append(&w.near, i)
 
 		at   := sock.position + sock.up * HEIGHT
@@ -121,7 +128,7 @@ windsocks_draw :: proc(w: ^Windsock_Renderer, cmd: ^gpu.Command_Buffer, frame: g
 	}
 }
 
-// To one of the maps of near_shadows.odin.
+// Renders to one of the cascades of near_shadows.odin.
 windsocks_draw_shadow :: proc(w: ^Windsock_Renderer, s: ^Near_Shadow_Maps, cmd: ^gpu.Command_Buffer, frame: gpu.Address, camera: Camera, index: int) {
 	set := false
 	for i in w.near {

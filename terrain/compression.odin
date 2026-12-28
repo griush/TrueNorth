@@ -3,7 +3,7 @@ package terrain
 import "base:runtime"
 import "core:compress/deflate"
 
-// Everything in our files is compressed with "deflate", as in zip files and PNG images.
+// All file contents are compressed with DEFLATE.
 
 @(private, require_results)
 _compress :: proc(bytes: []u8, allocator: runtime.Allocator, strategy := deflate.Strategy.Default) -> (compressed: []u8, err: Error) {
@@ -15,7 +15,7 @@ _compress :: proc(bytes: []u8, allocator: runtime.Allocator, strategy := deflate
 	return out[:], nil
 }
 
-// Other people make these files too, so it's an error if there are more or fewer than `size` bytes.
+// Untrusted input: any size other than `size` bytes is an error.
 @(private, require_results)
 _decompress :: proc(compressed: []u8, size: int, allocator: runtime.Allocator) -> (bytes: []u8, err: Error) {
 	out := make([dynamic]u8, 0, size, allocator)
@@ -25,8 +25,8 @@ _decompress :: proc(compressed: []u8, size: int, allocator: runtime.Allocator) -
 	return out[:], nil
 }
 
-// The first byte of a block looks more like the first of the next than like its own second. So compression works better with all first bytes
-// together, then all second ones, and so on. Bytes after the last whole block stay where they are.
+// Byte shuffle: groups the n-th bytes of all elements, as these correlate more than adjacent bytes. A trailing partial element is left in
+// place.
 @(private, require_results)
 _split_blocks :: proc(bytes: []u8, block: int, allocator: runtime.Allocator) -> (split: []u8, err: runtime.Allocator_Error) {
 	split = make([]u8, len(bytes), allocator) or_return

@@ -1,7 +1,7 @@
-package terrain_tool
+package generator
 
-import "../../airports"
-import "../../earth"
+import "../airports"
+import "../earth"
 import "core:encoding/csv"
 import "core:fmt"
 import "core:math"
@@ -11,8 +11,8 @@ import "core:strconv"
 import "core:strings"
 
 /*
-All airports of the world from ourairports.com, which is in the public domain. It knows less about small airfields than
-OpenStreetMap, but is a lot smaller. The game uses it as a list of places to start.
+Global airport list from ourairports.com (public domain). Less complete for small airfields than OpenStreetMap, but much smaller. Used as the list of
+start positions.
 */
 OUR_AIRPORTS   :: "https://davidmegginson.github.io/ourairports-data"
 AIRPORTS_CACHE :: "ourairports"
@@ -34,8 +34,8 @@ generate_world_airports :: proc() -> (ok: bool) {
 	return true
 }
 
-// Those that are open and have runways, of which we know where both ends are. Stays in memory until the program ends.
-// Those with lights get the usual ones, if you want them.
+// Active airports with runways whose end coordinates are known. Persists until the process exits. Lit runways optionally get the standard light
+// layout.
 our_airports :: proc(with_lights := false) -> (list: []airports.Airport, ok: bool) {
 	places, place_columns   := read_table("airports.csv") or_return
 	runways, runway_columns := read_table("runways.csv") or_return
@@ -51,7 +51,7 @@ our_airports :: proc(with_lights := false) -> (list: []airports.Airport, ok: boo
 		r: airports.Runway
 		complete := true
 		for &end, i in r.ends {
-			side := "le" if i == 0 else "he" // low end and high end: 06 and 24
+			side := "le" if i == 0 else "he" // column prefixes: low end and high end, such as 06 and 24
 			latitude,  latitude_ok  := strconv.parse_f64(get(row, runway_columns, fmt.tprintf("%s_latitude_deg", side)))
 			longitude, longitude_ok := strconv.parse_f64(get(row, runway_columns, fmt.tprintf("%s_longitude_deg", side)))
 			complete &&= latitude_ok && longitude_ok && abs(latitude) <= 90 && abs(longitude) <= 180
@@ -95,7 +95,7 @@ our_airports :: proc(with_lights := false) -> (list: []airports.Airport, ok: boo
 	return found[:], len(found) > 0
 }
 
-// The rows after the first, and the position of every column by its name.
+// CSV rows without the header, and the column index by name.
 @(private="file")
 read_table :: proc(name: string) -> (rows: [][]string, columns: map[string]int, ok: bool) {
 	path := cached(fmt.tprintf(AIRPORTS_CACHE + "/%s", name))
@@ -114,10 +114,10 @@ read_table :: proc(name: string) -> (rows: [][]string, columns: map[string]int, 
 	return all[1:], columns, true
 }
 
-// Of a runway with this length, in meters. For when nobody says how wide it is.
+// Default runway width for a given length, in meters.
 usual_width :: proc(length: f64) -> f64 { return 18 if length < 1000 else 30 if length < 1800 else 45 }
 
-// Within 3 km of a place, or nil. In degrees: longitude, latitude.
+// The nearest airport within 3 km, or nil. In degrees: longitude, latitude.
 nearest_airport :: proc(list: []airports.Airport, place: [2]f64) -> (nearest: ^airports.Airport) {
 	closest := 3000.0
 	here    := earth.position(earth.location_degrees(place.y, place.x, 0))

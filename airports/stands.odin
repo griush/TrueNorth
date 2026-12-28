@@ -8,10 +8,10 @@ import "core:math/linalg"
 import "core:strconv"
 import "core:strings"
 
-// Where a plane parks. A yellow line leads there from the taxiway, made of arcs.
+// Aircraft stand with its lead-in line, composed of arcs.
 Stand :: struct {
-	name: string, // such as 215. Can be empty.
-	lead: []Lead_Point, // the last one is where the wheel at the nose stops
+	name: string, // designator such as 215. Can be empty.
+	lead: []Lead_Point, // the last point is the nose wheel stop position
 }
 
 Lead_Point :: struct {
@@ -19,18 +19,18 @@ Lead_Point :: struct {
 	bend:     f64,            // of the arc that starts here, as in roads.Knot
 }
 
-// A line across a taxiway, where planes wait.
+// A holding position marking across a taxiway.
 Hold :: struct {
 	kind:     Hold_Kind,
-	location: earth.Location, // its middle, on the line of the taxiway
-	heading:  f64,            // radians, of planes that come to it. After it comes the runway, unless it's Intermediate.
+	location: earth.Location, // midpoint, on the taxiway centerline
+	heading:  f64,            // radians, direction of approach towards the runway, or either direction for Intermediate
 	width:    f64,            // m
 }
 
 Hold_Kind :: enum u8 {
-	Runway,       // Nobody goes further without permission. Two solid and two dashed lines.
-	Ils,          // The same further away, for bad weather, as planes would disturb the signals that lead others to the runway. Like a ladder.
-	Intermediate, // Where taxiways cross. One dashed line.
+	Runway,       // Runway holding position: requires clearance to pass. Two solid and two dashed lines.
+	Ils,          // ILS critical area holding position, farther from the runway. Ladder pattern.
+	Intermediate, // Intermediate holding position at taxiway intersections. One dashed line.
 }
 
 MOST_POINTS :: 1000
@@ -85,13 +85,13 @@ write_stands :: proc(b: ^strings.Builder, airport: Airport) {
 	}
 }
 
-// Where planes stop there, and which way they look, clockwise from north in radians.
+// Stop position and heading of a parked aircraft, in radians clockwise from north.
 stand_place :: proc(s: Stand) -> (location: earth.Location, heading: f64) {
 	last   := s.lead[len(s.lead) - 1]
 	before := s.lead[len(s.lead) - 2]
 	axes   := earth.axes(earth.position(last.location))
 	from   := earth.position(before.location) - earth.position(last.location)
-	// The direction at the end of an arc, from two places on it.
+	// Tangent direction at the end of an arc, estimated from two points on it.
 	arc    := roads.Arc{{linalg.dot(from, axes.east), linalg.dot(from, axes.north)}, {}, before.bend}
 	along  := -roads.arc_point(arc, 0.99)
 	return last.location, math.mod(math.atan2(along.x, along.y) + math.TAU, math.TAU)

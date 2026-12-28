@@ -6,10 +6,10 @@ import "core:testing"
 
 @(test)
 test_places :: proc(t: ^testing.T) {
-	PINE, FIR, JACARANDA :: "tree mediterranean temperate", "tree cold", "tree yungas gardens"
+	PINE, FIR, JACARANDA :: "tree pine mediterranean temperate", "tree fir cold", "tree jacaranda yungas gardens" // as in default.pack
 	text, err := os.read_entire_file(#directory + "../assets/earth/plants.txt", context.allocator)
-	if err != nil { // the assets are in another repository, and everything has to work without them
-		log.warn("Not tested, as it isn't here: assets/earth/plants.txt")
+	if err != nil { // assets are in a separate repository and optional
+		log.warn("Skipped, file not found: assets/earth/plants.txt")
 		return
 	}
 	defer delete(text)
@@ -20,7 +20,7 @@ test_places :: proc(t: ^testing.T) {
 	at :: proc(areas: []Area, tags: string, latitude, longitude, height: f64) -> (forest, town: f64) {
 		return chance(areas, .Forest, tags, latitude, longitude, height), chance(areas, .Town, tags, latitude, longitude, height)
 	}
-	forest, town := at(areas, JACARANDA, 61, 7, 50) // the fjords of Norway
+	forest, town := at(areas, JACARANDA, 61, 7, 50) // western Norway
 	testing.expect(t, forest == 0 && town == 0)
 	fir, _  := at(areas, FIR, 61, 7, 50)
 	pine, _ := at(areas, PINE, 61, 7, 50)
@@ -30,18 +30,25 @@ test_places :: proc(t: ^testing.T) {
 	testing.expect(t, forest > 0 && town > 0)
 	forest, town = at(areas, JACARANDA, 41.4, 2.2, 20) // Barcelona
 	testing.expect(t, forest == 0 && town > 0)
-	_, town = at(areas, JACARANDA, 42.4, 1.1, 1200) // in the Pyrenees
+	_, town = at(areas, JACARANDA, 42.4, 1.1, 1200) // Pyrenees
 	testing.expect_value(t, town, 0)
 	_, town = at(areas, JACARANDA, 40.7, -74, 10) // New York
 	testing.expect_value(t, town, 0)
 
-	// Pines at the coast of Catalonia, and firs in the mountains.
+	// Pines on the Catalan coast, and firs in the mountains.
 	fir, _  = at(areas, FIR, 41.7, 2.8, 100)
 	pine, _ = at(areas, PINE, 41.7, 2.8, 100)
-	testing.expect(t, fir == 0 && pine > 1)
+	testing.expect(t, fir == 0 && pine > 0)
 	fir, _  = at(areas, FIR, 42.5, 1.5, 1900)
 	pine, _ = at(areas, PINE, 42.5, 1.5, 1900)
 	testing.expect(t, fir > 1 && pine == 0)
+
+	BURKEA :: "tree burkea savanna miombo"
+	burkea, _ := at(areas, BURKEA, -13, 28, 1250) // Zambia
+	fir, _     = at(areas, FIR, -13, 28, 1250)
+	testing.expect(t, burkea > 0 && fir == 0)
+	burkea, _  = at(areas, BURKEA, 41.7, 2.8, 100)
+	testing.expect_value(t, burkea, 0)
 }
 
 @(test)

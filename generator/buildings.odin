@@ -1,7 +1,7 @@
-package terrain_tool
+package generator
 
-import "../../buildings"
-import "../../terrain"
+import "../buildings"
+import "../terrain"
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
@@ -12,29 +12,29 @@ import "core:strings"
 import "core:sync"
 
 /*
-Buildings from OpenStreetMap. Most are a single way around them. Those with a courtyard, or with an outline made of several ways, are a relation.
+Buildings from OpenStreetMap. Most are a single closed way. Buildings with courtyards or composite outlines are multipolygon relations.
 
-Some buildings are also mapped in more detail, as parts that each have their own height. Then we want the parts, and not the building
-around them. This is so for most cities in Spain, where all of it comes from the land registry.
+Buildings with detailed mapping consist of building:part elements with individual heights, which replace the enclosing outline. This applies to most
+cities in Spain, imported from the cadastre.
 
-Only a part of them says how high they are, see `find_heights` and `bare_ground`.
+Heights are often missing, see `find_heights` and `bare_ground`.
 */
 Buildings :: map[terrain.Tile][dynamic]terrain.Building
 
-// Corners can be this far from the real wall, in meters, for each level.
+// Simplification tolerance in meters, per level.
 @(private="file", rodata)
 WALL_TOLERANCE := [terrain.BUILDINGS_LEVEL + 1]f64{8 = 8, 9 = 4, 10 = 2, 11 = 0.3}
 
-@(private="file") SMALLEST :: 4.0 // m². Less is not a building, but a mistake or a phone box.
+@(private="file") SMALLEST :: 4.0 // m². Smaller footprints are discarded.
 
 Building_Tags :: struct {
 	use:    terrain.Building_Use,
-	part:   bool, // of a building
-	height: f32,  // m, 0 if it doesn't say it
-	floors: f32,  // -1 if it doesn't say it. 0 is for open places in a building.
+	part:   bool, // a building:part
+	height: f32,  // m, 0 if not tagged
+	floors: f32,  // -1 if not tagged. 0 marks open areas inside a building.
 }
 
-// Also tells if it's a building at all.
+// Also determines whether the element is a building.
 building_tags :: proc(tags: []Osm_Tag) -> (info: Building_Tags, ok: bool) {
 	info.floors = -1
 	is_building, is_part: bool
@@ -54,9 +54,9 @@ building_tags :: proc(tags: []Osm_Tag) -> (info: Building_Tags, ok: bool) {
 		case "location": if tag.value == "underground" { return }
 		case "height":
 			height := parse_meters(tag.value)
-			if height > 0.5 && height < 900 { info.height = f32(height) } // the highest one on Earth has 828 m
+			if height > 0.5 && height < 900 { info.height = f32(height) } // the maximum on Earth is 828 m
 		case "building:levels":
-			floors := parse_meters(tag.value) // which are not meters, but written in the same ways
+			floors := parse_meters(tag.value) // the same number format as meters
 			if floors >= 0 && floors < 200 { info.floors = f32(floors) }
 		case "roof:levels":
 			floors := parse_meters(tag.value)
@@ -64,7 +64,7 @@ building_tags :: proc(tags: []Osm_Tag) -> (info: Building_Tags, ok: bool) {
 		}
 	}
 	info.part = is_part && !is_building
-	if info.floors > 0 { info.floors += roof_floors / 2 } // it gets narrower
+	if info.floors > 0 { info.floors += roof_floors / 2 } // reduced volume of roof levels
 	return info, is_building || is_part
 }
 
@@ -86,7 +86,7 @@ building_use :: proc(value: string) -> terrain.Building_Use {
 	return .Unknown
 }
 
-// Numbers as people write them: 12, 12.5 m, 12,5 or 40'6". NaN if it's something else.
+// Parses the number formats in use: 12, 12.5 m, 12,5 or 40'6". NaN if invalid.
 parse_meters :: proc(number: string) -> f64 {
 	text := strings.trim_space(number)
 	take :: proc(text: ^string) -> (value: f64, ok: bool) {
@@ -111,16 +111,16 @@ parse_meters :: proc(number: string) -> f64 {
 }
 
 Outline :: struct {
-	id:        i64, // of the way, or minus that of the relation
-	order:     int, // a relation can have several outlines
+	id:        i64, // way ID, or negative relation ID
+	order:     int, // index, for relations with several outer rings
 	tags:      Building_Tags,
-	rings:     [][]buildings.Point, // on the map, see `to_map`. The outline, and then courtyards.
-	size:      f64,             // m², without courtyards
-	middle:    buildings.Point, // surely inside
+	rings:     [][]buildings.Point, // projected, see `to_map`. The outer ring, followed by courtyards.
+	size:      f64,             // m², excluding courtyards
+	middle:    buildings.Point, // interior point
 	low, high: buildings.Point,
 	height:    f64, // m
 	known:     terrain.Building_Height,
-	gone:      bool, // it doesn't exist after all
+	gone:      bool, // discarded
 }
 
 outlines_load :: proc(area: terrain.Area, files: []Osm_File) -> (list: []Outline, ok: bool) {
@@ -132,7 +132,7 @@ outlines_load :: proc(area: terrain.Area, files: []Osm_File) -> (list: []Outline
 			return
 		}
 	}
-	// Files overlap a bit. And threads find them in a random order, but the result should always be the same.
+	// Extracts overlap, and the thread order is not deterministic. Sorted and deduplicated for reproducible output.
 	slice.sort_by(all[:], proc(a, b: Outline) -> bool { return a.id < b.id if a.id != b.id else a.order < b.order })
 	list = slice.unique_proc(all[:], proc(a, b: Outline) -> bool { return a.id == b.id && a.order == b.order })
 
@@ -141,7 +141,7 @@ outlines_load :: proc(area: terrain.Area, files: []Osm_File) -> (list: []Outline
 	return list, true
 }
 
-// Finds out their colors, and puts them in tiles.
+// Assigns roof colors, and distributes the buildings to tiles.
 buildings_load :: proc(list: []Outline, satellite: Satellite_Source, max_level: u8) -> Buildings {
 	Job :: struct {
 		list:      []Outline,
@@ -177,7 +177,7 @@ buildings_load :: proc(list: []Outline, satellite: Satellite_Source, max_level: 
 	known: [terrain.Building_Height]int
 	for b in list { if !b.gone { count += 1; known[b.known] += 1 } }
 	percent :: proc(some, all: int) -> f64 { return f64(some) * 100 / f64(max(all, 1)) }
-	fmt.printfln("%d buildings. The height is known for %.0f%%, the number of floors for %.0f%%, and %.0f%% is a guess", count, percent(known[.Mapped], count), percent(known[.Floors], count), percent(known[.Guess], count))
+	fmt.printfln("%d buildings. Height source: %.0f%% height tag, %.0f%% levels, %.0f%% estimated", count, percent(known[.Mapped], count), percent(known[.Floors], count), percent(known[.Guess], count))
 	return job.result
 }
 
@@ -185,7 +185,7 @@ buildings_load :: proc(list: []Outline, satellite: Satellite_Source, max_level: 
 outlines_in_file :: proc(file: ^Osm_File, area: terrain.Area, all: ^[dynamic]Outline) -> (ok: bool) {
 	relations := osm_relations(file, Building_Tags, building_tags) or_return
 	members: [dynamic]i64
-	outer:   map[i64]struct{} // ways that are the outline of a relation. If they are also a building themselves, it's the same one.
+	outer:   map[i64]struct{} // Outer ways of relations, to discard those that are also tagged as buildings themselves.
 	defer { delete(members); delete(outer) }
 	for relation in relations {
 		for m in relation.members {
@@ -257,7 +257,7 @@ outlines_in_file :: proc(file: ^Osm_File, area: terrain.Area, all: ^[dynamic]Out
 	return true
 }
 
-// Ways are often only a piece of an outline. The next one starts, or ends, where the last one ended.
+// Assembles rings from ways that share end points.
 join_pieces_of_rings :: proc(pieces: [][]i64) -> [][]i64 {
 	rings := make([dynamic][]i64, context.temp_allocator)
 	used  := make([]bool, len(pieces), context.temp_allocator)
@@ -285,7 +285,7 @@ join_pieces_of_rings :: proc(pieces: [][]i64) -> [][]i64 {
 	return rings[:]
 }
 
-// Only if it's closed and we know where all of it is.
+// Only closed rings with complete geometry.
 ring_on_map :: proc(nodes: []i64, ids: []i64, places: [][2]f64) -> (ring: []buildings.Point, ok: bool) {
 	if len(nodes) < 4 || nodes[0] != nodes[len(nodes) - 1] { return }
 	ring = make([]buildings.Point, len(nodes) - 1, context.temp_allocator)
@@ -302,7 +302,7 @@ make_outline :: proc(id: i64, order: int, tags: Building_Tags, rings: [][]buildi
 	b = {id = id, order = order, tags = tags, middle = buildings.point_inside(rings[0])}
 	place := from_map(b.middle)
 	latitude, longitude := math.to_degrees(place.latitude), math.to_degrees(place.longitude)
-	// Tiles stick out of the area.
+	// Tiles extend beyond the area.
 	MARGIN :: 0.2 // degrees
 	if latitude < area.south - MARGIN || latitude > area.north + MARGIN || longitude < area.west - MARGIN || longitude > area.east + MARGIN { return }
 	b.low, b.high = buildings.bounds(rings[0])
@@ -323,10 +323,10 @@ cell_at :: proc(place: buildings.Point, size: f64) -> Cell {
 	return {i32(math.floor(place.x / size)), i32(math.floor(place.y / size))}
 }
 
-// Where parts cover a building, they replace it. If they are only a tower on top of it, we need both.
+// Building parts replace the outline if they cover it. Otherwise both are kept, such as for a tower on a podium.
 @(private="file")
 choose_parts :: proc(list: []Outline) {
-	SIZE     :: 200.0 // of a cell
+	SIZE     :: 200.0 // cell size
 	COVERED  :: 0.7
 	cells: map[Cell][dynamic]int
 	defer { for _, some in cells { delete(some) }; delete(cells) }
@@ -360,21 +360,21 @@ choose_parts :: proc(list: []Outline) {
 			if b.gone && part.tags.height == 0 && part.tags.floors < 0 { part.tags.height, part.tags.floors = b.tags.height, b.tags.floors }
 		}
 	}
-	// Open places in a building, such as a patio. They only had to be there to be counted.
+	// Open areas such as patios are only required for the coverage test.
 	for &b in list { if b.tags.part && b.tags.floors == 0 && b.tags.height == 0 { b.gone = true } }
 }
 
 /*
-How high buildings are. From the best to the worst:
+Building heights, by decreasing accuracy:
 
-	1. The map says it, in meters.
-	2. The map says how many floors it has.
-	3. Guess: as high as others of a similar size around it, or if we know nothing about those either, what is usual.
+	1. height tag, in meters
+	2. number of levels
+	3. estimate: median of nearby buildings of similar size, or else a typical value
 */
 @(private="file")
 find_heights :: proc(list: []Outline) {
-	SIZE  :: 400.0 // of a cell
-	LARGE :: 150.0 // m². Houses next to a tower are not as high as the tower.
+	SIZE  :: 400.0 // cell size
+	LARGE :: 150.0 // m². Small buildings are compared separately from large ones.
 	Neighbors :: struct { heights: [2][dynamic]f32 }
 	cells: map[Cell]Neighbors
 	defer { for _, n in cells { for h in n.heights { delete(h) } }; delete(cells) }
@@ -384,7 +384,7 @@ find_heights :: proc(list: []Outline) {
 		switch {
 		case b.tags.height > 0:
 			b.height, b.known = f64(b.tags.height), .Mapped
-		case b.tags.floors > 0 && b.tags.use != .Hangar: // theirs are as high as a plane
+		case b.tags.floors > 0 && b.tags.use != .Hangar: // a hangar level has the height of an aircraft
 			is_low := b.tags.use == .House || b.tags.use == .Shed
 			b.height, b.known = f64(b.tags.floors) * (2.8 if is_low else 3.1) + 1, .Floors
 		case:
@@ -423,7 +423,7 @@ find_heights :: proc(list: []Outline) {
 					for x in -reach..=reach {
 						heights := cells[middle + {x, y}].heights[int(b.size > LARGE)]
 						if len(heights) < ENOUGH { continue }
-						sum   += f64(heights[len(heights) / 2]) // the middle one, so a few towers don't matter
+						sum   += f64(heights[len(heights) / 2]) // the median is robust against towers
 						count += 1
 					}
 				}
@@ -431,13 +431,13 @@ find_heights :: proc(list: []Outline) {
 			}
 			if count > 0 { b.height = sum / count }
 		}
-		// Not all exactly the same, but always the same for this one.
+		// Deterministic variation per building.
 		random := f64((u64(b.id) * 0x9E3779B97F4A7C15) >> 48) / 65536
 		b.height *= 0.88 + 0.24 * random
 	}
 }
 
-// The average from space. A pixel there has 20 m, so this is often also a bit of the street.
+// Mean satellite albedo. At a resolution of 20 m it includes adjacent streets.
 @(private="file")
 roof_color :: proc(satellite: Satellite_Source, b: Outline) -> (color: [3]u8) {
 	sum:   [3]f32
@@ -464,7 +464,7 @@ building_in_tile :: proc(b: Outline, tile: terrain.Tile, tolerance: f64) -> (res
 		simple := buildings.simplify(ring, tolerance * map_scale(b.middle), context.temp_allocator)
 		if simple == nil {
 			if r == 0 { return }
-			continue // a small courtyard
+			continue // small courtyard
 		}
 		first := len(corners)
 		on_tile := make([]buildings.Point, len(simple), context.temp_allocator)
@@ -484,7 +484,7 @@ building_in_tile :: proc(b: Outline, tile: terrain.Tile, tolerance: f64) -> (res
 	}, true
 }
 
-// Those next to each other in the tile are also next to each other in the file, as small steps compress better.
+// Sorted along a space-filling order, as small deltas compress better.
 buildings_sorted :: proc(list: []terrain.Building) -> []terrain.Building {
 	slice.sort_by(list, proc(a, b: terrain.Building) -> bool {
 		CELL :: terrain.ROAD_STEPS / 32

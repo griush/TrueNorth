@@ -11,14 +11,14 @@ import "weather"
 import mu "vendor:microui"
 
 /*
-Connects the air of package weather to our Earth and its terrain.
+Adapter between package weather and the Earth-fixed world with its terrain.
 
-The weather wants places in meters to the east and north, but a flat map of a round Earth is stretched somewhere. So we only add up
-how much the plane moves. Around it that is exact, and nobody can tell where it started.
+The weather uses planar coordinates, east and north in meters. As any global projection is distorted, positions are integrated from relative motion,
+which is locally exact and has an arbitrary origin.
 */
 Air_Map :: struct {
-	position: [3]f64, // world. The plane, usually.
-	place:    [2]f64, // m, where that is on the map
+	position: [3]f64, // world space, usually of the aircraft
+	place:    [2]f64, // m, the same point in planar coordinates
 }
 
 air_map_move :: proc(m: ^Air_Map, position: [3]f64) {
@@ -31,14 +31,14 @@ air_map_place :: proc(m: Air_Map, axes: earth.Axes, position: [3]f64) -> [2]f64 
 	return m.place + {linalg.dot(moved, axes.east), linalg.dot(moved, axes.north)}
 }
 
-// The other way around, at this height above the sea.
+// Inverse mapping, at this height MSL.
 air_map_position :: proc(m: Air_Map, axes: earth.Axes, place: [2]f64, height: f64) -> [3]f64 {
 	from := place - m.place
 	flat := m.position + axes.east * from.x + axes.north * from.y
 	return flat + axes.up * (height - earth.height(flat))
 }
 
-// Everything about a place that the air depends on. Without `ground` there are no hills, and it's far below.
+// Local boundary conditions for the air model. Without `ground`, terrain influence is disabled.
 surroundings_at :: proc(sim: ^Simulation, ground: ^Ground, position: [3]f64) -> (s: weather.Surroundings) {
 	axes     := earth.axes(position)
 	location := earth.location(position)
@@ -63,7 +63,7 @@ surroundings_at :: proc(sim: ^Simulation, ground: ^Ground, position: [3]f64) -> 
 	return
 }
 
-// From east, north and up to the axes of the world.
+// From the local ENU frame to world axes.
 air_to_world :: proc(air: weather.Air, axes: earth.Axes) -> flight.Air {
 	m := matrix[3, 3]f64{
 		axes.east.x, axes.north.x, axes.up.x,
@@ -73,23 +73,23 @@ air_to_world :: proc(air: weather.Air, axes: earth.Axes) -> flight.Air {
 	return {velocity = m * air.velocity, change = m * air.change * linalg.transpose(m), density = air.density}
 }
 
-// ---- Seeing it
+// ---- Visualization
 
 Weather_View :: struct {
 	arrows:   bool,
 	thermals: bool,
-	spacing:  f64, // m, between arrows
+	spacing:  f64, // m, vector spacing
 	points:   [VIEW_POINTS]Weather_Point,
-	next:     int, // to update
+	next:     int, // next point to update
 }
 
-@(private="file") VIEW_SIDE   :: 11 // arrows
+@(private="file") VIEW_SIDE   :: 11 // vectors per side
 @(private="file") VIEW_LAYERS :: 3
 @(private="file") VIEW_POINTS :: VIEW_SIDE * VIEW_SIDE * VIEW_LAYERS
 
-// Asking the terrain for its height many times is slow, but the land doesn't move. So we remember it for a while.
+// Terrain height queries are expensive, so they are cached per grid point.
 Weather_Point :: struct {
-	at:           [3]int, // in the grid
+	at:           [3]int, // grid coordinates
 	known:        bool,
 	surroundings: weather.Surroundings,
 }
@@ -98,8 +98,7 @@ UP_COLOR   :: [3]f32{1, 0.35, 0.03}
 DOWN_COLOR :: [3]f32{0.1, 0.45, 1}
 
 /*
-Arrows show where the air goes, on a grid around the plane that stays where it is. Orange goes up, and blue goes down.
-Rings show the thermals.
+Wind vectors on a world-aligned grid around the aircraft. Orange is updraft, and blue is downdraft. Rings mark thermals.
 */
 draw_weather :: proc(lines: ^debug_draw.State, view: ^Weather_View, sim: ^Simulation, ground: ^Ground, plane: flight.State) {
 	if !view.arrows && !view.thermals { return }
@@ -111,7 +110,7 @@ draw_weather :: proc(lines: ^debug_draw.State, view: ^Weather_View, sim: ^Simula
 		view.next = (view.next + UPDATES) % VIEW_POINTS
 		step   := [3]f64{view.spacing, view.spacing, view.spacing / 2}
 		middle := here.place / step
-		longest := max(sim.weather.wind * 2, 6) // m/s, to not touch the next arrow
+		longest := max(sim.weather.wind * 2, 6) // m/s, scaled to avoid overlap
 		half := VIEW_SIDE / 2
 		for i in 0..<VIEW_POINTS {
 			offset := [3]int{i % VIEW_SIDE - half, i / VIEW_SIDE % VIEW_SIDE - half, i / (VIEW_SIDE * VIEW_SIDE) - VIEW_LAYERS / 2}
@@ -119,14 +118,14 @@ draw_weather :: proc(lines: ^debug_draw.State, view: ^Weather_View, sim: ^Simula
 			place  := [3]f64{f64(at.x), f64(at.y), f64(at.z)} * step
 			position := air_map_position(sim.air_map, axes, place.xy, place.z)
 
-			// Each has its own slot, also when the grid moves along with the plane.
+			// Toroidal addressing, so that slots are stable when the grid moves.
 			slot := math.floor_mod(at.x, VIEW_SIDE) + VIEW_SIDE * (math.floor_mod(at.y, VIEW_SIDE) + VIEW_SIDE * math.floor_mod(at.z, VIEW_LAYERS))
 			point := &view.points[slot]
 			turn  := (slot - view.next + VIEW_POINTS) % VIEW_POINTS < UPDATES
 			if turn || !point.known || point.at != at {
 				point^ = {at = at, known = true, surroundings = surroundings_at(sim, ground, position)}
 			}
-			if point.surroundings.above < 1 { continue } // below the ground
+			if point.surroundings.above < 1 { continue } // below terrain
 			air    := weather.air_at(sim.weather, point.surroundings)
 			vector := air_to_world(air, axes).velocity * view.spacing * 0.8 / longest
 			debug_draw.arrow(lines, position, vector, up_color(air.velocity.z), 2)
@@ -134,7 +133,7 @@ draw_weather :: proc(lines: ^debug_draw.State, view: ^Weather_View, sim: ^Simula
 	}
 
 	if view.thermals {
-		AROUND :: 3 // squares
+		AROUND :: 3 // cells
 		RINGS  :: 8
 		ground_level := here.height - here.above
 		square := weather.thermal_square(sim.weather, here.place.xy)
@@ -166,12 +165,12 @@ up_color :: proc(up: f64) -> [3]f32 {
 @(rodata)
 CLOUD_NAMES := [weather.Cloud_Kind]string{.Cumulus = "Cumulus", .Stratocumulus = "Stratocumulus", .Stratus = "Stratus"}
 
-// The part of the world panel about the air.
+// Weather section of the world panel.
 weather_sections :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view: ^Weather_View) {
 	ctx := &ui.ctx
 	w   := &sim.weather
 	before := w^
-	// Whoever moves a slider wants to choose, so from then on it's by hand.
+	// Any change of a slider switches to manual weather.
 	defer if w^ != before { sim.weather_by_hand = true }
 	if .ACTIVE in mu.header(ctx, "Weather", {.EXPANDED}) {
 		from_planet := !sim.weather_by_hand
@@ -191,7 +190,7 @@ weather_sections :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground,
 		debug_ui.value(ui, "Snow line", "%.0f m", max(line, 0))
 		mu.layout_row(ctx, {165, -1})
 		normal := .SUBMIT in mu.button(ctx, "Reset")
-		calm   := .SUBMIT in mu.button(ctx, "Calm and clear")
+		calm   := .SUBMIT in mu.button(ctx, "Calm, clear sky")
 		if normal || calm {
 			w^ = weather.NORMAL if normal else weather.CALM
 			w.drift, w.age = before.drift, before.age

@@ -10,76 +10,77 @@ import "forge:gpu"
 import "terrain"
 
 /*
-Real terrain: the whole Earth with little detail, which is part of the game, and region files in `data/terrain`. See package terrain for
-how the Earth is divided in tiles.
+Terrain renderer: the coarse global terrain that ships with the game, and region files in `data/terrain`. For the tiling scheme, see package
+terrain.
 
-Each frame we start with the largest tiles, and replace every quarter of them that is close by a more detailed tile, and so on.
-This "level of detail" makes triangles about equally large on the screen, near and far. Before a tile is replaced, its shape
-slowly changes into that of the other, so you don't see it happen.
+Quadtree LOD: each frame, the traversal starts at the root tiles and subdivides quadrants by distance, for an approximately constant triangle size on
+the screen. Geomorphing blends the vertices into the next level before each transition, to avoid popping.
 
-Tiles are read from disk by other threads, see loader.odin. Then we copy a few per frame to the graphics card. In normal memory only their
-heights stay, to stand on. Until the detailed ones are there, we draw the coarse one. See also ground_loader.odin.
+Tiles are read by worker threads, see loader.odin, and uploaded to the GPU at a limited rate per frame. Only heights remain in system memory, for
+collision and height queries. The parent is drawn until its children are resident. See also ground_loader.odin.
 */
 Ground :: struct {
 	device:   ^gpu.Device,
 	loader:   ^Loader,
 	pipeline: gpu.Pipeline,
-	detail:   f64, // 1 is normal, see Graphics
+	detail:   f64, // LOD scale with 1 as default, see Graphics
 	indices:  gpu.Buffer,
-	starts:   [Block_Detail][4 * QUADRANT_BLOCKS + 1]int, // of each block in `indices`
-	regions:  [dynamic]terrain.Region, // the first is the whole Earth
-	sea:      []u8, // what the first one reads from, if there is no file of the world
+	starts:   [Block_Detail][4 * QUADRANT_BLOCKS + 1]int, // first index of each block in `indices`
+	regions:  [dynamic]terrain.Region, // region 0 is global
+	files:    [dynamic]string, // file names, without region 0
+	sea:      []u8, // backing data of region 0 if there is no global file
 	airports: Airports,
-	memory:   Tile_Memory, // of roads and buildings
+	memory:   Tile_Memory, // GPU memory for roads and buildings
 
-	// Memory for a fixed number of tiles. When it's full, the one that was not needed for longest makes room.
+	// Fixed-size tile cache with LRU eviction.
 	slots:    []Slot,
-	heights:  []terrain.Heights, // of each slot
-	buffer:   gpu.Buffer,     // Terrain_Tile of each slot, on the graphics card
-	colors:   gpu.Texture,    // of all slots next to each other, also there
+	heights:  []terrain.Heights, // per slot
+	buffer:   gpu.Buffer,     // Terrain_Tile per slot, in device memory
+	colors:   gpu.Texture,    // atlas with the colors of all slots
 	rooms:    []Loading_Room,
-	free:     [dynamic]int,   // which of those nobody uses
-	uploads:  [gpu.FRAMES_IN_FLIGHT]gpu.Buffer, // room for UPLOADS_PER_FRAME tiles on their way there, then for their colors, and then for roads and buildings
-	loaded:   map[terrain.Tile]int, // which slot. Also those that are still loading.
+	free:     [dynamic]int,   // unused slots
+	uploads:  [gpu.FRAMES_IN_FLIGHT]gpu.Buffer, // staging: UPLOADS_PER_FRAME tiles, then their colors, then roads and buildings
+	loaded:   map[terrain.Tile]int, // slot of each tile, including pending ones
 	loading:  int,
 	frame:    int,
+	waiting:  f64, // s, see world_time
 	draws:    [dynamic]Draw,
 }
 
-// Where a tile is on its way from the disk to the graphics card.
+// Staging state of a tile between disk and GPU.
 Loading_Room :: struct {
 	tile:   Terrain_Tile,
 	colors: terrain.Tile_Colors,
-	roads:     []u8, // see road_tiles.odin. nil if it has none.
-	buildings: []u8, // the same, see building_tiles.odin
-	sent:      int,  // bytes of the buildings that are on the graphics card already
+	roads:     []u8, // see road_tiles.odin. nil if there are none.
+	buildings: []u8, // see building_tiles.odin. nil if there are none.
+	sent:      int,  // bytes of the buildings uploaded so far
 }
 
-SLOTS             :: 1024 // 490 MB on the graphics card, and 140 MB of normal memory
+SLOTS             :: 1024 // 490 MB of device memory, and 140 MB of system memory
 UPLOADS_PER_FRAME :: 8    // 4 MB
 UPLOADS_SIZE      :: UPLOADS_PER_FRAME * (size_of(Terrain_Tile) + size_of(terrain.Tile_Colors))
-COLORS_ROW        :: 32   // how many slots next to each other in `Ground.colors`
+COLORS_ROW        :: 32   // slots per row in `Ground.colors`
 
-MAX_LOADING :: 32 // at a time. When the view changes, we don't want to wait for a long queue of old tiles.
+MAX_LOADING :: 32 // concurrent requests. Limited, so that camera movement doesn't leave a long queue of obsolete tiles.
 
-// A quadrant of a tile is replaced by a more detailed tile when it's closer than this many times the width of the whole tile.
+// A quadrant is subdivided when it is closer than this multiple of the tile width.
 DETAIL_DISTANCE :: 1.2
 
 Slot :: struct {
 	tile:      terrain.Tile,
-	state:     Load_State, // atomic: loader threads change it too
-	room:      int,        // in `Ground.rooms`, until it's ready. Then -1.
-	last_used: int,        // frame
-	height_offset: f32,    // as in Terrain_Tile
+	state:     Load_State, // atomic: written by loader threads
+	room:      int,        // index into `Ground.rooms` while pending, and -1 when resident
+	last_used: int,        // frame index
+	height_offset: f32,    // see Terrain_Tile
 	height_scale:  f32,
 	colors:        [2]f32,
-	roads, buildings: Tile_Space, // in `Ground.memory`
-	building_blocks:  ^Building_Blocks, // nil if it has none
+	roads, buildings: Tile_Space, // allocations in `Ground.memory`
+	building_blocks:  ^Building_Blocks, // nil if there are none
 	center:    [3]f64,
-	quadrants: [4]Sphere, // around each of its parts
-	coast:     [4]bool,   // which of those get more detail than there is in the files, see REFINE_FROM
+	quadrants: [4]Sphere, // bounding sphere per quadrant
+	coast:     [4]bool,   // quadrants that are refined beyond the file resolution, see REFINE_FROM
 	details:   [4 * QUADRANT_BLOCKS]Block_Detail,
-	blocks:    [4 * QUADRANT_BLOCKS]Sphere, // and around the parts of those
+	blocks:    [4 * QUADRANT_BLOCKS]Sphere, // bounding sphere per block
 }
 
 Sphere :: struct {
@@ -93,7 +94,7 @@ Draw :: struct {
 	distance: f64, // to the camera
 }
 
-// Must match shaders/terrain.slang, which explains it.
+// Must match shaders/terrain.slang, which documents it.
 Terrain_Tile :: struct {
 	positions:     [TILE_POINTS * TILE_POINTS][3]f32,
 	ups:           [TILE_POINTS * TILE_POINTS][3]f32,
@@ -102,15 +103,15 @@ Terrain_Tile :: struct {
 	skirt:         f32,
 	spacing:       f32,
 	shore_reach:   f32,
-	colors:        [2]f32, // the corner of its part of `Ground.colors`, in pixels. Negative if it has none.
+	colors:        [2]f32, // origin of the tile in `Ground.colors`, in texels. Negative if there is none.
 	detail:        [TILE_POINTS * TILE_POINTS]f32,
 	cliffs:        [TILE_POINTS * TILE_POINTS]f32,
-	fine_blocks:   [2]u32, // a bit for each block, row by row: is there more detail than in the file?
+	fine_blocks:   [2]u32, // bitmask per block, row-major: refined beyond the file resolution
 	heights:       terrain.Heights,
-	_:             u16, // the shader reads heights in pairs, and their number is odd
+	_:             u16, // padding: the shader reads heights in pairs, and their count is odd
 	cover:         terrain.Cover_Map,
-	_:             [3]u8, // and this in groups of 4
-	shore:         [terrain.STRIDE * terrain.STRIDE]i8, // see `shore_store`
+	_:             [3]u8, // padding to 4 bytes
+	shore:         [terrain.STRIDE * terrain.STRIDE]i8, // encoded by `shore_store`
 	_:             [3]u8,
 }
 
@@ -126,12 +127,12 @@ Terrain_Constants :: struct {
 	soft_scale:      f32,
 	soft_colors:     [2]f32,
 	real_colors:     [2]f32,
-	real_scale:      f32,   // also for the roads
+	real_scale:      f32,   // also used for roads
 	road_corner:     [2]f32,
 	roads:           gpu.Address,
 }
 
-// Where a tile starts for `terrain_constants`, in units of UNIT_LEVEL. It starts again after PERIOD of them, as f32 is not exact with large numbers.
+// Tile origin for `terrain_constants`, in units of UNIT_LEVEL. Wraps at UNIT_PERIOD, to preserve f32 precision.
 UNIT_LEVEL  :: 11
 UNIT_PERIOD :: 4096 // 78 km
 
@@ -139,40 +140,38 @@ TILE_POINTS    :: 17
 QUADS_PER_CELL :: terrain.QUADS / (TILE_POINTS - 1)
 
 /*
-Each tile is drawn in 4 quadrants, as sometimes only some of them have more detail. A quadrant is 128 x 128
-quads, and a skirt: a wall straight down from its edges. Where a detailed tile meets a coarse one their edges
-don't match exactly, and the skirts hide the gaps.
+Each tile is drawn as 4 independent quadrants, as they can have different LODs. A quadrant is 128 x 128 quads plus a skirt: vertical geometry
+along its edges, which covers the cracks between adjacent LODs.
 
-We choose how much detail there is per quadrant, but skip what is not on the screen in smaller blocks.
+LOD is selected per quadrant, and culling is done per block.
 */
 QUADRANT_QUADS   :: terrain.QUADS / 2
 QUADRANT_INDICES :: (QUADRANT_QUADS * QUADRANT_QUADS + 4 * QUADRANT_QUADS) * 6
 BLOCK_QUADS      :: 32
-BLOCK_ROW        :: QUADRANT_QUADS / BLOCK_QUADS // how many next to each other
+BLOCK_ROW        :: QUADRANT_QUADS / BLOCK_QUADS // blocks per side of a quadrant
 QUADRANT_BLOCKS  :: BLOCK_ROW * BLOCK_ROW
 
 /*
-More detail than there is in the files, where the coast passes.
+Coastline refinement beyond the file resolution.
 
-With a height every 19 m, a coast is a line of large triangles with sharp corners, and a cliff is a gentle slope. So close to the camera we
-replace those tiles by more detailed ones that we make ourselves, up to a height every 5 m: see terrain/refine.odin. Nobody measured anything
-new, but a smooth curve through what we do know looks a lot more like a coast. This happens while loading, on the threads for that, so it costs
-no space on the disk and works for every region.
+At a sample spacing of 19 m, coastlines are visibly polygonal and cliffs degrade to gentle slopes. Near the camera, those tiles are subdivided
+procedurally down to a spacing of 5 m, see terrain/refine.odin. This adds no measured data, only a smooth interpolation of the coastline. It runs on
+the loader threads, so it needs no disk space and works for any region.
 */
-REFINE_FROM     :: 11  // Tiles are made out of tiles of at least this level: with less detail, we don't really know where the coast is.
-REFINE_TO       :: 13  // At most 2 more than UNIT_LEVEL, or the squares of trees don't fit in a quadrant.
-REFINE_DISTANCE :: 0.7 // As DETAIL_DISTANCE. Less, as this is only about the shape of a coast, and those are a lot of triangles.
-COAST_DETAIL    :: 20  // m to the coast. Further, these tiles don't need all of their points.
+REFINE_FROM     :: 11  // Minimum source level. Below it, the position of the coastline is too inaccurate.
+REFINE_TO       :: 13  // At most 2 levels above UNIT_LEVEL, or the tree placement cells don't fit in a quadrant.
+REFINE_DISTANCE :: 0.7 // As DETAIL_DISTANCE. Lower, as it only refines the coastline and costs many triangles.
+COAST_DETAIL    :: 20  // m to the coastline. Beyond this, refined tiles use a decimated mesh.
 
 /*
-Tiles that we made ourselves only have something new to show at the coast itself. Their other blocks skip so many points that they are exactly the
-surface of the tile in the file. These blocks don't fit to each other, so each has a skirt all around.
+Refined tiles only contain new detail near the coastline. Their other blocks are decimated to reproduce the surface of the source tile
+exactly. Blocks with different decimation don't share edges, so each has its own skirt.
 */
 Block_Detail :: enum u8 {
-	Whole_Quadrant, // full detail, and skirts only at the edges of the quadrant
+	Whole_Quadrant, // full resolution, skirts only along the quadrant edges
 	Full,
-	Half,    // every second point, in both directions
-	Quarter, // every fourth
+	Half,    // every 2nd vertex per axis
+	Quarter, // every 4th vertex
 }
 
 ground_create :: proc(ground: ^Ground, device: ^gpu.Device, loader: ^Loader) -> gpu.Error {
@@ -186,7 +185,7 @@ ground_create :: proc(ground: ^Ground, device: ^gpu.Device, loader: ^Loader) -> 
 		depth_format  = .D32_Float,
 		depth_write   = true,
 		depth_compare = .Greater,
-		one_sided     = true, // the back of a mountain is always hidden by its front
+		one_sided     = true, // back-face culling
 	}) or_return
 
 	indices: []u32
@@ -211,13 +210,13 @@ ground_create :: proc(ground: ^Ground, device: ^gpu.Device, loader: ^Loader) -> 
 	return nil
 }
 
-// Also needed when `ground_create` failed. After the loader stopped, and the GPU must be done with it.
+// Also valid after `ground_create` failed. Call after the loader stopped and the GPU is idle.
 ground_destroy :: proc(ground: ^Ground) {
 	airports_destroy(&ground.airports)
 	tile_memory_destroy(&ground.memory)
-	for &region in ground.regions { terrain.region_close(&region) }
+	ground_close_regions(ground)
 	delete(ground.regions)
-	delete(ground.sea)
+	delete(ground.files)
 	for slot in ground.slots { free(slot.building_blocks) }
 	delete(ground.slots)
 	delete(ground.heights)
@@ -231,13 +230,46 @@ ground_destroy :: proc(ground: ^Ground) {
 	delete(ground.draws)
 }
 
-// All triangles of a tile, block after block, for each amount of detail. The last start is the end.
+@(private="file")
+ground_close_regions :: proc(ground: ^Ground) {
+	for &region in ground.regions { terrain.region_close(&region) }
+	for name in ground.files { delete(name) }
+	delete(ground.sea)
+	clear(&ground.regions)
+	clear(&ground.files)
+	ground.sea = nil
+}
+
+/*
+Reloads all files: no file is open between `ground_close` and `ground_open`, and the tile cache is flushed. Not during command recording, and the
+GPU must be idle. Invalidates everything derived from `Ground.airports`.
+*/
+ground_close :: proc(ground: ^Ground) {
+	loader_forget(ground.loader, ground)
+	for &slot in ground.slots {
+		if slot.state == .Empty { continue }
+		if slot.room >= 0 { ground_leave_room(ground, &slot) }
+		ground_forget(ground, &slot)
+	}
+	clear(&ground.loaded)
+	clear(&ground.draws)
+	ground.loading = 0
+	airports_close(&ground.airports)
+	ground_close_regions(ground)
+}
+
+ground_open :: proc(ground: ^Ground) -> gpu.Error {
+	ground_open_regions(ground)
+	return airports_open(&ground.airports, ground)
+}
+
+// Index buffer of a tile, block by block, for each decimation level. The last offset is the end.
 ground_indices :: proc() -> (all: []u32, starts: [Block_Detail][4 * QUADRANT_BLOCKS + 1]int) {
 	indices := make([dynamic]u32, 0, 12 * QUADRANT_INDICES)
 
-	// Between vertices `a` and `b`. Seen from outside of the tile, `a` is on the left.
+	// Skirt between the vertices `a` and `b`. `a` is on the left as seen from outside.
 	skirt :: proc(indices: ^[dynamic]u32, a, b: [2]int) {
-		SKIRT :: terrain.SAMPLES * terrain.SAMPLES // added to the number of a vertex
+		SKIRT :: terrain.SAMPLES * terrain.SAMPLES // vertex index offset
 		i, j  := u32(a.y * terrain.SAMPLES + a.x), u32(b.y * terrain.SAMPLES + b.x)
 		append(indices, i, j, i + SKIRT, i + SKIRT, j, j + SKIRT)
 	}
@@ -263,26 +295,26 @@ ground_indices :: proc() -> (all: []u32, starts: [Block_Detail][4 * QUADRANT_BLO
 	return indices[:], starts
 }
 
-// Where a block starts in its tile. All blocks of a quadrant come after each other.
+// Origin of a block in its tile. The blocks of a quadrant are contiguous.
 block_corner :: proc(block: int) -> [2]int {
 	quadrant, i := block / QUADRANT_BLOCKS, block % QUADRANT_BLOCKS
 	return [2]int{quadrant % 2, quadrant / 2} * QUADRANT_QUADS + [2]int{i % BLOCK_ROW, i / BLOCK_ROW} * BLOCK_QUADS
 }
 
-// In which block a place in a tile is. The opposite of `block_corner`.
+// Block that contains a tile coordinate. Inverse of `block_corner`.
 block_at :: proc(sample: [2]f64) -> int {
 	x, y := clamp(int(sample.x), 0, terrain.QUADS - 1), clamp(int(sample.y), 0, terrain.QUADS - 1)
 	quadrant := x / QUADRANT_QUADS + y / QUADRANT_QUADS * 2
 	return quadrant * QUADRANT_BLOCKS + x % QUADRANT_QUADS / BLOCK_QUADS + y % QUADRANT_QUADS / BLOCK_QUADS * BLOCK_ROW
 }
 
-// Copies new tiles to the graphics card. Not all at once, as that would take longer than a frame.
+// Uploads pending tiles, limited per frame to avoid hitches.
 ground_upload :: proc(ground: ^Ground, frame: gpu.Frame) {
 	buffer := ground.uploads[frame.index]
 	bytes  := gpu.buffer_bytes(ground.device, buffer)
 	room   := ([^]Terrain_Tile)(raw_data(bytes))[:UPLOADS_PER_FRAME]
 	count  := 0
-	sent   := 0 // bytes of roads and buildings
+	sent   := 0 // bytes of roads and buildings in this frame
 	for &slot, i in ground.slots {
 		if load_state(&slot.state) != .Loaded { continue }
 		if count == len(room) { break }
@@ -296,7 +328,7 @@ ground_upload :: proc(ground: ^Ground, frame: gpu.Frame) {
 				}
 				slot.buildings = space
 			}
-			// Those of a city can take several frames.
+			// Dense urban tiles take several frames.
 			size := min(len(from.buildings) - from.sent, TILE_UPLOAD - sent)
 			copy(bytes[UPLOADS_SIZE + sent:], from.buildings[from.sent:][:size])
 			if size > 0 { gpu.cmd_copy_buffer(frame.cmd, buffer, UPLOADS_SIZE + sent, ground.memory.buffer, slot.buildings.offset + from.sent, size) }
@@ -305,7 +337,7 @@ ground_upload :: proc(ground: ^Ground, frame: gpu.Frame) {
 			if from.sent < len(from.buildings) { break }
 		}
 		if len(from.roads) > 0 && len(from.roads) <= TILE_UPLOAD {
-			if sent + len(from.roads) > TILE_UPLOAD { break } // the next frame
+			if sent + len(from.roads) > TILE_UPLOAD { break } // staging buffer full: continue in the next frame
 			if space, ok := ground_take_space(ground, len(from.roads)); ok {
 				slot.roads = space
 				here := bytes[UPLOADS_SIZE + sent:][:space.size]
@@ -338,14 +370,14 @@ ground_leave_room :: proc(ground: ^Ground, slot: ^Slot) {
 	slot.room = -1
 }
 
-// Where the colors of a slot are in `Ground.colors`, in pixels.
+// Origin of a slot in `Ground.colors`, in texels.
 colors_corner :: proc(slot: int) -> [2]int {
 	return [2]int{slot % COLORS_ROW, slot / COLORS_ROW} * terrain.TILE_COLORS_SIZE
 }
 
 /*
-Decides what to draw this frame, and starts loading what is missing. There is always full detail at `focus`,
-for the plane to touch, even when the camera is far from it.
+Traverses the quadtree, collects the draws of this frame and requests missing tiles. `focus` always gets full detail, for ground contact of the
+aircraft independently of the camera.
 */
 ground_update :: proc(ground: ^Ground, camera: Camera, focus: [3]f64, detail: f64) {
 	ground.detail = detail
@@ -367,14 +399,14 @@ ground_update :: proc(ground: ^Ground, camera: Camera, focus: [3]f64, detail: f6
 		}
 	}
 
-	// Closest first: then the GPU can skip the pixels of what is behind it.
+	// Front to back, for early depth rejection.
 	slice.sort_by(ground.draws[:], proc(a, b: Draw) -> bool {
 		if a.distance != b.distance { return a.distance < b.distance }
 		return a.slot < b.slot if a.slot != b.slot else a.quadrant < b.quadrant
 	})
 }
 
-// How close the camera has to be for this tile to replace a quarter of the one that it is a part of.
+// Distance threshold for a tile to replace a quadrant of its parent.
 @(private="file")
 ground_switch_distance :: proc(ground: ^Ground, tile: terrain.Tile) -> f64 {
 	width := terrain.level_spacing(tile.level - 1) * terrain.QUADS
@@ -412,7 +444,7 @@ ground_has :: proc(ground: ^Ground, tile: terrain.Tile) -> bool {
 	return false
 }
 
-// Where a tile is in memory. If it isn't there yet, starts loading it.
+// Returns the slot of a tile. Requests it if it isn't resident.
 @(private="file")
 ground_request :: proc(ground: ^Ground, tile: terrain.Tile) -> (index: int, ready: bool) {
 	found: bool
@@ -422,7 +454,7 @@ ground_request :: proc(ground: ^Ground, tile: terrain.Tile) -> (index: int, read
 	}
 	if len(ground.free) == 0 { return }
 
-	// The GPU may still be drawing the previous frames, so leave what those used alone.
+	// Slots of frames in flight can't be evicted.
 	index = -1
 	oldest := ground.frame - gpu.FRAMES_IN_FLIGHT
 	for &slot, i in ground.slots {
@@ -447,17 +479,17 @@ ground_request :: proc(ground: ^Ground, tile: terrain.Tile) -> (index: int, read
 	return index, false
 }
 
-// Height of the ground above the sea at this place, also on runways.
+// Terrain height MSL at this location, including runways.
 @(require_results)
 ground_height :: proc(ground: ^Ground, position: [3]f64) -> (height: f64, ok: bool) #optional_ok {
 	runway, on_it, near := runway_height(&ground.airports, position)
-	if on_it { return runway, true } // whatever the terrain says, which may still be a coarse version
+	if on_it { return runway, true } // takes precedence over the terrain, which may still be at a coarse LOD
 	height, ok = terrain_height(ground, position)
 	if near { height, ok = max(height, runway) if ok else runway, true }
 	return
 }
 
-// The same without runways, from the most detailed tile in memory. Not ok if there is none: then it's the open sea, or not loaded yet.
+// As above without runways, from the finest resident tile. Not ok if there is none: open sea, or not loaded yet.
 terrain_height :: proc(ground: ^Ground, position: [3]f64) -> (height: f64, ok: bool) #optional_ok {
 	location  := earth.location(position)
 	from_file := false
@@ -468,7 +500,7 @@ terrain_height :: proc(ground: ^Ground, position: [3]f64) -> (height: f64, ok: b
 		state := load_state(&slot.state)
 		if state != .Ready && state != .Loaded { continue }
 
-		// Where a tile of our own skips points, we see the surface of the tile in the file.
+		// Where a refined tile is decimated, its surface is that of the source tile.
 		detail := slot.details[block_at(sample)]
 		if detail == .Half || detail == .Quarter { from_file = true }
 		if from_file && detail != .Whole_Quadrant { continue }
@@ -480,7 +512,7 @@ terrain_height :: proc(ground: ^Ground, position: [3]f64) -> (height: f64, ok: b
 	return 0, false
 }
 
-// Which way the ground faces, on average, below a plane.
+// Mean terrain normal below the aircraft.
 ground_normal :: proc(ground: ^Ground, position: [3]f64) -> [3]f64 {
 	DISTANCE :: 3 // m
 	axes  := earth.axes(position)
@@ -493,13 +525,13 @@ tile_address :: proc(ground: ^Ground, slot: int) -> gpu.Address {
 	return gpu.buffer_address(ground.device, ground.buffer) + gpu.Address(slot * size_of(Terrain_Tile))
 }
 
-// 0 if it has none.
+// 0 if there is none.
 roads_address :: proc(ground: ^Ground, slot: int) -> gpu.Address {
 	space := ground.slots[slot].roads
 	return gpu.buffer_address(ground.device, ground.memory.buffer) + gpu.Address(space.offset) if space.size > 0 else 0
 }
 
-// For a tile that never changes into its parent. `center` is relative to the camera.
+// For tiles without geomorphing. `center` is camera-relative.
 @(private="file")
 terrain_constants :: proc(ground: ^Ground, frame: gpu.Address, slot: int, center: [3]f64) -> Terrain_Constants {
 	constants := Terrain_Constants{frame = frame, tile = tile_address(ground, slot), center = vec3_f32(center), switch_distance = max(f32), soft_colors = -1}
@@ -511,9 +543,9 @@ terrain_constants :: proc(ground: ^Ground, frame: gpu.Address, slot: int, center
 	constants.origin = {i32(corner.x % UNIT_PERIOD), i32(corner.y % UNIT_PERIOD)}
 	constants.quad   = f32(math.pow(2, f64(UNIT_LEVEL) - f64(level)))
 
-	// Detailed tiles use the soft colors of the larger one that they are a part of, which is always in memory.
-	from := [2]f64{0, 0} // our corner in it, in its quads
-	size := 1.0          // of our quads in it
+	// Fine tiles use the smoothed colors of an ancestor, which is always resident.
+	from := [2]f64{0, 0} // origin in the ancestor, in its quads
+	size := 1.0          // size of a quad in the ancestor
 	for tile.level > terrain.SOFT_COLORS_LEVEL {
 		from = (from + {f64(tile.x % 2), f64(tile.y % 2)} * terrain.QUADS) / 2
 		size /= 2
@@ -524,7 +556,7 @@ terrain_constants :: proc(ground: ^Ground, frame: gpu.Address, slot: int, center
 		constants.soft_scale  = f32(size)
 	}
 
-	// The same for its real colors and roads: a tile that we made ourselves has those of the one that it comes from.
+	// Likewise for the satellite colors and roads: refined tiles use those of their source tile.
 	constants.real_colors, constants.real_scale = ground.slots[slot].colors, 1
 	constants.roads = roads_address(ground, slot)
 	tile = ground.slots[slot].tile
@@ -542,7 +574,7 @@ terrain_constants :: proc(ground: ^Ground, frame: gpu.Address, slot: int, center
 	return constants
 }
 
-// The sides of what the camera sees, pointing outwards. For "frustum culling": skipping what is completely outside of them.
+// Side planes of the view frustum with outward normals, for frustum culling.
 view_planes :: proc(camera: Camera, aspect: f64) -> [4][3]f64 {
 	axes   := camera_axes(camera)
 	extent := camera_extent(camera, aspect)
@@ -554,7 +586,7 @@ view_planes :: proc(camera: Camera, aspect: f64) -> [4][3]f64 {
 	}
 }
 
-// `more` is how much larger it can be, in meters.
+// `more` is a margin in meters.
 visible :: proc(around: Sphere, camera: [3]f64, planes: [4][3]f64, more := 0.0) -> bool {
 	for plane in planes {
 		if linalg.dot(around.center - camera, plane) > around.radius + more { return false }
@@ -567,7 +599,7 @@ ground_draw :: proc(ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Addres
 
 	planes := view_planes(camera, aspect)
 
-	// The Earth itself hides everything beyond the horizon. Measured in angles, as seen from its center.
+	// Horizon culling: occlusion by the Earth, computed with angles at its center.
 	camera_radius := linalg.length(camera.position)
 	camera_up     := camera.position / camera_radius
 	HIGHEST       :: 9000 // m, Mount Everest
@@ -582,7 +614,7 @@ ground_draw :: proc(ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Addres
 		if angle - math.asin(min(around.radius / distance, 1)) > beyond { continue }
 
 		constants := terrain_constants(ground, frame, draw.slot, slot.center - camera.position)
-		// The one it's a part of is always in memory, as we came from it.
+		// The parent is always resident, as the traversal passed through it.
 		if slot.tile.level > 0 {
 			if parent, found := ground.loaded[terrain.tile_parent(slot.tile)]; found {
 				constants.parent          = tile_address(ground, parent)
@@ -591,14 +623,14 @@ ground_draw :: proc(ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Addres
 			}
 		}
 		gpu.cmd_push_constants(cmd, &constants)
-		// All visible blocks that are next to each other at once.
+		// Merges runs of adjacent visible blocks into single draws.
 		first := draw.quadrant * QUADRANT_BLOCKS
 		for i := first; i < first + QUADRANT_BLOCKS; {
 			start  := i
 			detail := slot.details[i]
 			for i < first + QUADRANT_BLOCKS && slot.details[i] == detail && visible(slot.blocks[i], camera.position, planes) { i += 1 }
 			if i == start {
-				i += 1 // not visible
+				i += 1 // culled
 				continue
 			}
 			starts := &ground.starts[detail]
@@ -608,10 +640,10 @@ ground_draw :: proc(ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Addres
 }
 
 /*
-The terrain in a square, seen from straight above. `frame` has a camera like that, at `center`. Uses the pipeline that is set.
-What we can't see on the screen counts too, as it can throw its shadow on what we do see.
+Renders a square of terrain orthographically from above. `frame` contains the camera, at `center`. Uses the bound pipeline. Blocks outside
+of the view frustum are included, as they can cast shadows into it.
 
-Tiles with a lot more detail than one height every `pixel` meters are replaced by the larger ones that they are a part of.
+Tiles much finer than `pixel` meters per sample are replaced by their ancestors.
 */
 ground_draw_from_above :: proc(
 	ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Address,
@@ -625,7 +657,7 @@ ground_draw_from_above :: proc(
 		for tile.level > 0 && terrain.level_spacing(tile.level) < pixel {
 			quadrant := int(tile.x % 2 + tile.y % 2 * 2)
 			tile = terrain.tile_parent(tile)
-			draw.slot, draw.quadrant = ground.loaded[tile] or_break, quadrant // always there, as we came from it
+			draw.slot, draw.quadrant = ground.loaded[tile] or_break, quadrant // always resident, as the traversal passed through it
 		}
 		if draw in drawn { continue }
 		drawn[draw] = true
@@ -634,7 +666,7 @@ ground_draw_from_above :: proc(
 		from   := around.center - center
 		if abs(linalg.dot(from, axes.east))  > half_size + around.radius { continue }
 		if abs(linalg.dot(from, axes.north)) > half_size + around.radius { continue }
-		// Not the other side of the Earth.
+		// Reject the far side of the Earth.
 		if linalg.dot(from, axes.up) < -earth.POLE_RADIUS / 2 - around.radius { continue }
 		constants := terrain_constants(ground, frame, draw.slot, slot.center - center)
 		gpu.cmd_push_constants(cmd, &constants)
@@ -644,5 +676,5 @@ ground_draw_from_above :: proc(
 
 // Valid until the end of the frame.
 ground_status :: proc(ground: ^Ground) -> string {
-	return fmt.tprintf("%d in use, %d loading", len(ground.loaded), ground.loading)
+	return fmt.tprintf("%d resident, %d pending", len(ground.loaded), ground.loading)
 }

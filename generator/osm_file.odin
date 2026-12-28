@@ -1,8 +1,8 @@
-package terrain_tool
+package generator
 
-import "../../buildings"
-import "../../earth"
-import "../../terrain"
+import "../buildings"
+import "../earth"
+import "../terrain"
 import "core:compress/deflate"
 import "core:encoding/json"
 import "core:fmt"
@@ -14,12 +14,11 @@ import "core:sync"
 import "core:time"
 
 /*
-Files with everything that OpenStreetMap knows about a country or a part of it, by Geofabrik. Its servers for questions, as in airports_osm.odin,
-are too slow for all roads and buildings of a region.
+Reader for OpenStreetMap extracts by Geofabrik. The Overpass API, as used in airports_osm.odin, is not suited for the amount of road and building
+data in a region.
 
-The format ("PBF") is a list of compressed blocks of about 8000 things each. Nodes are places, and ways are lists of nodes with tags, which are
-pairs of texts such as highway = primary. Relations are lists of ways, also with tags: buildings with a courtyard, for example. Inside, numbers
-are written as in Google's "protocol buffers".
+The PBF format consists of compressed blocks with about 8000 elements each, encoded as Protocol Buffers. Nodes are positions, ways are lists of nodes,
+and relations are lists of members, such as buildings with courtyards. All have key-value tags.
 */
 GEOFABRIK_CACHE :: "geofabrik"
 GEOFABRIK_INDEX :: "https://download.geofabrik.de/index-v1.json"
@@ -29,14 +28,14 @@ Osm_File :: struct {
 	data:   []u8,
 	blocks: []Osm_Block,
 
-	time:    u32,    // it has all changes that people made until then, in seconds since 1970
-	updates: string, // where the changes of every day since then are, see osm_changes.odin
-	number:  int,    // of the last day that it has
+	time:    u32,    // Unix timestamp of the data
+	updates: string, // URL of the daily diffs, see osm_changes.odin
+	number:  int,    // sequence number of the last included diff
 }
 
 Osm_Block :: struct {
 	content:       []u8,
-	has_nodes:     bool, // these are known after `osm_ways` or `osm_relations`
+	has_nodes:     bool, // block types present, valid after `osm_ways` or `osm_relations`
 	has_ways:      bool,
 	has_relations: bool,
 	known:         bool,
@@ -48,35 +47,35 @@ Osm_Way :: struct($Info: typeid) {
 	id:    i64,
 	nodes: []i64,
 	info:  Info,
-	wanted: bool, // because of its tags
+	wanted: bool, // selected by its tags
 }
 
 Osm_Relation :: struct($Info: typeid) {
 	id:      i64,
-	members: []Osm_Member, // only the ways
+	members: []Osm_Member, // ways only
 	info:    Info,
 }
 
 Osm_Member :: struct {
 	way:   i64,
-	inner: bool, // the edge of a hole
+	inner: bool, // inner ring
 }
 
-// ---- which files
+// ---- File selection
 
-OSM_PLACES :: 65 // in each direction
+OSM_PLACES :: 65 // per axis
 
-// Where `osm_urls_for` looks: OSM_PLACES by OSM_PLACES places in the area, row by row.
+// Sample points for `osm_urls_for`: OSM_PLACES x OSM_PLACES positions in the area, row-major.
 osm_place :: proc(area: terrain.Area, index: int) -> earth.Location {
 	column, row := f64(index % OSM_PLACES) / (OSM_PLACES - 1), f64(index / OSM_PLACES) / (OSM_PLACES - 1)
 	return earth.location_degrees(math.lerp(area.south, area.north, row), math.lerp(area.west, area.east, column), 0)
 }
 
-// The smallest files that have all land of the area. `is_land` says that for each `osm_place`.
+// The smallest set of extracts that covers all land in the area. `is_land` contains the result for each `osm_place`.
 osm_urls_for :: proc(area: terrain.Area, is_land: []bool) -> (urls: []string, ok: bool) {
 	Feature :: struct {
 		properties: struct { id, parent: string, urls: struct { pbf: string } },
-		geometry:   struct { coordinates: [][][][2]f64 }, // polygons, of rings, of longitudes and latitudes
+		geometry:   struct { coordinates: [][][][2]f64 }, // polygons, rings, positions
 	}
 	index: struct { features: []Feature }
 	index_path := cached(GEOFABRIK_CACHE + "/index-v1.json")
@@ -127,7 +126,7 @@ osm_file_path :: proc(url: string) -> string {
 	return strings.clone(cached(fmt.tprintf(GEOFABRIK_CACHE + "/%s", url[strings.last_index_byte(url, '/') + 1:])))
 }
 
-// Downloads the files for the area, unless we have them already, and opens them. They stay in memory until `osm_close`.
+// Opens the extracts of the area, downloading them if they aren't cached. They stay in memory until `osm_close`.
 osm_files_load :: proc(area: terrain.Area, heights: Source) -> (files: []Osm_File, ok: bool) {
 	is_land := make([]bool, OSM_PLACES * OSM_PLACES)
 	defer delete(is_land)
@@ -140,11 +139,11 @@ osm_files_load :: proc(area: terrain.Area, heights: Source) -> (files: []Osm_Fil
 	for url, i in urls {
 		path := osm_file_path(url)
 		if osm_again || !os.exists(path) {
-			// Keep the old one until we have the new one.
-			fmt.printfln("Getting %s, which can be large...", url)
+			// The cached file is only replaced after a complete download.
+			fmt.printfln("Downloading %s, this can be large...", url)
 			fresh := fmt.aprintf("%s.new", path)
 			download(url, fresh) or_return
-			// It has the date of the server, but `osm_file_changes` wants to know if it's newer than a region file.
+			// The modification time is that of the server, but `osm_file_changes` requires the time relative to the region file.
 			_ = os.change_times(fresh, time.now(), time.now())
 			if os.rename(fresh, path) != nil { return }
 		}
@@ -154,9 +153,9 @@ osm_files_load :: proc(area: terrain.Area, heights: Source) -> (files: []Osm_Fil
 	return files, true
 }
 
-// ---- the format
+// ---- PBF format
 
-// Takes the next field of a protocol buffer. Only one of `value` and `content` means something, depending on the type.
+// Reads the next Protocol Buffers field. Either `value` or `content` is valid, depending on the wire type.
 @(private="file")
 next_field :: proc(bytes: ^[]u8) -> (field: int, value: u64, content: []u8, ok: bool) {
 	if len(bytes) == 0 { return }
@@ -193,7 +192,7 @@ take_varint :: proc(bytes: ^[]u8) -> (value: u64, ok: bool) {
 	return
 }
 
-// Lists of numbers only have the difference to the one before, with the sign in the lowest bit.
+// Packed lists are delta-encoded with ZigZag varints.
 @(private="file")
 take_delta :: proc(bytes: ^[]u8, sum: ^i64) -> bool {
 	n, ok := take_varint(bytes)
@@ -247,7 +246,7 @@ osm_open :: proc(path: string) -> (file: Osm_File, ok: bool) {
 		rest = rest[size:]
 		if type == "OSMData" { append(&blocks, Osm_Block{content = content}) }
 		if type == "OSMHeader" {
-			// It has all changes that people made until this time.
+			// Timestamp of the data.
 			info := unpack(content) or_return
 			for len(info) > 0 {
 				field, value, text := next_field(&info) or_return
@@ -269,7 +268,7 @@ osm_close :: proc(file: ^Osm_File) {
 	file^ = {}
 }
 
-// All ways for which `parse` returns true, and those with a number in `also`, which must be sorted. The tags only exist until `parse` returns.
+// All ways for which `parse` returns true, and those with an ID in `also`, which must be sorted. Tags are only valid during `parse`.
 osm_ways :: proc(file: ^Osm_File, $Info: typeid, parse: proc(tags: []Osm_Tag) -> (info: Info, wanted: bool), also: []i64 = nil) -> (ways: []Osm_Way(Info), ok: bool) {
 	Job :: struct {
 		file:   ^Osm_File,
@@ -299,7 +298,7 @@ ways_in_block :: proc(block: ^Osm_Block, $Info: typeid, parse: proc(tags: []Osm_
 	all   := unpack(block.content) or_return
 	for rest := all; len(rest) > 0; {
 		field, _, group := next_field(&rest) or_return
-		if field == 1 { // all texts in the block, which come before the rest
+		if field == 1 { // string table, which precedes the elements
 			for len(group) > 0 {
 				_, _, text := next_field(&group) or_return
 				append(&texts, string(text))
@@ -347,7 +346,7 @@ ways_in_block :: proc(block: ^Osm_Block, $Info: typeid, parse: proc(tags: []Osm_
 	return true
 }
 
-// All relations for which `parse` returns true. As `osm_ways`.
+// All relations for which `parse` returns true. See `osm_ways`.
 osm_relations :: proc(file: ^Osm_File, $Info: typeid, parse: proc(tags: []Osm_Tag) -> (info: Info, wanted: bool)) -> (relations: []Osm_Relation(Info), ok: bool) {
 	Job :: struct {
 		file:      ^Osm_File,
@@ -430,7 +429,7 @@ Osm_Point :: struct($Info: typeid) {
 	info:  Info,
 }
 
-// All nodes with tags for which `parse` returns true. As `osm_ways`.
+// All tagged nodes for which `parse` returns true. See `osm_ways`.
 osm_points :: proc(file: ^Osm_File, $Info: typeid, parse: proc(tags: []Osm_Tag) -> (info: Info, wanted: bool)) -> (points: []Osm_Point(Info), ok: bool) {
 	Job :: struct {
 		file:   ^Osm_File,
@@ -477,7 +476,7 @@ points_in_block :: proc(block: Osm_Block, $Info: typeid, parse: proc(tags: []Osm
 				case 1:  id_bytes   = bytes
 				case 8:  latitudes  = bytes
 				case 9:  longitudes = bytes
-				case 10: tag_bytes  = bytes // key, value, key, value, 0 for each node
+				case 10: tag_bytes  = bytes // key and value indices, terminated by 0 per node
 				}
 			}
 			id, latitude, longitude: i64
@@ -503,7 +502,7 @@ points_in_block :: proc(block: Osm_Block, $Info: typeid, parse: proc(tags: []Osm
 	return true
 }
 
-// The numbers in a block are steps from a corner. In billionths of a degree.
+// Coordinates are relative to the block offset, in units of 1e-9 degrees.
 @(private="file")
 map_of_block :: proc(content: []u8) -> (step: f64, corner: [2]f64, ok: bool) {
 	step = 100
@@ -518,7 +517,7 @@ map_of_block :: proc(content: []u8) -> (step: f64, corner: [2]f64, ok: bool) {
 	return step, corner, true
 }
 
-// Where the nodes with these numbers are: longitude and latitude in degrees. `ids` must be sorted. Those that aren't in this file stay as they are.
+// Resolves node IDs to longitude and latitude in degrees. `ids` must be sorted. Positions of nodes missing from this file are not modified.
 osm_nodes :: proc(file: Osm_File, ids: []i64, places: [][2]f64) -> (ok: bool) {
 	Job :: struct {
 		file:   Osm_File,
@@ -543,7 +542,7 @@ nodes_in_block :: proc(block: Osm_Block, ids: []i64, places: [][2]f64) -> (ok: b
 		if field != 2 { continue }
 		for len(group) > 0 {
 			kind, _, nodes := next_field(&group) or_return
-			if kind != 2 { continue } // Geofabrik always uses this way to store them, "dense"
+			if kind != 2 { continue } // only DenseNodes, as used by Geofabrik
 			id_bytes, latitudes, longitudes: []u8
 			for len(nodes) > 0 {
 				part, _, bytes := next_field(&nodes) or_return
@@ -559,7 +558,7 @@ nodes_in_block :: proc(block: Osm_Block, ids: []i64, places: [][2]f64) -> (ok: b
 				take_delta(&id_bytes, &id)          or_return
 				take_delta(&latitudes, &latitude)   or_return
 				take_delta(&longitudes, &longitude) or_return
-				// Both lists are sorted, so the next one we want is usually close.
+				// Merge of two sorted lists.
 				if id < before || next == 0 { next, _ = slice.binary_search(ids, id) }
 				before = id
 				for next < len(ids) && ids[next] < id { next += 1 }

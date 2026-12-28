@@ -1,7 +1,7 @@
-package terrain_tool
+package generator
 
-import "../../earth"
-import "../../terrain"
+import "../earth"
+import "../terrain"
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
@@ -10,27 +10,26 @@ import "core:strings"
 import "core:sync"
 
 /*
-The real colors of the land, from the Sentinel-2 satellites. The makers of WorldCover took all photos of 2021, and kept the middle value of
-each pixel, which leaves out clouds and most snow. These are not pictures but measurements: how much of the light that falls on the
-ground it reflects, which is exactly what the game needs.
+Surface albedo from Sentinel-2 imagery: the annual median composite for 2021 from the WorldCover project, which excludes clouds and most snow. Values
+are calibrated surface reflectance rather than display colors.
 
-There is a file for every square of 1 by 1 degree with land in it, with a pixel every 10 m. It also has smaller versions of the same image,
-which come first. So we only download the start of the file, up to the one with a pixel every 20 m.
+One GeoTIFF per 1 x 1 degree cell with land, at a resolution of 10 m, with overviews stored first. Only the start of the file is downloaded, up to the
+20 m overview.
 */
 SATELLITE_SERVER :: "https://esa-worldcover-s2.s3.eu-central-1.amazonaws.com"
 SATELLITE_CACHE  :: "sentinel-2"
-SATELLITE_NOTICE :: `Colors: © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium.`
+SATELLITE_NOTICE :: `Surface albedo: © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium.`
 
-SATELLITE_PIXELS :: 6000 // per degree, in the largest version that we use
+SATELLITE_PIXELS :: 6000 // per degree, in the overview with the highest resolution used
 SATELLITE_BLOCK  :: 1024
-SATELLITE_MIPS   :: 4    // each half as large as the one before
+SATELLITE_MIPS   :: 4    // including the first level
 
-// Red, green and blue, from 0 to 10000. All 0 where there is no data.
+// RGB reflectance, 0 to 10000. All 0 if there is no data.
 Satellite_Square :: struct {
-	mips: [SATELLITE_MIPS][][3]u16, // row by row, or nil if there is only sea
+	mips: [SATELLITE_MIPS][][3]u16, // row-major, or nil for sea
 }
 
-// By degrees from the north pole and from longitude -180, as in `Source`.
+// Indexed by degrees from the north pole and from longitude -180, as in `Source`.
 Satellite_Source :: struct {
 	squares: ^[180][360]Satellite_Square,
 }
@@ -58,7 +57,7 @@ satellite_load :: proc(source: Satellite_Source, area: terrain.Area, level: u8) 
 
 	margin := margin_around(area, level)
 	for row in clamp(int(90 - area.north - margin.y), 0, 179)..=clamp(int(90 - area.south + margin.y), 0, 179) {
-		// Which files there are in this row.
+		// Listing of the files in this row.
 		row_name  := satellite_name(row, 0)[:3]
 		list_path := cached(fmt.tprintf(SATELLITE_CACHE + "/list-%s.xml", row_name))
 		download(fmt.tprintf(SATELLITE_SERVER + "/?list-type=2&prefix=rgbnir/2021/%s/", row_name), list_path) or_return
@@ -69,14 +68,14 @@ satellite_load :: proc(source: Satellite_Source, area: terrain.Area, level: u8) 
 			column := c %% 360
 			name   := satellite_name(row, column)
 			square := &source.squares[row][column]
-			if !strings.contains(string(list), fmt.tprintf("_%s_", name)) { continue } // only sea
-			twice := false // when going around the whole Earth
+			if !strings.contains(string(list), fmt.tprintf("_%s_", name)) { continue } // sea
+			twice := false // duplicate, for areas that span all longitudes
 			for w in job.wanted { twice ||= w.square == square }
 			if !twice { append(&job.wanted, Wanted{square, strings.clone(name)}) }
 		}
 	}
 
-	fmt.printfln("Getting %d squares of colors, up to 180 MB each and 290 MB in memory...", len(job.wanted))
+	fmt.printfln("Fetching %d satellite image cells, up to 180 MB each and 290 MB in memory...", len(job.wanted))
 	parallel(len(job.wanted), 4, &job, proc(job: ^Job, index: int) {
 		w := job.wanted[index]
 		if satellite_download(w.name) {
@@ -99,7 +98,7 @@ satellite_download :: proc(name: string) -> (ok: bool) {
 	if os.exists(path) { return true }
 	url := fmt.tprintf(SATELLITE_SERVER + "/rgbnir/2021/%s/ESA_WorldCover_10m_2021_v200_%s_S2RGBNIR.tif", name[:3], name)
 
-	// The file starts with a list of where everything is. The largest image comes last, and that is the one we don't need.
+	// The header with all offsets comes first. The full-resolution image is last, and not needed.
 	START :: 65536
 	start_path := fmt.tprintf("%s.start", path)
 	download(url, start_path, START) or_return
@@ -119,7 +118,7 @@ satellite_read :: proc(square: ^Satellite_Square, path: string) -> (ok: bool) {
 	bytes: [dynamic]u8
 	defer delete(bytes)
 
-	CHANNELS :: 4 // red, green, blue and infrared
+	CHANNELS :: 4 // red, green, blue and near infrared
 	for &mip, m in square.mips {
 		size := SATELLITE_PIXELS >> uint(m)
 		tiff := tiff_open(file, size, size, SATELLITE_BLOCK, .Colors, m + 1) or_return
@@ -128,7 +127,7 @@ satellite_read :: proc(square: ^Satellite_Square, path: string) -> (ok: bool) {
 			tiff_block(tiff, block, &bytes) or_return
 			left, top := block % tiff.across.x * SATELLITE_BLOCK, block / tiff.across.x * SATELLITE_BLOCK
 			for y in 0..<min(SATELLITE_BLOCK, size - top) {
-				// Each number is the difference with the pixel on its left.
+				// Horizontal differencing.
 				pixel: [CHANNELS]u16
 				for x in 0..<min(SATELLITE_BLOCK, size - left) {
 					for &channel, c in pixel {
@@ -143,7 +142,7 @@ satellite_read :: proc(square: ^Satellite_Square, path: string) -> (ok: bool) {
 	return true
 }
 
-// Mixes the 4 pixels around a place. Black if none of them has data.
+// Bilinear interpolation. Black if none of the 4 pixels has data.
 satellite_sample :: proc(source: Satellite_Source, mip: int, latitude, longitude: f64) -> [3]f32 {
 	size := SATELLITE_PIXELS >> uint(mip)
 	x, y := (longitude + 180) * f64(size) - 0.5, (90 - latitude) * f64(size) - 0.5
@@ -165,51 +164,51 @@ satellite_sample :: proc(source: Satellite_Source, mip: int, latitude, longitude
 	return sum / count / 10_000 if count > 0.01 else {}
 }
 
-// The game draws its own water, so this only wants to know the color of land.
+// Water is rendered separately, so its pixels are excluded.
 @(private="file")
 is_water :: proc(type: terrain.Cover) -> bool {
 	return type == .Water || type == .Unknown
 }
 
 /*
-The game also has its own light and snow, but photos have some of those in them:
+Removes illumination and snow from the imagery, as both are rendered at runtime:
 
-- In the shade of a mountain, the only light is that of the blue sky. So the ground there looks darker and bluer than it is.
-- Where snow stays for more than half of the year, the middle value has some of it. Snow reflects more blue than green, and nearly
-  nothing else does. So that tells how much snow there is in a pixel, and what is left without it. Black if that is nearly nothing.
+- Shaded slopes only receive skylight, so they appear darker and bluer than their albedo.
+- Where snow persists for more than half of the year, the median contains it. Snow is the only common surface with a higher reflectance in blue than in
+  green, which allows estimating and removing its fraction. The result is black if almost no other signal remains.
 */
 clean_color :: proc(color: [3]f32, type: terrain.Cover) -> [3]f32 {
-	BLUEST :: 0.92 // most blue that ground has, compared to its green
+	BLUEST :: 0.92 // maximum ratio of blue to green for snow-free ground
 	SNOW   :: [3]f32{0.8, 0.83, 0.88}
 	color  := color
 	if color == {} { return {} }
-	if type == .Snow { return SNOW } // all year
+	if type == .Snow { return SNOW } // permanent
 
 	if type != .Town {
 		snow := max(color.b - BLUEST * color.g, 0) / (SNOW.b - BLUEST * SNOW.g)
 		if snow > 0.75 { return {} }
 		color = linalg.max((color - SNOW * snow) / (1 - snow), 0)
 	}
-	// Trees are green, and other ground always has less blue than red.
+	// Vegetation is green, and bare ground has less blue than red.
 	color.b = min(color.b, color.g * (0.65 if type == .Trees else BLUEST))
 	color.r = max(color.r, color.g * 0.6, color.b / 0.88)
 
-	DARKEST :: 0.03 // about that of a dense forest
+	DARKEST :: 0.03 // albedo of dense forest
 	brightness := linalg.dot(color, [3]f32{0.25, 0.65, 0.1})
 	if brightness < DARKEST { color = linalg.lerp([3]f32{0.6, 1, 0.55} * 0.034, color, brightness / DARKEST) }
 	return color
 }
 
 /*
-The colors of a tile, with a pixel for every height. More detailed tiles only have them if at least 2% is town, see terrain/colors.odin.
+Satellite albedo of a tile, one texel per height sample. Fine levels are only generated if the urban fraction is at least 2%, see
+terrain/colors.odin.
 
-The game mixes neighboring pixels, so along the water its dark color would leak into the land. There, pixels get the color of the land
-next to them.
+Dark water would bleed into the land through texture filtering, so water texels are filled with the color of adjacent land.
 */
 tile_colors :: proc(source: Satellite_Source, cover: Cover_Source, all_areas: []Airport_Area, tile: terrain.Tile, colors: ^terrain.Tile_Colors) -> (has_data: bool) {
 	airport_areas := airport_areas_near(all_areas, tile)
 	if tile.level > terrain.SOFT_COLORS_LEVEL {
-		// Only for towns.
+		// Urban areas only.
 		POINTS :: 128
 		towns  := 0
 		for i in 0..<POINTS * POINTS {
@@ -224,7 +223,7 @@ tile_colors :: proc(source: Satellite_Source, cover: Cover_Source, all_areas: []
 	mip     := clamp(int(math.floor(math.log2(spacing / SOURCE_SPACING) + 0.1)), 0, SATELLITE_MIPS - 1)
 	count   := clamp(int(math.round(spacing / SOURCE_SPACING / f64(int(1) << uint(mip)))), 1, 8)
 
-	SPREAD :: 4 // pixels. We calculate that many more around the tile, so that it ends up the same as its neighbors.
+	SPREAD :: 4 // texels. The same margin is computed around the tile, for consistency with adjacent tiles.
 	SIZE   :: terrain.TILE_COLORS_SIZE + 2 * SPREAD
 	pixels := make([][3]f32, SIZE * SIZE, context.temp_allocator)
 	next   := make([][3]f32, SIZE * SIZE, context.temp_allocator)
@@ -234,7 +233,7 @@ tile_colors :: proc(source: Satellite_Source, cover: Cover_Source, all_areas: []
 		longitude := math.to_degrees(place.longitude)
 		size      := to_degrees(place, spacing)
 		if count == 1 && mip == 0 {
-			// Also not when there is water in a part of it.
+			// Also excludes partial water coverage.
 			wet := false
 			for offset in ([5][2]f64{{0, 0}, {-0.7, 0}, {0.7, 0}, {0, -0.7}, {0, 0.7}}) {
 				wet ||= is_water(source_cover(cover, latitude + offset.y * size.y, longitude + offset.x * size.x))

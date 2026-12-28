@@ -3,13 +3,13 @@ package fsim
 import "core:mem"
 import "forge:gpu"
 
-// Explained in shaders/antialias.slang.
+// See shaders/antialias.slang.
 Antialias :: struct {
 	device:        ^gpu.Device,
 	pipeline:      gpu.Pipeline,
-	images:        [2]gpu.Texture, // this frame and the last one, in turns
+	images:        [2]gpu.Texture, // ping-pong: current and history
 	current:       int,
-	number:        int,  // of the frame
+	number:        int,  // frame index
 	has_last:      bool,
 	last_camera:   matrix[4, 4]f32,
 	last_position: [3]f64,
@@ -19,7 +19,7 @@ Antialias :: struct {
 
 @(private="file")
 Antialias_Data :: struct {
-	last_camera:                matrix[4, 4]f32, // first, as Odin wants it at a multiple of 16 bytes, and Slang doesn't
+	last_camera:                matrix[4, 4]f32, // first, as Odin aligns it to 16 bytes and Slang doesn't
 	frame:                      gpu.Address,
 	rotation, last_rotation:    [4]f32,
 	position, last_position:    [3]f32,
@@ -38,7 +38,7 @@ antialias_create :: proc(a: ^Antialias, device: ^gpu.Device) -> gpu.Error {
 	return nil
 }
 
-// Call when the size of the window changes. The GPU must be done with the old ones.
+// Call on resize. The GPU must no longer use the previous textures.
 antialias_resize :: proc(a: ^Antialias, size: [2]int) -> gpu.Error {
 	for &t in a.images {
 		if t != {} { gpu.texture_destroy(a.device, t) }
@@ -49,9 +49,9 @@ antialias_resize :: proc(a: ^Antialias, size: [2]int) -> gpu.Error {
 	return nil
 }
 
-// Moves the camera by a part of a pixel, another one in each frame. Returns how much: right and down, in pixels.
+// Applies the subpixel jitter of this frame to the projection. Returns the offset in pixels: right and down.
 antialias_shift :: proc(a: ^Antialias, c: ^Frame_Constants) -> [2]f32 {
-	// Points that fill a square evenly, also if you only take the first few ("Halton").
+	// Halton sequence: low discrepancy for any prefix.
 	POINTS :: [8][2]f32{{1.0/2, 1.0/3}, {1.0/4, 2.0/3}, {3.0/4, 1.0/9}, {1.0/8, 4.0/9}, {5.0/8, 7.0/9}, {3.0/8, 2.0/9}, {7.0/8, 5.0/9}, {1.0/16, 8.0/9}}
 	points := POINTS
 	shift  := points[a.number % len(points)] - 0.5
@@ -66,7 +66,7 @@ antialias_shift :: proc(a: ^Antialias, c: ^Frame_Constants) -> [2]f32 {
 }
 
 /*
-Mixes `image` with the last frames. `camera` is the one of this frame before it was shifted, and `plane` is where the plane is now.
+Resolves `image` against the history. `camera` is the unjittered matrix of this frame, and `plane` the current transform of the aircraft.
 */
 antialias_draw :: proc(
 	a: ^Antialias, frame: gpu.Frame, address: gpu.Address, image, depth: gpu.Texture, clouds: ^Cloud_Renderer, picture: ^Picture,
@@ -76,7 +76,7 @@ antialias_draw :: proc(
 	a.current = 1 - a.current
 	now  := a.images[a.current]
 	if !a.has_last {
-		// The shader has to know that there is something in it.
+		// Tells the shader that the history is valid.
 		gpu.cmd_begin_rendering(frame.cmd, frame.size, {{texture = last, load_op = .Clear}})
 		gpu.cmd_end_rendering(frame.cmd)
 	}

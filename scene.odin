@@ -14,12 +14,12 @@ import "forge:gpu"
 import "terrain"
 import "weather"
 
-// Structs from here to `Scene` must match those with the same names in shaders/.
+// From here to `Scene`, structs must match those of the same name in shaders/.
 Plane_Constants :: struct {
 	frame:    gpu.Address,
 	vertices: gpu.Address,
 	rotation: [4]f32, // quaternion: x, y, z, w
-	position: [3]f32, // relative to the camera
+	position: [3]f32, // camera-relative
 }
 
 Only_Frame :: struct {
@@ -37,7 +37,7 @@ Star :: struct {
 	color:     [3]f32,
 }
 
-// Explained in shaders/common/frame.slang.
+// See shaders/common/frame.slang.
 Frame_Constants :: struct {
 	camera:           matrix[4, 4]f32,
 	stars_rotation:   [4]f32,
@@ -117,7 +117,7 @@ Frame_Constants :: struct {
 	tint:             f32,
 }
 
-// Of a full Moon, compared to the Sun.
+// Illuminance of a full Moon relative to the Sun.
 MOONLIGHT :: 1.0 / 400_000
 
 Light_Tables :: struct {
@@ -133,19 +133,19 @@ NOISE_SIZE   :: 128
 Scene :: struct {
 	device:             ^gpu.Device,
 	plane_pipeline:     gpu.Pipeline,
-	propeller_pipeline: gpu.Pipeline, // the same, but transparent
+	propeller_pipeline: gpu.Pipeline, // as above with alpha blending
 	sky_pipeline:       gpu.Pipeline,
 	stars_pipeline:     gpu.Pipeline,
 	stars:              gpu.Buffer, // Star
 	star_count:         int,
 	sunlight:           gpu.Buffer, // Light_Tables
 	shadow_table:       Shadow_Table,
-	colors:             gpu.Texture, // the land from space, in a single image
-	city_lights:        gpu.Texture, // the same at night
+	colors:             gpu.Texture, // global land albedo
+	city_lights:        gpu.Texture, // global night lights
 	moon:               gpu.Texture,
-	noise:              gpu.Texture, // random numbers
+	noise:              gpu.Texture, // white noise
 	materials:          Ground_Materials,
-	// One for each frame that can be in flight, as the GPU may still be reading the previous one.
+	// Per frame in flight, as the GPU may still read the previous one.
 	frame_constants:    [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
 	plane_vertices:     [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
 	shadows:            Shadow_Maps,
@@ -154,7 +154,7 @@ Scene :: struct {
 	forests:            Forest_Renderer,
 	buildings:          Building_Renderer,
 	lights:             Light_Renderer,
-	seconds:            f64, // that passed, for what blinks. It also starts again every hour.
+	seconds:            f64, // elapsed time for blinking lights. Wraps every hour.
 	sea:                Sea_Renderer,
 	air:                Air_Renderer,
 	clouds:             Cloud_Renderer,
@@ -164,18 +164,18 @@ Scene :: struct {
 	snow:               Snow_Map,
 	depth:              gpu.Texture,
 	depth_size:         [2]int,
-	screen_depth:       gpu.Texture, // the same, as large as the window. Only when that is another size
+	screen_depth:       gpu.Texture, // depth at window resolution, only allocated if the render resolution differs
 	screen_size:        [2]int,
 }
 
-// Nothing to clean up on errors: destroying the device takes care of it.
+// No cleanup on failure, as destroying the device releases everything.
 scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format, models: ^Models) -> (scene: Scene, err: gpu.Error) {
 	scene.device = device
 
 	desc := gpu.Pipeline_Desc{
 		color_formats = {WORLD_FORMAT},
 		depth_format  = .D32_Float,
-		depth_compare = .Greater, // reversed-Z: greater is nearer
+		depth_compare = .Greater, // reversed-Z
 		depth_write   = true,
 	}
 
@@ -189,14 +189,14 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format, models: ^Mo
 
 	desc.shader          = #load("build/shaders/sky.spv", []u32)
 	desc.blend           = .None
-	desc.depth_compare   = .Equal // it has depth 0, the clear value, so only pixels where nothing was drawn
+	desc.depth_compare   = .Equal // the clear depth is 0, so this passes only for uncovered pixels
 	scene.sky_pipeline   = gpu.pipeline_create(device, desc) or_return
 
 	desc.shader          = #load("build/shaders/stars.spv", []u32)
 	desc.blend           = .Add
 	scene.stars_pipeline = gpu.pipeline_create(device, desc) or_return
 
-	scene.stars, scene.star_count = stars_create(device) or_return
+	scene_read_assets(&scene) or_return
 
 	tables := make([]Light_Tables, 1, context.temp_allocator)
 	sunlight_table(&tables[0].sun)
@@ -204,10 +204,6 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format, models: ^Mo
 	shadow_table(&tables[0].shadow)
 	scene.shadow_table = tables[0].shadow
 	scene.sunlight = gpu.buffer_create_from(device, tables) or_return
-
-	scene.colors = world_colors_create(device) or_return
-	scene.city_lights = world_lights_create(device) or_return
-	scene.moon = moon_create(device) or_return
 
 	scene.noise = noise_create(device) or_return
 	materials_create(&scene.materials, device, models) or_return
@@ -232,36 +228,53 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format, models: ^Mo
 	return
 }
 
-// What to draw in one frame.
+@(private="file")
+scene_read_assets :: proc(scene: ^Scene) -> gpu.Error {
+	scene.stars, scene.star_count = stars_create(scene.device) or_return
+	scene.colors      = world_colors_create(scene.device) or_return
+	scene.city_lights = world_lights_create(scene.device) or_return
+	scene.moon        = moon_create(scene.device) or_return
+	return nil
+}
+
+// Call when the assets change. The GPU must be idle.
+scene_reload_assets :: proc(scene: ^Scene) -> gpu.Error {
+	if scene.stars != {} { gpu.buffer_destroy(scene.device, scene.stars) }
+	for texture in ([]gpu.Texture{scene.colors, scene.city_lights, scene.moon}) { gpu.texture_destroy(scene.device, texture) }
+	scene.stars, scene.star_count = {}, 0
+	return scene_read_assets(scene)
+}
+
+// Per-frame scene parameters.
 Scene_View :: struct {
 	camera:            Camera,
 	plane:             ^Plane_Mesh,
-	plane_position:    [3]f64, // of the origin of its design
+	plane_position:    [3]f64, // origin of the design frame
 	plane_orientation: quaternion256,
 	time:              astronomy.Time,
-	hour:              f64, // what clocks say below the camera, from 0 to 24
+	hour:              f64, // local time below the camera, 0 to 24
 	graphics:          Graphics,
 	dt:                f64,  // s, since the last frame
-	jumped:            bool, // somewhere else, since the last frame
+	jumped:            bool, // discontinuous camera position
 	clouds:            Cloud_View,
 	sea:               Sea_State,
 	models:            ^Models,
-	model_version:     int, // see models_draw
+	model_version:     int, // LOD override, see models_draw
 	snow:              ^weather.Snow,
-	snow_shift:        f64, // m, how much higher it starts than that says
+	snow_shift:        f64, // m, offset of the snow line
 }
 
 scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scene_View) -> gpu.Error {
 	camera, plane := view.camera, view.plane
 
-	// Everything until `picture_draw` has this size, which can be less than that of the window.
+	// Render resolution for all passes up to `picture_draw`.
 	frame := screen
 	part  := RESOLUTIONS[view.graphics.resolution]
 	for &n in frame.size { n = max(int(math.round(f64(n) * part)), 1) }
 
 	if scene.depth_size != frame.size || scene.screen_size != screen.size {
 		if scene.depth != {} {
-			gpu.device_wait_idle(scene.device) // the previous frame may still be using it
+			gpu.device_wait_idle(scene.device) // the previous frame may still use it
 			gpu.texture_destroy(scene.device, scene.depth)
 			scene.depth = {}
 			if scene.screen_depth != {} { gpu.texture_destroy(scene.device, scene.screen_depth) }
@@ -316,7 +329,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	}
 
 	gpu.cmd_time(cmd, "Clouds")
-	from_space      := math.smoothstep(10_000.0, 45_000.0, earth.height(camera.position)) // there we see the air of half a planet, not just ours
+	from_space      := math.smoothstep(10_000.0, 45_000.0, earth.height(camera.position)) // transition from local to planetary atmospheric scattering
 	constants.haze   = f32(math.lerp(haze(view.clouds.weather.visibility), 1, from_space))
 	constants.beams  = f32(view.graphics.beams * (1 - from_space))
 	constants.clouds = clouds_prepare(&scene.clouds, frame, view.clouds, camera, view.jumped)
@@ -348,7 +361,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 
 	gpu.cmd_time(cmd, "Plane")
 	gpu.cmd_begin_rendering(cmd, frame.size,
-		{{texture = scene.picture.image, load_op = .Dont_Care}}, // terrain and sky cover everything
+		{{texture = scene.picture.image, load_op = .Dont_Care}}, // terrain and sky cover every pixel
 		gpu.Depth_Target{texture = scene.depth, load_op = .Clear, clear_depth = 0},
 	)
 
@@ -372,7 +385,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	gpu.cmd_time(cmd, "Runways")
 	airports_draw(&ground.airports, cmd, frame_address, camera)
 
-	// Not from space: there is nothing close enough.
+	// Skipped at high altitude, without near geometry.
 	if view.graphics.show_corners && view.graphics.corners > 0 && earth.height(camera.position) < 15_000 {
 		gpu.cmd_end_rendering(cmd)
 		gpu.cmd_time(cmd, "SSAO")
@@ -411,7 +424,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	gpu.cmd_time(cmd, "Clouds")
 	clouds_draw(&scene.clouds, frame, scene.picture.image, scene.depth, frame_address, real_camera)
 
-	// What is transparent comes last, as it mixes with what is behind it.
+	// Transparent passes last, as they blend with the background.
 	gpu.cmd_time(cmd, "Propeller")
 	gpu.cmd_begin_rendering(cmd, frame.size, {{texture = scene.picture.image, load_op = .Load}}, gpu.Depth_Target{texture = scene.depth, load_op = .Load})
 	plane_constants.vertices += gpu.Address(plane.solid * size_of(Plane_Vertex))
@@ -437,13 +450,13 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	return nil
 }
 
-// How much dust and droplets the air has, compared to our clearest day. `visibility` is how far you can see something dark, in m.
+// Aerosol density relative to the clearest preset. `visibility` is the meteorological range in m.
 haze :: proc(visibility: f64) -> f64 {
-	CONTRAST :: 3.9 // -ln(0.02): when only 2% is left, we don't see it anymore
+	CONTRAST :: 3.9 // -ln(0.02): Koschmieder relation with a contrast threshold of 2%
 	return max((CONTRAST / visibility - RAYLEIGH.g) / (MIE * 1.1), 1)
 }
 
-// The Moon in the shadow of the Earth, and how much of its light is missing here.
+// Lunar eclipse: position of the Moon relative to the shadow of the Earth, and its attenuation.
 lunar_eclipse :: proc(c: ^Frame_Constants, table: ^Shadow_Table, now: astronomy.Time) {
 	shadow, ok := astronomy.earth_shadow(now)
 	if !ok { return }
@@ -453,14 +466,14 @@ lunar_eclipse :: proc(c: ^Frame_Constants, table: ^Shadow_Table, now: astronomy.
 	average, brightest := moon_in_shadow(table, shadow)
 	c.moon_light *= f32(average)
 
-	// As in `frame_constants_make`, the Moon must match what eyes are used to. When moonlight goes, they adapt to the dark, up to a limit.
-	// And once all of the Moon is in the shadow, they adapt to what is left of its light.
+	// As in `frame_constants_make`, lunar radiance must be consistent with the exposure. As moonlight fades, adaptation increases up to its limit, and in
+	// totality it follows the residual illumination of the Moon.
 	night := math.smoothstep(0.02, -0.22, f64(linalg.dot(c.sun_direction, c.local_up)))
 	stops := min(-math.log2(average), 5.5) + math.log2(brightest)
 	c.moon_brightness *= f32(math.pow(2, -stops * night))
 }
 
-// Everything that needs the precision of f64 is calculated here, so that shaders only get small numbers.
+// All computations that require f64 are done here, so that shaders only receive values of small magnitude.
 frame_constants_make :: proc(camera: Camera, now: astronomy.Time, screen: [2]int) -> (c: Frame_Constants) {
 	aspect   := aspect_ratio(screen)
 	axes     := camera_axes(camera)
@@ -479,7 +492,7 @@ frame_constants_make :: proc(camera: Camera, now: astronomy.Time, screen: [2]int
 	c.screen_size   = {f32(screen.x), f32(screen.y)}
 	c.screen_height = f32(screen.y)
 
-	// Space stretched along the Earth's axis until the Earth is a sphere. See atmosphere.slang.
+	// Space scaled along the polar axis, so that the ellipsoid becomes a sphere. See atmosphere.slang.
 	stretched := camera.position * [3]f64{1, 1, earth.EQUATOR_RADIUS / earth.POLE_RADIUS}
 	radius    := linalg.length(stretched)
 	c.stretched_up     = vec3_f32(stretched / radius)
@@ -512,12 +525,11 @@ frame_constants_make :: proc(camera: Camera, now: astronomy.Time, screen: [2]int
 	c.moon_direction = vec3_f32(moon)
 	c.moon_size      = f32(min(astronomy.MOON_RADIUS / moon_distance, 1))
 	c.moon_rotation  = quaternion_f32(conj(astronomy.moon_orientation(now)))
-	// Really it's always equally bright. But at night, eyes adapt to the Moon and to the landscape at the same time, each in its own
-	// part of the image. Ours adapt to everything at once, so the Moon would become a white spot.
+	// The luminance of the lunar surface is constant in reality. The eye adapts locally to the Moon and the landscape, but global exposure would
+	// saturate the lunar disk at night.
 	night := math.smoothstep(0.02, -0.22, linalg.dot(sun, here.up))
 	c.moon_brightness = f32(1.2 * math.pow(2, -11 * night))
-	// The half that faces the Sun is lit, and we see more of it the further the two are apart in the sky. A half Moon only gives
-	// about a tenth of the light of a full one, as the shadows of its mountains and rocks are longer.
+	// Phase function of the Moon. A half Moon has only about a tenth of the illuminance of a full Moon, due to shadowing by the surface relief.
 	full        := (1 - linalg.dot(sun, moon)) / 2
 	c.moon_light = f32(MOONLIGHT * full * full * full)
 
@@ -531,16 +543,16 @@ frame_constants_make :: proc(camera: Camera, now: astronomy.Time, screen: [2]int
 }
 
 noise_create :: proc(device: ^gpu.Device) -> (gpu.Texture, gpu.Error) {
-	state := rand.create(1) // the same patches every time
+	state := rand.create(1) // fixed seed, for deterministic patches
 	context.random_generator = rand.default_random_generator(&state)
 	numbers := make([]u8, NOISE_SIZE * NOISE_SIZE * NOISE_SIZE, context.temp_allocator)
 	_ = rand.read(numbers)
 	return gpu.texture_create(device, {size = NOISE_SIZE, depth = NOISE_SIZE, format = .R8_Unorm, pixels = numbers})
 }
 
-// Every star visible to the naked eye. Made by tools/stars.
+// All stars visible to the naked eye. Generated by tools/stars.
 stars_create :: proc(device: ^gpu.Device) -> (buffer: gpu.Buffer, count: int, err: gpu.Error) {
-	bytes, ok := asset_read("sky/stars.bin", "the sky has no stars", context.temp_allocator)
+	bytes, ok := asset_read("sky/stars.bin", "stars disabled", context.temp_allocator)
 	count = len(bytes) / size_of(Star)
 	if !ok || count == 0 { return {}, 0, nil }
 	buffer = gpu.buffer_create(device, count * size_of(Star)) or_return
@@ -548,45 +560,45 @@ stars_create :: proc(device: ^gpu.Device) -> (buffer: gpu.Buffer, count: int, er
 	return
 }
 
-// Made by `build/terrain world`.
+// Generated by `fsim terrain world`.
 world_colors_create :: proc(device: ^gpu.Device) -> (gpu.Texture, gpu.Error) {
-	compressed, ok := asset_read("earth/world_colors.bin", "all land has the same color", context.temp_allocator)
+	compressed, ok := asset_read("earth/world_colors.bin", "using a uniform land albedo", context.temp_allocator)
 	if ok {
 		blocks, err := terrain.world_colors_decompress(compressed)
 		defer delete(blocks)
 		if err == nil { return gpu.texture_create(device, {size = terrain.WORLD_COLORS_SIZE, format = .BC1_Srgb, pixels = blocks, mipmaps = terrain.WORLD_COLORS_MIPS}) }
-		log.errorf("data/earth/world_colors.bin is broken: %v", err)
+		log.errorf("data/earth/world_colors.bin is corrupt: %v", err)
 	}
-	green := [8]u8{0xA6, 0x4A, 0xA6, 0x4A, 0, 0, 0, 0} // 4 x 4 pixels
+	green := [8]u8{0xA6, 0x4A, 0xA6, 0x4A, 0, 0, 0, 0} // one BC block
 	return gpu.texture_create(device, {size = 4, format = .BC1_Srgb, pixels = green[:]})
 }
 
-// Made by `build/terrain lights`.
+// Generated by `fsim terrain lights`.
 world_lights_create :: proc(device: ^gpu.Device) -> (gpu.Texture, gpu.Error) {
-	compressed, ok := asset_read("earth/world_lights.bin", "cities don't light up the sky", context.temp_allocator)
+	compressed, ok := asset_read("earth/world_lights.bin", "night sky glow disabled", context.temp_allocator)
 	if ok {
 		blocks, err := terrain.world_lights_decompress(compressed)
 		defer delete(blocks)
 		if err == nil { return gpu.texture_create(device, {size = terrain.WORLD_LIGHTS_SIZE, format = .BC1_Srgb, pixels = blocks, mipmaps = terrain.WORLD_LIGHTS_MIPS}) }
-		log.errorf("data/earth/world_lights.bin is broken: %v", err)
+		log.errorf("data/earth/world_lights.bin is corrupt: %v", err)
 	}
 	black: [8]u8
 	return gpu.texture_create(device, {size = 4, format = .BC1_Srgb, pixels = black[:]})
 }
 
-// The colors of the Moon, from photos by the Lunar Reconnaissance Orbiter. By NASA's Scientific Visualization Studio.
+// Lunar albedo from Lunar Reconnaissance Orbiter imagery, by NASA's Scientific Visualization Studio.
 moon_create :: proc(device: ^gpu.Device) -> (texture: gpu.Texture, err: gpu.Error) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	grey := [4]u8{140, 140, 140, 255}
-	bytes, ok := asset_read("sky/moon.jpg", "the Moon is grey", context.temp_allocator)
+	bytes, ok := asset_read("sky/moon.jpg", "using a uniform lunar albedo", context.temp_allocator)
 	if !ok { return gpu.texture_create(device, {size = 1, format = .RGBA8_Srgb, pixels = grey[:]}) }
 	image, image_err := jpeg.load_from_bytes(bytes, {.alpha_add_if_missing}, context.temp_allocator)
 	if image_err != nil || image.channels != 4 || image.depth != 8 {
-		log.errorf("data/sky/moon.jpg is broken: %v", image_err)
+		log.errorf("data/sky/moon.jpg is corrupt: %v", image_err)
 		return gpu.texture_create(device, {size = 1, format = .RGBA8_Srgb, pixels = grey[:]})
 	}
 
-	// The Moon is so small in the sky that it needs mipmaps: each pixel is the average of 4 in the one before.
+	// Mipmaps by box filtering, as the Moon is heavily minified.
 	pixels := make([dynamic][4]u8, context.temp_allocator)
 	append(&pixels, ..slice.reinterpret([][4]u8, image.pixels[:]))
 	size, start, mipmaps := [2]int{image.width, image.height}, 0, 1
@@ -614,7 +626,7 @@ moon_create :: proc(device: ^gpu.Device) -> (texture: gpu.Texture, err: gpu.Erro
 	})
 }
 
-// Draws over all of these textures, without looking at what is in them. The shader decides what to draw where.
+// Full-screen pass that discards the previous contents of these targets.
 draw_full_screen :: proc(cmd: ^gpu.Command_Buffer, pipeline: gpu.Pipeline, constants: ^$T, size: [2]int, textures: ..gpu.Texture) {
 	targets: [4]gpu.Color_Target
 	for t, i in textures { targets[i] = {texture = t, load_op = .Dont_Care} }
@@ -626,8 +638,8 @@ draw_full_screen :: proc(cmd: ^gpu.Command_Buffer, pipeline: gpu.Pipeline, const
 }
 
 /*
-The corners of the triangles that fill a grid from `low` to `high`, where each row of the grid has `stride` vertices. It goes
-in narrow strips, so that the GPU still remembers the vertices of the row before, and doesn't have to calculate them again.
+Index buffer of a grid from `low` to `high`, with `stride` vertices per row. Emitted in narrow strips, for reuse in the post-transform vertex
+cache.
 */
 append_grid :: proc(indices: ^[dynamic]u32, stride: int, low, high: [2]int, step := 1) {
 	STRIP :: 16

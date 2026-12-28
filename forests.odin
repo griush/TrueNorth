@@ -10,9 +10,8 @@ import "terrain"
 import "vegetation"
 
 /*
-Trees where the map says that there is forest, explained in shaders/forest.slang. The graphics card does nearly everything. Here we decide which
-parts of the ground it has to look at, which species grow there, and make images of them for when they are far away. Only the species that
-grow around here are in memory.
+GPU-driven forests, placed on the forest land cover class, see shaders/forest.slang. The CPU selects candidate terrain blocks, evaluates which
+species occur in the region, streams their models, and bakes their impostors.
 */
 Forest_Renderer :: struct {
 	device:           ^gpu.Device,
@@ -26,61 +25,61 @@ Forest_Renderer :: struct {
 	bake_depth:       gpu.Texture,
 
 	kinds:            [dynamic]Tree_Kind,
-	plants:           []u8, // the text of `areas`
-	areas:            []vegetation.Area, // which plants grow where, see package vegetation
+	plants:           []u8, // backing storage of `areas`
+	areas:            []vegetation.Area, // species distribution, see package vegetation
 
-	trees:            gpu.Buffer, // Tree, all lists
-	lights:           gpu.Buffer, // Tree_Light, for those that we see
-	counts:           gpu.Buffer, // how long they are
+	trees:            gpu.Buffer, // Tree, for all lists
+	lights:           gpu.Buffer, // Tree_Light, for the visible trees
+	counts:           gpu.Buffer, // length of each list
 	commands:         gpu.Buffer, // gpu.Indirect_Draw
 	square:           gpu.Buffer, // indices
 	buffers:          [gpu.FRAMES_IN_FLIGHT]gpu.Buffer, // Forest_Memory
 
-	drawn:            bool, // there is something to draw in this frame
+	drawn:            bool, // there are draws in this frame
 }
 
 Tree_Kind :: struct {
-	model:         int, // in Models
+	model:         int, // index into Models
 	last_used:     f64,
 	has_images:    bool,
-	drawn:         bool, // in this frame. Then its model and images are in memory.
+	drawn:         bool, // used in this frame, so its model and impostors must be resident
 	shape:         Tree_Shape,
-	color, normal: gpu.Texture, // images from all sides
+	color, normal: gpu.Texture, // octahedral impostor atlas
 }
 
 /*
-How far away things change, in meters. The simplest model has as many triangles as fit in its pixels, and after it an image looks the same.
+LOD distances in meters. The coarsest mesh has about as many triangles as covered pixels, and beyond it an impostor is indistinguishable.
 
-All trees up to FOREST_ALL. From there on the number of trees stays the same in each part of the screen: at twice the distance it's half of them.
+Full density up to FOREST_ALL. Beyond it the screen-space density is constant: the fraction of trees halves with each doubling of the distance.
 */
 @(rodata)
 FOREST_VERSIONS  := [3]f64{35, 80, 170}
 FOREST_ALL       :: 700.0
 FOREST_REACH     :: 4000.0
 
-TREE_SHADOWS      :: 2      // they are only in the first maps of near_shadows.odin
-TREE_SHADOW_DEPTH :: 3000.0 // m, along the light. As in forest.slang.
+TREE_SHADOWS      :: 2      // only in the nearest cascades of near_shadows.odin
+TREE_SHADOW_DEPTH :: 3000.0 // m, along the light direction. Must match forest.slang.
 
-// As in trees.slang and forest.slang.
+// Must match trees.slang and forest.slang.
 @(private="file") VIEWS          :: 8
 @(private="file") VIEW_PIXELS    :: 128
 @(private="file") VIEW_MIPMAPS   :: 5
 @(private="file") IMAGES_SIZE    :: [2]int{VIEWS * VIEW_PIXELS, VIEWS * VIEW_PIXELS}
 @(private="file") VERSIONS       :: 3
 MAX_KINDS                         :: 16
-@(private="file") MAX_AREAS      :: 12
+@(private="file") MAX_AREAS      :: 24
 @(private="file") IMPOSTORS      :: MAX_KINDS * VERSIONS
 @(private="file") SHADOWS        :: IMPOSTORS + 1
 @(private="file") LISTS          :: SHADOWS + 2
-@(private="file") GROUPS         :: (BLOCK_QUADS * 3 / 8) * (BLOCK_QUADS * 3 / 8) // for each block
+@(private="file") GROUPS         :: (BLOCK_QUADS * 3 / 8) * (BLOCK_QUADS * 3 / 8) // per block
 @(private="file") MAX_BLOCKS     :: 512
 @(private="file") MAX_RUNWAYS    :: 32
 @(private="file") MAX_COMMANDS   :: 256
-@(private="file") MOST_NEAR      :: 4096 // trees, of each version of each model
+@(private="file") MOST_NEAR      :: 4096 // trees, per LOD of each model
 @(private="file") MOST_IMPOSTORS :: 200_000
 @(private="file") MOST_SHADOWS   :: [2]int{64_000, 150_000}
 
-// From here on: must match the structs with these names in the shaders.
+// From here on, must match the structs of the same name in the shaders.
 Tree :: struct {
 	position: [3]f32,
 	turned:   f32,
@@ -145,7 +144,7 @@ Forest_Data :: struct {
 	new_shadows:   u32,
 	model_count:   u32,
 	area_count:    u32,
-	ready:         u32, // a bit for each model
+	ready:         u32, // bitmask of resident models
 	areas:         [MAX_AREAS]Forest_Area,
 	lists:         [LISTS]struct { first, capacity: u32 },
 }
@@ -207,10 +206,7 @@ forests_create :: proc(f: ^Forest_Renderer, device: ^gpu.Device, models: ^Models
 	}) or_return
 	f.bake_depth = gpu.texture_create(device, {size = IMAGES_SIZE, format = .D32_Float}) or_return
 
-	wrong_line: int
-	f.plants, _ = asset_read("earth/plants.txt", "all trees grow everywhere")
-	f.areas, wrong_line = vegetation.parse(string(f.plants))
-	if wrong_line != 0 { log.errorf("data/earth/plants.txt has a mistake in line %d, so all trees grow everywhere", wrong_line) }
+	forests_read_plants(f)
 	forests_find(f, models)
 
 	total := IMPOSTORS * MOST_NEAR + MOST_IMPOSTORS
@@ -224,7 +220,17 @@ forests_create :: proc(f: ^Forest_Renderer, device: ^gpu.Device, models: ^Models
 	return nil
 }
 
-// Which models are trees. Again when the packs change, and then the graphics card must be done with the old ones.
+// Call again when the file changes.
+forests_read_plants :: proc(f: ^Forest_Renderer) {
+	delete(f.areas)
+	delete(f.plants)
+	wrong_line: int
+	f.plants, _ = asset_read("earth/plants.txt", "species distribution disabled")
+	f.areas, wrong_line = vegetation.parse(string(f.plants))
+	if wrong_line != 0 { log.errorf("Syntax error in data/earth/plants.txt, line %d: species distribution disabled", wrong_line) }
+}
+
+// Collects the tree models. Call again when the packs change. The GPU must no longer use the previous ones.
 forests_find :: proc(f: ^Forest_Renderer, models: ^Models) {
 	for kind in f.kinds {
 		if !kind.has_images { continue }
@@ -235,12 +241,12 @@ forests_find :: proc(f: ^Forest_Renderer, models: ^Models) {
 	for model, i in models.list {
 		if !vegetation.has_tag(model.tags, "tree") { continue }
 		if len(f.kinds) == MAX_KINDS {
-			log.warnf("Forests can't have more than %d models of trees", MAX_KINDS)
+			log.warnf("Forests support at most %d tree models", MAX_KINDS)
 			break
 		}
 		append(&f.kinds, Tree_Kind{model = i})
 	}
-	if len(f.kinds) == 0 { log.warn("There are no trees, as no model in data/packs has that tag") }
+	if len(f.kinds) == 0 { log.warn("Forests disabled: no model in data/packs has the tag \"tree\"") }
 }
 
 forests_destroy :: proc(f: ^Forest_Renderer) {
@@ -249,7 +255,7 @@ forests_destroy :: proc(f: ^Forest_Renderer) {
 	delete(f.plants)
 }
 
-// What can grow around here. The heights are up to the shader, as mountains are high enough to have more than one climate.
+// Species candidates at the camera. Elevation limits are evaluated in the shader, as mountains span several climate zones.
 @(private="file")
 forest_areas :: proc(f: ^Forest_Renderer, models: ^Models, data: ^Forest_Data, at: earth.Location) {
 	data.model_count = u32(len(f.kinds))
@@ -267,10 +273,10 @@ forest_areas :: proc(f: ^Forest_Renderer, models: ^Models, data: ^Forest_Data, a
 	}
 }
 
-// Which trees can be somewhere around here, as bits.
+// Bitmask of the species that occur at any elevation here.
 @(private="file")
 forest_wanted :: proc(data: ^Forest_Data) -> (wanted: u32) {
-	STEP, HIGHEST :: 100, 4500 // m. Nowhere on Earth are there forests higher up.
+	STEP, HIGHEST :: 100, 4500 // m. Above any tree line on Earth.
 	for height := f32(0); height <= HIGHEST; height += STEP {
 		in_forest: u32
 		for &area in data.areas[:data.area_count] {
@@ -281,12 +287,12 @@ forest_wanted :: proc(data: ^Forest_Data) -> (wanted: u32) {
 				if !area.town && height >= area.low && height <= area.high { in_forest |= 1 << uint(i) }
 			}
 		}
-		if in_forest == 0 { return 1 << data.model_count - 1 } // in a forest where nothing fits, the shader takes any of them
+		if in_forest == 0 { return 1 << data.model_count - 1 } // without a matching species, the shader selects from all of them
 	}
 	return
 }
 
-// Gets the trees that we need into memory, and the others out of it. Until one is there, the shader leaves its places empty.
+// Streams tree models in and out. The shader leaves placements of non-resident models empty.
 @(private="file")
 forest_load :: proc(f: ^Forest_Renderer, models: ^Models, cmd: ^gpu.Command_Buffer, wanted: u32, memory: ^Forest_Memory, shapes: gpu.Address) -> (ready: u32) {
 	baked := false
@@ -303,10 +309,10 @@ forest_load :: proc(f: ^Forest_Renderer, models: ^Models, cmd: ^gpu.Command_Buff
 		kind.last_used = models.now
 		if model_use(models, kind.model) != .Ready { continue }
 		if !kind.has_images {
-			if baked { continue } // one per frame, as it takes a while
+			if baked { continue } // one per frame, to limit the frame time
 			baked = true
 			if err := forest_images_create(f, &kind, models.list[kind.model]); err != nil {
-				log.errorf("Cannot make the images of %s: %v", models.list[kind.model].name, err)
+				log.errorf("Cannot bake impostors for %s: %v", models.list[kind.model].name, err)
 				models.list[kind.model].state = .Failed
 				continue
 			}
@@ -339,7 +345,7 @@ forest_images_create :: proc(f: ^Forest_Renderer, kind: ^Tree_Kind, model: Model
 	return
 }
 
-// Makes the lists of trees, for `forests_draw_shadow` and `forests_draw`.
+// Generates the instance lists for `forests_draw_shadow` and `forests_draw`.
 forests_update :: proc(
 	f: ^Forest_Renderer, models: ^Models, ground: ^Ground, frame: gpu.Frame, frame_address: gpu.Address,
 	camera: Camera, shadows: ^Near_Shadow_Maps, reach: f64,
@@ -357,31 +363,30 @@ forests_update :: proc(
 	location  := earth.location(camera.position)
 	for i in shadows.redraw { if i < TREE_SHADOWS { data.new_shadows |= 1 << uint(i) } }
 
-	// Which parts of the ground?
+	// Candidate blocks.
 	blocks := 0
 	planes := view_planes(camera, aspect_ratio(frame.size))
 	draws: for draw in ground.draws {
-		// Tiles with more detail only say how high the ground is, and the larger tile that they are a part of where the trees are: then
-		// trees stay the same when we get closer.
+		// Refined tiles only provide terrain height. Placement is seeded by the ancestor tile, so that trees are stable across LOD changes.
 		drawn := ground.slots[draw.slot].tile
 		if drawn.level < UNIT_LEVEL || draw.distance - ground.slots[draw.slot].quadrants[draw.quadrant].radius > max(reach, TREE_SHADOW_DEPTH * 1.5) { continue }
 		levels := uint(drawn.level - UNIT_LEVEL)
-		size   := 1 << levels // of a quad of the larger one, in quads of `drawn`
+		size   := 1 << levels // scale between quads of the ancestor and of `drawn`
 		tile   := terrain.Tile{drawn.face, UNIT_LEVEL, drawn.x >> levels, drawn.y >> levels}
-		slot   := &ground.slots[ground.loaded[tile] or_continue] // always there, as we came from it
+		slot   := &ground.slots[ground.loaded[tile] or_continue] // always resident, as the traversal passed through it
 		drawn_corner := [2]int{int(drawn.x), int(drawn.y)} * terrain.QUADS - [2]int{int(tile.x), int(tile.y)} * terrain.QUADS * size
 		part         := drawn_corner + [2]int{draw.quadrant % 2, draw.quadrant / 2} * QUADRANT_QUADS
 		for i in 0..<4 * QUADRANT_BLOCKS {
 			corner := block_corner(i)
 			inside := corner * size - part
 			if inside.x < 0 || inside.y < 0 || inside.x >= QUADRANT_QUADS || inside.y >= QUADRANT_QUADS { continue }
-			TALLEST :: 25 // m, as these are only around the ground
+			TALLEST :: 25 // m, margin for the block bounds
 			around := slot.blocks[i]
 			around.radius += TALLEST
 			needed := linalg.distance(around.center, camera.position) - around.radius < reach && visible(around, camera.position, planes)
 			for s in shadows.redraw { needed ||= s < TREE_SHADOWS && near_shadows_reach(shadows, s, around, TREE_SHADOW_DEPTH) }
 			if !needed { continue }
-			if blocks == MAX_BLOCKS { break draws } // the closest ones come first
+			if blocks == MAX_BLOCKS { break draws } // draws are sorted front to back
 			memory.blocks[blocks] = {
 				tile   = tile_address(ground, ground.loaded[tile]),
 				center = vec3_f32(slot.center - camera.position),
@@ -403,7 +408,7 @@ forests_update :: proc(
 	f.drawn = true
 
 	for r in ground.airports.runways {
-		FREE :: [2]f64{250, 50} // m, next to the ends and the sides: planes fly low there
+		FREE :: [2]f64{250, 50} // m, obstacle clearance beyond the ends and sides of the runway
 		if data.runway_count == MAX_RUNWAYS { break }
 		if linalg.distance(r.center, camera.position) > max(reach, TREE_SHADOW_DEPTH * 1.5) + r.shape.length { continue }
 		memory.runways[data.runway_count] = {
@@ -435,7 +440,7 @@ forests_update :: proc(
 		first += capacity
 	}
 
-	// First the squares, and then everything of the models, in the same order as `forests_draw`.
+	// Quads first, then the meshes, in the draw order of `forests_draw`.
 	add :: proc(memory: ^Forest_Memory, data: ^Forest_Data, list, first_index, index_count: int) {
 		memory.drafts[data.command_count]      = {index_count = u32(index_count), first_index = u32(first_index)}
 		memory.draft_lists[data.command_count] = u32(list)
@@ -462,7 +467,7 @@ forests_update :: proc(
 	gpu.cmd_dispatch(cmd, {(int(data.command_count) + 63) / 64, 1, 1})
 }
 
-// To one of the maps of near_shadows.odin.
+// Renders to one of the cascades of near_shadows.odin.
 forests_draw_shadow :: proc(f: ^Forest_Renderer, cmd: ^gpu.Command_Buffer, frame, index: int) {
 	if !f.drawn { return }
 	constants := Forest_Constants{data = gpu.buffer_address(f.device, f.buffers[frame]), shadow = u32(index)}
@@ -507,7 +512,7 @@ forests_draw :: proc(f: ^Forest_Renderer, models: ^Models, cmd: ^gpu.Command_Buf
 	gpu.cmd_draw_indexed_indirect(cmd, f.square, f.commands, 0)
 }
 
-// A tree from all directions, next to each other in one texture. Only once, as they never change.
+// Bakes the impostor atlas of a tree. Done once per model.
 @(private="file")
 forest_images_draw :: proc(f: ^Forest_Renderer, models: ^Models, cmd: ^gpu.Command_Buffer, kind: Tree_Kind, shape: gpu.Address) {
 	model := models.list[kind.model]

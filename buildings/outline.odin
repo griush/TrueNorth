@@ -1,5 +1,6 @@
 /*
-Outlines of buildings: a "ring" is a list of corners, where the last one is connected to the first. Everything here is flat, in any unit.
+Building footprints. A ring is a closed polygon, given as a list of vertices with an implicit closing edge. All operations are planar and
+unit-independent.
 */
 package buildings
 
@@ -8,15 +9,15 @@ import "core:math/linalg"
 
 Point :: [2]f64
 
-// Positive if the corners go around it to the left, and negative if they go to the right.
+// Signed area: positive if counterclockwise.
 area :: proc(ring: []Point) -> (sum: f64) {
 	if len(ring) == 0 { return }
-	// Relative to a corner, as far away from 0 the numbers would be too large to be exact.
+	// Relative to a vertex, to avoid cancellation at large coordinates.
 	for p, i in ring { sum += linalg.cross(p - ring[0], ring[(i + 1) % len(ring)] - ring[0]) / 2 }
 	return
 }
 
-// The place where it would balance on a needle. For an L or U shape, that can be outside of it.
+// Centroid. Can be outside of concave shapes.
 center :: proc(ring: []Point) -> Point {
 	sum: Point
 	size := area(ring)
@@ -28,7 +29,7 @@ center :: proc(ring: []Point) -> Point {
 	return ring[0] + sum / size
 }
 
-// A line from the point to the right crosses the outline an odd number of times if it starts inside.
+// Even-odd rule with a horizontal ray.
 inside :: proc(ring: []Point, at: Point) -> (result: bool) {
 	for p, i in ring {
 		q := ring[(i + 1) % len(ring)]
@@ -37,7 +38,7 @@ inside :: proc(ring: []Point, at: Point) -> (result: bool) {
 	return
 }
 
-// Its center, or if that is outside, the middle of the widest part at half its height.
+// The centroid if it is inside, or the midpoint of the widest interior span at mid-height.
 point_inside :: proc(ring: []Point) -> Point {
 	middle := center(ring)
 	if inside(ring, middle) { return middle }
@@ -50,7 +51,7 @@ point_inside :: proc(ring: []Point) -> Point {
 	}
 	widest := 0.0
 	for a in crossings {
-		// The next one to the right.
+		// Next crossing to the right.
 		b := math.inf_f64(1)
 		for c in crossings { if c > a { b = min(b, c) } }
 		at := Point{(a + b) / 2, y}
@@ -66,15 +67,14 @@ bounds :: proc(ring: []Point) -> (low, high: Point) {
 }
 
 /*
-Leaves out corners that nobody would miss: afterwards, all of them are at most `tolerance` away from the new outline. This is the same
-Douglas-Peucker as for roads: keep the corner that is furthest from a straight line, and then do the same for the parts on both sides of it.
+Douglas-Peucker simplification: the result deviates from the original by at most `tolerance`.
 
-It returns nil if nothing is left, which happens to buildings that are about as small as the tolerance.
+Returns nil if the result is degenerate, which occurs for buildings near the size of the tolerance.
 */
 @(require_results)
 simplify :: proc(ring: []Point, tolerance: f64, allocator := context.allocator) -> []Point {
 	if len(ring) < 3 { return nil }
-	// Start with two corners that are far apart, as those are surely real ones.
+	// Initialized with two distant vertices.
 	furthest :: proc(ring: []Point, from: Point) -> (index: int) {
 		for p, i in ring { if linalg.distance(p, from) > linalg.distance(ring[index], from) { index = i } }
 		return
@@ -83,7 +83,7 @@ simplify :: proc(ring: []Point, tolerance: f64, allocator := context.allocator) 
 	b := furthest(ring, ring[a])
 	if a == b { return nil }
 
-	split :: proc(ring: []Point, first, last: int, tolerance: f64, keep: []bool) { // `last` can be past the end, and starts again there
+	split :: proc(ring: []Point, first, last: int, tolerance: f64, keep: []bool) { // `last` can exceed the length, and wraps around
 		n := len(ring)
 		from, to := ring[first % n], ring[last % n]
 		step     := to - from

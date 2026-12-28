@@ -1,15 +1,17 @@
 package fsim
 
+import "asset_manager"
 import "core:fmt"
 import "core:log"
 import "core:math"
 import "core:math/linalg"
-@(require) import "core:os" // only for the log of a bundle on Windows
+import "core:os"
 @(require) import "core:mem" // only used in debug builds
 import "core:time"
 import "earth"
 import "flight"
 import "folders"
+import "generator"
 import "weather"
 import "forge:debug_draw"
 import "forge:debug_ui"
@@ -19,7 +21,7 @@ import "forge:platform"
 
 FSIM_VERSION :: "0.1.0"
 
-Panel :: enum { Flight, World, Performance, Controls, Graphics, Airports, Models }
+Panel :: enum { Flight, World, Performance, Controls, Graphics, Airports, Models, Assets }
 
 @(rodata)
 PANEL_KEYS := [Panel]platform.Key{
@@ -30,9 +32,10 @@ PANEL_KEYS := [Panel]platform.Key{
 	.Graphics    = .F5,
 	.Airports    = .F6,
 	.Models      = .F7,
+	.Assets      = .F8,
 }
 
-// For keyboards where some of those keys do something else.
+// Alternatives for keyboards that reserve some function keys.
 @(rodata)
 PANEL_NUMBERS := [Panel]platform.Key{
 	.Flight      = .Num_1,
@@ -42,12 +45,13 @@ PANEL_NUMBERS := [Panel]platform.Key{
 	.Graphics    = .Num_5,
 	.Airports    = .Num_6,
 	.Models      = .Num_7,
+	.Assets      = .Num_8,
 }
 
-// Set by the build when it makes a bundle, for players.
+// Set by the build for release bundles.
 BUNDLE :: #config(BUNDLE, false)
 
-// A bundle on Windows has no console to write to, so there the log is a file next to the game.
+// Windows bundles have no console, so the log is written to a file in the bundle.
 @(private="file") LOG_TO_FILE :: BUNDLE && ODIN_OS == .Windows
 
 @(private="file")
@@ -56,7 +60,7 @@ logger_create :: proc() -> log.Logger {
 	when LOG_TO_FILE {
 		folder, _ := os.get_executable_directory(context.temp_allocator)
 		file, err := os.create(fmt.tprintf("%s/log.txt", folder))
-		if err != nil { return log.nil_logger() } // such as in a folder that we can't write to
+		if err != nil { return log.nil_logger() } // for example without write permission
 		return log.create_file_logger(file, level)
 	} else {
 		return log.create_console_logger(level)
@@ -72,11 +76,39 @@ logger_destroy :: proc(logger: log.Logger) {
 	}
 }
 
+USAGE :: `Open source flight simulator.
+
+	fsim             Starts the simulator.
+	fsim terrain     Generates detailed terrain from online data sources.
+	fsim assets      Installs, updates and removes assets.
+
+Run "fsim terrain" without arguments for its usage, and "fsim assets help" for that of the assets.
+`
+
 main :: proc() {
+	// Commands are dispatched before any initialization of the game, and without the tracking allocator, which is slow.
+	if len(os.args) > 1 {
+		console_attach()
+		ok: bool
+		switch os.args[1] {
+		case "terrain": ok = generator.command(os.args[2:])
+		case "assets":  ok = asset_manager.command(os.args[2:])
+		case "help", "--help", "-h":
+			fmt.print(USAGE)
+			ok = true
+		case "version", "--version":
+			fmt.println("fsim", FSIM_VERSION)
+			ok = true
+		case:
+			fmt.eprintfln("Unknown command %q.\n\n%s", os.args[1], USAGE)
+		}
+		os.exit(0 if ok else 1)
+	}
+
 	context.logger = logger_create()
 	defer logger_destroy(context.logger)
 
-	// Report leaks and bad frees in debug builds.
+	// Report leaks and invalid frees in debug builds.
 	when ODIN_DEBUG {
 		tracking: mem.Tracking_Allocator
 		mem.tracking_allocator_init(&tracking, context.allocator)
@@ -91,7 +123,7 @@ main :: proc() {
 
 	log.info("fsim", FSIM_VERSION)
 	if !run() {
-		log.fatal("fsim cannot continue, see the errors above")
+		log.fatal("Fatal error, see the log above")
 	}
 }
 
@@ -122,7 +154,7 @@ run :: proc() -> (ok: bool) {
 draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 	device := gpu.device_create({
 		app_name   = "fsim",
-		required   = {.Compressed_Textures, .Sharp_Textures}, // the colors of the Earth, and the waves
+		required   = {.Compressed_Textures, .Sharp_Textures}, // satellite colors and wave spectra
 		validation = ODIN_DEBUG,
 		power      = .Fast,
 	}) or_return
@@ -167,6 +199,10 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		gpu.device_wait_idle(device)
 		debug_draw.destroy(lines)
 	}
+	maker := new(Terrain_Generator)
+	defer { terrain_generator_destroy(maker); free(maker) }
+	manager: Asset_Manager
+	defer asset_manager_destroy(&manager)
 	force_view := Force_View{size = 8}
 	weather_view := new(Weather_View)
 	weather_view.spacing = 100
@@ -178,15 +214,15 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 	clock := clock_create()
 	defer clock_destroy(&clock)
 
-	plane_look := new(Plane_Mesh) // too large for the stack
+	plane_look := new(Plane_Mesh) // exceeds the stack
 	defer free(plane_look)
-	wake := new(flight.Wake) // this too
+	wake := new(flight.Wake) // likewise
 	defer free(wake)
 	propeller_angle: f64
 
-	panels: bit_set[Panel] // that are open
+	panels: bit_set[Panel] // visible panels
 	performance: Performance
-	waited: f64 // how long the CPU did nothing in the last frame, because of the screen or the GPU
+	waited: f64 // CPU idle time in the last frame, in vsync or on GPU fences
 
 	controls := controls_create()
 	defer input.destroy(controls)
@@ -216,7 +252,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 				gpu.swapchain_resize(swapchain, e.size)
 			}
 		}
-		binding := controls.listening.stage != .No // the next key is for that
+		binding := controls.listening.stage != .No // the next key press is captured for a binding
 		if platform.key_pressed(window, .Escape) {
 			if !binding { break }
 			input.listen_cancel(controls)
@@ -228,20 +264,24 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		}
 
 		pack_editor_update(editor, &models, &scene)
+		world := World{device, &sim, &scene, &ground, &models, &clock, &road_view, &building_view}
+		asset_manager_update(&manager, world, editor) or_return
+		if terrain_generator_update(maker) { world_reload_ground(world) or_return }
 
 		_ = debug_ui.begin(ui, window)
 		if .Flight      in panels { flight_panel(ui, &sim, &ground, &force_view) }
-		if .World       in panels { world_panel(ui, &sim, &ground, weather_view, &road_view, &building_view, &clock) }
+		if .World       in panels { world_panel(ui, &sim, &ground, weather_view, &road_view, &building_view, &clock, maker) }
 		if .Performance in panels { performance_panel(ui, performance) }
 		if .Controls    in panels { controls_panel(ui, controls) }
 		if .Graphics    in panels { graphics_panel(ui, &graphics) }
 		if .Airports    in panels { airports_panel(ui, &sim, &ground.airports) }
 		if .Models      in panels { models_panel(ui, &sim, &ground, &models, &scene.forests, editor) }
+		if .Assets      in panels { asset_manager_window(ui, &manager, editor) }
 		debug_ui.end(ui)
 		camera.fov_y = math.to_radians(graphics.field_of_view)
 		typing := debug_ui.wants_keyboard(ui)
 
-		// The keyboard flies either the camera or the plane, but a joystick always flies the plane.
+		// The keyboard controls either the camera or the aircraft. Joysticks always control the aircraft.
 		no_keys: bit_set[Action]
 		if free_camera { no_keys = FLIGHT_ACTIONS }
 		if typing      { no_keys = ~{} }
@@ -254,23 +294,23 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		}
 
 		if last_start == sim.starts { sim.controls = flight_controls(controls, sim.controls) }
-		simulation_advance(&sim, &ground, dt)
+		simulation_advance(&sim, &ground, world_time(&ground, dt))
 		plane := simulation_blend(sim)
 
 		jumped := last_start != sim.starts
 		if jumped {
-			// We jumped somewhere else, so go there too, and don't swing around from the old direction.
+			// After a teleport, reset the camera instead of interpolating from the previous direction.
 			last_start      = sim.starts
 			wake^           = {}
 			input.set_lever(controls, Action.Throttle, sim.controls.throttle)
 			input.set_lever(controls, Action.Trim, (sim.controls.trim + 1) / 2)
 			chase_direction = flight.nose(plane)
 			camera_chase(&camera, &chase_direction, plane, chase_look, 0)
-			free_camera     = free_camera && sim.stopped // nobody has to fly it, so keep looking around
+			free_camera     = free_camera && sim.stopped // the free camera only persists while the aircraft is frozen
 		}
 
 		if free_camera {
-			// A click on the panel should not also grab the mouse.
+			// Clicks on a panel must not capture the mouse.
 			clicking_panel := !window.mouse_captured && debug_ui.wants_mouse(ui) && platform.mouse_down(window, .Right)
 			if !typing && !clicking_panel {
 				camera_fly(&camera, window, earth.height(camera.position) - ground_height(&ground, camera.position), dt)
@@ -283,10 +323,10 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		camera_stay_above(&camera, &ground, sea_state(sim.weather))
 		if !free_camera { camera_aim(&camera, plane) }
 
-		// With a joystick, the desktop thinks that nobody is there, and would lock. But when the plane stands still, that's fine.
+		// Joystick input doesn't reset the idle timer of the desktop. Inhibit the screen lock, except when the aircraft is stationary.
 		platform.window_keep_screen_on(window, !sim.stopped && linalg.length(sim.current.velocity) > 1)
 
-		// Our only instruments, as there is no cockpit.
+		// Minimal instruments in the window title, until there is a cockpit.
 		title_age += dt
 		if title_age > 0.1 {
 			title_age = 0
@@ -297,7 +337,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		frame, drawable := gpu.frame_begin(swapchain) or_return
 		waited = time.duration_seconds(time.tick_since(wait_start))
 		if !drawable {
-			time.sleep(10 * time.Millisecond) // minimized: don't use a whole CPU core for nothing
+			time.sleep(10 * time.Millisecond) // minimized: avoid busy waiting
 			continue
 		}
 		ground_update(&ground, camera, plane.position, graphics.terrain_detail)
@@ -338,7 +378,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		gpu.cmd_time(frame.cmd, "UI")
 		debug_ui.draw(ui, frame)
 		wait_start = time.tick_now()
-		gpu.frame_end(swapchain, frame) or_return // some drivers wait for the screen in here
+		gpu.frame_end(swapchain, frame) or_return // some drivers block on vsync here
 		waited += time.duration_seconds(time.tick_since(wait_start))
 	}
 	return nil

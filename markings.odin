@@ -10,26 +10,26 @@ import "forge:gpu"
 import "roads"
 
 /*
-What is painted on taxiways and aprons, for the graphics card. shaders/common/markings.slang draws it, in the same way as roads: from a list of
-arcs and lines, with a grid of squares that says which ones are close.
+Taxiway and apron markings. Rendered by shaders/common/markings.slang with the same technique as roads: a list of arcs and lines, with a uniform
+grid for spatial lookup.
 */
 Marking_Kind :: enum u32 {
-	Line, // to follow
+	Line, // taxi centerline
 	Hold_Runway,
 	Hold_Ils,
 	Hold_Intermediate,
-	Stop, // for the wheel at the nose
+	Stop, // nose wheel stop position
 	Text,
 }
 
 Marking :: struct {
-	from, to: earth.Location, // an arc for lines. The others go from left to right, for whoever comes to them.
+	from, to: earth.Location, // an arc for lines. For the others, left to right as seen by approaching aircraft.
 	bend:     f64,
 	kind:     Marking_Kind,
-	text:     [2]u32, // 8 letters
+	text:     [2]u32, // 8 characters
 }
 
-// The same on a flat map, in meters.
+// In the 2D projection, in meters.
 Flat_Marking :: struct {
 	from, to: [2]f64,
 	bend:     f64,
@@ -37,7 +37,7 @@ Flat_Marking :: struct {
 	text:     [2]u32,
 }
 
-// These two must match shaders/common/markings.slang. After Markings_Grid come its markings, and then its lists.
+// Must match shaders/common/markings.slang. Markings_Grid is followed by its markings, and then by its lists.
 Markings_Grid :: struct {
 	markings: gpu.Address,
 	lists:    gpu.Address,
@@ -64,11 +64,11 @@ markings_make :: proc(airport: airports.Airport) -> []Marking {
 		for p, i in s.lead[:len(s.lead) - 1] { append(&list, Marking{from = p.location, to = s.lead[i + 1].location, bend = p.bend}) }
 		place, heading := airports.stand_place(s)
 		length := linalg.distance(earth.position(s.lead[0].location), earth.position(place))
-		large  := length > 25 // where airliners park
+		large  := length > 25 // stands for airliners
 		half   := 1.5 if large else 0.6
 		append(&list, marking_across(place, heading, 0, -half, half, .Stop))
 
-		// The number is next to the line, before the plane that is parked there covers it.
+		// Beside the line, clear of a parked aircraft.
 		text: [2]u32
 		count := min(len(s.name), 8)
 		for i in 0..<count {
@@ -87,7 +87,7 @@ markings_make :: proc(airport: airports.Airport) -> []Marking {
 	return list[:]
 }
 
-// A line across, seen by someone who looks in the direction of `heading`. `left` and `right` are m to the right.
+// A transverse line for traffic with this `heading`. `left` and `right` are lateral offsets in m, positive to the right.
 @(private="file")
 marking_across :: proc(at: earth.Location, heading, ahead, left, right: f64, kind: Marking_Kind) -> (m: Marking) {
 	center  := earth.position(at)
@@ -102,7 +102,7 @@ marking_across :: proc(at: earth.Location, heading, ahead, left, right: f64, kin
 	return
 }
 
-// A place on the line to a stand, this many meters before its end, and which way planes look there.
+// Position on the lead-in line, at this distance in meters before its end, and the heading there.
 @(private="file")
 lead_from_end :: proc(s: airports.Stand, distance: f64) -> (at: earth.Location, heading: f64) {
 	center := earth.position(s.lead[len(s.lead) - 1].location)
@@ -127,7 +127,7 @@ lead_from_end :: proc(s: airports.Stand, distance: f64) -> (at: earth.Location, 
 	return airports.stand_place(s)
 }
 
-// The bytes of a Markings_Grid, with addresses that start at 0. Nil if there are none.
+// Serialized Markings_Grid, with addresses relative to 0. nil if there are no markings.
 markings_grid_make :: proc(all: []Flat_Marking, to_square: matrix[2, 2]f64, size: f64) -> []u8 {
 	if len(all) == 0 { return nil }
 	context.allocator = context.temp_allocator
@@ -137,7 +137,7 @@ markings_grid_make :: proc(all: []Flat_Marking, to_square: matrix[2, 2]f64, size
 	from_square := linalg.inverse(to_square)
 	for m, i in all[:count] {
 		list[i] = {linalg.array_cast(m.from, f32), linalg.array_cast(m.to, f32), f32(m.bend), m.kind, m.text}
-		// Lines and the black around them, and what goes up to 2.5 m forwards from the line between the ends.
+		// Includes the black outline, and symbols extending up to 2.5 m ahead of the segment.
 		reach := (0.3 if m.kind == .Line else 3)
 		from, to := to_square * m.from, to_square * m.to
 		around := (reach + abs(m.bend) * linalg.distance(m.from, m.to) / 2) / size * 1.1 + 0.01

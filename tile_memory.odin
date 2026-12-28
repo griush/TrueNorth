@@ -4,19 +4,19 @@ import "core:log"
 import "forge:gpu"
 
 /*
-What terrain tiles have on top of the ground, on the graphics card: roads and buildings. Some tiles need a thousand times as much memory as
-others, so all of them share one buffer. We keep a list of its free parts, and take the first one that is large enough.
+Device memory for the roads and buildings of terrain tiles. Sizes vary by a factor of 1000, so all tiles share one buffer, with a first-fit free
+list allocator.
 */
 Tile_Memory :: struct {
 	buffer: gpu.Buffer,
-	free:   [dynamic]Tile_Space, // sorted, and never two that touch
-	full:   bool,                // it was once
+	free:   [dynamic]Tile_Space, // sorted by offset, with adjacent blocks coalesced
+	full:   bool,                // an allocation has failed before
 }
 
 Tile_Space :: struct { offset, size: int }
 
 TILE_MEMORY :: 512 << 20
-TILE_UPLOAD :: 4 << 20 // per frame
+TILE_UPLOAD :: 4 << 20 // bytes per frame
 
 tile_memory_create :: proc(memory: ^Tile_Memory, device: ^gpu.Device) -> gpu.Error {
 	memory.buffer = gpu.buffer_create(device, TILE_MEMORY, gpu_only = true) or_return
@@ -26,7 +26,7 @@ tile_memory_create :: proc(memory: ^Tile_Memory, device: ^gpu.Device) -> gpu.Err
 
 tile_memory_destroy :: proc(memory: ^Tile_Memory) { delete(memory.free) }
 
-// `ok` is false if there is no space left.
+// `ok` is false if no block is large enough.
 tile_space_take :: proc(memory: ^Tile_Memory, size: int) -> (space: Tile_Space, ok: bool) {
 	for &free, i in memory.free {
 		if free.size < size { continue }
@@ -53,12 +53,12 @@ tile_space_give_back :: proc(memory: ^Tile_Memory, space: Tile_Space) {
 	}
 }
 
-// The same, but if there is no space, tiles that nobody has looked at for longest make some.
+// As above, but evicts the least recently used tiles on failure.
 ground_take_space :: proc(ground: ^Ground, size: int) -> (space: Tile_Space, ok: bool) {
 	for {
 		if space, ok = tile_space_take(&ground.memory, size); ok { return }
 		index  := -1
-		oldest := ground.frame - gpu.FRAMES_IN_FLIGHT // the GPU may still be drawing those of the previous frames
+		oldest := ground.frame - gpu.FRAMES_IN_FLIGHT // older frames are no longer in flight
 		for &slot, i in ground.slots {
 			if slot.roads.size + slot.buildings.size == 0 || slot.last_used >= oldest || load_state(&slot.state) != .Ready { continue }
 			index, oldest = i, slot.last_used
@@ -68,12 +68,12 @@ ground_take_space :: proc(ground: ^Ground, size: int) -> (space: Tile_Space, ok:
 		delete_key(&ground.loaded, slot.tile)
 		ground_forget(ground, slot)
 	}
-	if !ground.memory.full { log.warn("There is no memory left on the graphics card for more roads and buildings, so some will be missing") }
+	if !ground.memory.full { log.warn("Device memory for roads and buildings is exhausted, some will be missing") }
 	ground.memory.full = true
 	return
 }
 
-// Makes a slot empty. What it had on the graphics card is free for others.
+// Clears a slot and frees its device memory.
 ground_forget :: proc(ground: ^Ground, slot: ^Slot) {
 	tile_space_give_back(&ground.memory, slot.roads)
 	tile_space_give_back(&ground.memory, slot.buildings)

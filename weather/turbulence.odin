@@ -5,24 +5,23 @@ import "core:math/linalg"
 import "core:math/rand"
 
 /*
-Gusts look random, but airplanes that measured them found a rule, just as with waves at sea: how much energy gusts of each size have.
-Large ones have the most. This is the "Dryden spectrum", which is also used to certify real airplanes.
+Turbulence with the Dryden spectrum, an empirical model of the energy per wavelength that is also used for aircraft certification.
 
-So we add up many waves of air, with sizes from 25 m to 5 km, each in a random direction, and as strong as the spectrum says. Air
-can't pile up, so in a wave it only moves sideways, at a right angle to where the wave goes.
+It is synthesized as a sum of plane waves with wavelengths from 25 m to 5 km, random directions, and amplitudes according to the spectrum. The velocity
+is perpendicular to the wave vector, so the field is divergence-free.
 
-The waves don't change with time. They drift along with the wind, and planes fly through them.
+The field is frozen and advected with the mean wind (Taylor's hypothesis).
 */
 @(private) WAVES    :: 64
 @(private) LONGEST  :: 5000.0 // m
-@(private) SHORTEST :: 25.0   // m. Smaller gusts push and pull at the same time on different parts of a plane.
+@(private) SHORTEST :: 25.0   // m. Shorter waves average out over the extent of an aircraft.
 
 @(private)
 Wave :: struct {
-	k:         [3]f64, // radians per m, in the direction of the wave
-	size:      f64,    // of `k`
-	width:     f64,    // the part of the spectrum that this wave stands for
-	direction: [3]f64, // in which the air moves
+	k:         [3]f64, // radians per m, wave vector
+	size:      f64,    // magnitude of `k`
+	width:     f64,    // spectral interval represented by this wave
+	direction: [3]f64, // unit vector of the velocity
 	phase:     f64,
 }
 
@@ -31,7 +30,7 @@ Wave :: struct {
 @(init, private)
 waves_make :: proc "contextless" () {
 	context = {}
-	state  := rand.create(1) // always the same
+	state  := rand.create(1) // fixed seed
 	context.random_generator = rand.default_random_generator(&state)
 
 	ball :: proc() -> [3]f64 {
@@ -52,8 +51,8 @@ waves_make :: proc "contextless" () {
 }
 
 /*
-How fast gusts are, in m/s: the typical difference with the average wind, up and down. Close to the ground, that is about a tenth of
-the wind. Higher up it's calm again, unless there is a storm.
+Standard deviation of the vertical gust velocity in m/s. Near the ground about a tenth of the wind speed. Low in the free atmosphere, except
+in storms.
 */
 turbulence_strength :: proc(w: Weather, above: f64) -> f64 {
 	LAYER :: 300.0 // m
@@ -61,10 +60,9 @@ turbulence_strength :: proc(w: Weather, above: f64) -> f64 {
 }
 
 /*
-The gust at `place`, and how it changes around it: see `Air.change`. `strength` is that of gusts up and down.
+Gust velocity at `place`, and its gradient, see `Air.change`. `strength` is the vertical standard deviation.
 
-Near the ground there is no space for large gusts up and down, but there is to the sides. These sizes and strengths are from the
-American military standard MIL-F-8785C, which has them in feet.
+Near the ground the vertical length scale is limited, and turbulence is anisotropic. Scales and intensities according to MIL-F-8785C, which uses feet.
 */
 @(private)
 turbulence :: proc(place: [3]f64, above, strength: f64) -> (gust: [3]f64, change: matrix[3, 3]f64) {
@@ -85,11 +83,11 @@ turbulence :: proc(place: [3]f64, above, strength: f64) -> (gust: [3]f64, change
 	return
 }
 
-// The spectrum: the energy at each size. `size` is that of typical gusts.
+// Energy density of the spectrum. `size` is the turbulence length scale.
 @(private)
 wave_speed :: proc(wave: Wave, size, strength: f64) -> f64 {
 	x      := wave.size * size
 	square := x * x
-	root   := square / ((1 + square) * math.sqrt(1 + square)) // of x⁴ / (1 + x²)³
+	root   := square / ((1 + square) * math.sqrt(1 + square)) // integral of x⁴ / (1 + x²)³
 	return 2 * strength * root * math.sqrt(8 / math.PI * size * wave.width)
 }

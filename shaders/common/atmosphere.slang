@@ -9,64 +9,63 @@ import lamps;
 import map;
 
 /*
-Why the sky is blue: air scatters blue light more than red. We follow every line of sight, and add up the
-sunlight that air along the way scatters towards us. The same calculation gives red sunsets, where light
-went through so much air that all blue is gone, haze over distant mountains, and black space higher up.
+Physically based atmosphere: single scattering is integrated along each view ray. This reproduces the blue sky, red sunsets, aerial perspective and
+the transition to space.
 
-	Rayleigh scattering: air itself. Mostly blue, in all directions.
-	Mie scattering:      dust and droplets. All colors, mostly forwards, as the glow around the Sun.
-	Ozone:               absorbs some orange, which keeps the sky blue after sunset.
+	Rayleigh scattering: air molecules. Proportional to wavelength^-4, nearly isotropic.
+	Mie scattering:      aerosols. Wavelength independent, with strong forward scattering.
+	Ozone:               absorption around orange, which keeps the sky blue during twilight.
 
-Light can scatter many times before it reaches us, but following all of that is too slow. We follow it once, and pretend that
-the rest comes evenly from the whole sky. How much that is, is in a table that atmosphere.odin makes (`sky_at`).
+Higher scattering orders are approximated by isotropic illumination from the whole sky, precomputed in a table by atmosphere.odin (`sky_at`).
 
-The Moon does the same as the Sun, with a lot less light.
+The Moon is treated as a second light source with lower intensity.
 
-The Earth is not a perfect sphere, which would make this harder. So we stretch space along its axis by
-0.3% until it is one. "Stretched" values have been through that, and `stretch` does it to directions.
+The Earth is an ellipsoid. To simplify intersections, space is stretched by 0.3% along its axis, which results in a sphere. "Stretched" values are in
+this space, and `stretch` converts directions.
 
-Heights need care. An f32 is only precise to half a meter at the Earth's radius, so we never subtract two
-distances from the center, but rearrange formulas to start from the height, calculated on the CPU in f64.
+At the Earth's radius, f32 has a precision of only 0.5 m. Differences of distances from the center are therefore avoided, and all formulas are based on
+the height, which is computed on the CPU in f64.
 */
 
-// These numbers must match atmosphere.odin.
+// Must match atmosphere.odin.
 public static const float RADIUS = 6378137; // of the stretched Earth
-public static const float TOP    = 100000;  // height where we stop looking for air
+public static const float TOP    = 100000;  // m, top of the atmosphere
 
-static const float3 RAYLEIGH = float3(5.8, 13.5, 33.1) * 1e-6; // scattered per meter, at sea level
+static const float3 RAYLEIGH = float3(5.8, 13.5, 33.1) * 1e-6; // 1/m, scattering coefficient at sea level
 static const float  MIE      = 4e-6;
-// Absorbed per meter, at 25 km. Red is for 610 nm, like the red of a screen. Deeper reds pass more easily, but with those, dusk is purple.
+// 1/m, absorption coefficient at 25 km. Red is sampled at 610 nm, the sRGB primary. Longer wavelengths have lower absorption, which would result in
+// purple twilight.
 static const float3 OZONE    = float3(2.5, 1.88, 0.085) * 1e-6;
 
-static const float3 SUNLIGHT = float3(20); // above the atmosphere. In our own unit: everything else is relative to this.
+static const float3 SUNLIGHT = float3(20); // at the top of the atmosphere, in arbitrary units used by the whole renderer
 
 public float3 stretch(float3 direction) {
-	return direction * float3(1, 1, 1.00336409); // equator radius / pole radius
+	return direction * float3(1, 1, 1.00336409); // equatorial radius / polar radius
 }
 
-// Which way is up at this place, relative to the camera.
+// Local up vector at a camera-relative position.
 public float3 up_at(Frame_Constants *f, float3 relative) {
 	return normalize(stretch(relative) + f->stretched_up * f->stretched_radius);
 }
 
-// How much of each ingredient is in the air at this height, relative to where it's most.
+// Density of each constituent at this height, relative to its maximum.
 float3 density(float height) {
 	return float3(exp(-height / 8000), exp(-height / 1200), max(0, 1 - abs(height - 25000) / 15000));
 }
 
-// The part of light that gets through this much air.
+// Transmittance for a column density.
 float3 transmitted(float3 air) {
 	return exp(-(RAYLEIGH * air.x + MIE * 1.1 * air.y + OZONE * air.z));
 }
 
-// After moving `t` meters in a direction with this `slope` (1 is straight up, -1 is down).
+// After `t` meters along a ray with this `slope`, the cosine of the zenith angle.
 float height_after(float height, float slope, float t) {
 	float r = RADIUS + height;
 	float x = t * (2 * r * slope + t);
 	return height + x / (sqrt(max(r * r + x, 0)) + r);
 }
 
-// A mix of the 4 closest values in a table.
+// Bilinear lookup in a table.
 float3 table_at(float3 *table, int columns, int rows, float x, float y) {
 	int column = min(int(x), columns - 2);
 	int row    = min(int(y), rows - 2);
@@ -76,13 +75,13 @@ float3 table_at(float3 *table, int columns, int rows, float x, float y) {
 	return lerp(low, high, y - row);
 }
 
-// The tables that atmosphere.odin makes.
+// Lookup tables generated by atmosphere.odin.
 static const int   SUNLIGHT_HEIGHTS = 64;
 static const int   SUNLIGHT_SLOPES  = 256;
 static const float SUNLIGHT_BELOW   = 0.05;
 static const float SUNLIGHT_RANGE   = 1.3;
 
-// How much sunlight arrives at this height, when the Sun is at this slope.
+// Transmittance to the Sun, by height and by the sine of the solar elevation.
 public float3 sunlight_at(Frame_Constants *f, float height, float slope) {
 	height = clamp(height, 0, TOP);
 	float horizon = -sqrt(height * (2 * RADIUS + height)) / (RADIUS + height);
@@ -96,7 +95,7 @@ static const int   SKYLIGHT_SLOPES  = 96;
 static const float SKYLIGHT_LOWEST  = -0.35;
 static const float GROUND_REFLECTS  = 0.2;
 
-// Light from the whole sky on a surface facing up, when the Sun is at this slope.
+// Sky irradiance on a horizontal surface, by the sine of the solar elevation.
 float3 sky_at(Frame_Constants *f, float height, float slope) {
 	float x = saturate((slope - SKYLIGHT_LOWEST) / (1 - SKYLIGHT_LOWEST)) * (SKYLIGHT_SLOPES - 1);
 	float y = sqrt(saturate(height / TOP)) * (SKYLIGHT_HEIGHTS - 1);
@@ -104,59 +103,59 @@ float3 sky_at(Frame_Constants *f, float height, float slope) {
 }
 
 /*
-A solar eclipse: which part of the light of the Sun and of the sky is left at this place, relative to the camera.
+Solar eclipse: remaining fraction of sunlight and skylight at a camera-relative position.
 
-The Moon's shadow is only about 100 to 300 km wide. So this is different for each place, also in the air. From inside of it you see lit air all
-around at the horizon, and from space it's a dark spot on the Earth.
+The umbra has a diameter of only 100 to 300 km, so this is evaluated per position, including along view rays. The horizon therefore remains bright
+within the umbra, and it is visible as a dark spot from space.
 */
 public float2 sun_left(Frame_Constants *f, float3 relative) {
 	if (f->eclipse == 0) return 1;
 	float3 moon = f->moon_place - relative;
 	float  away = length(moon);
-	float  size = 1737400 / away / f->sun_size;                                  // of the Moon, if the Sun is 1
-	float  d    = length(cross(moon / away, f->sun_direction)) / f->sun_size;    // between their centers
+	float  size = 1737400 / away / f->sun_size;                                  // of the Moon, relative to the Sun
+	float  d    = length(cross(moon / away, f->sun_direction)) / f->sun_size;    // angular separation, relative to the Sun
 	float  left = 1;
 	if (d <= abs(1 - size)) {
 		left = 1 - min(size * size, 1);
 	} else if (d < 1 + size) {
-		// The area that two circles share.
+		// Intersection area of two circles.
 		float a = acos(clamp((d * d + 1 - size * size) / (2 * d), -1, 1));
 		float b = acos(clamp((d * d + size * size - 1) / (2 * d * size), -1, 1));
 		float c = sqrt(max((-d + 1 + size) * (d + 1 - size) * (d - 1 + size) * (d + 1 + size), 0)) / 2;
 		left = saturate(1 - (a + size * size * b - c) / PI);
 	}
-	// In the shadow, the sky still gets some light from the air outside of it. About as much as half an hour after sunset.
+	// Residual light in the umbra, scattered from the illuminated atmosphere outside of it. Comparable to civil twilight.
 	return float2(left, lerp(4e-4, 1, left));
 }
 
-// The same for a place at this height with this direction as up.
+// The same for a given height and up vector.
 public float2 sun_left(Frame_Constants *f, float height, float3 up) {
 	if (f->eclipse == 0) return 1;
 	return sun_left(f, (up - f->stretched_up) * RADIUS + up * height - f->stretched_up * f->stretched_height);
 }
 
-// Sunlight that arrives there, without shadows of clouds and mountains.
+// Direct sunlight, without cloud and terrain shadows.
 public float3 sunlight_at(Frame_Constants *f, float height, float3 up) {
 	return sunlight_at(f, height, dot(up, f->sun_direction)) * sun_left(f, height, up).x;
 }
 
-// From all stars together, and from the air itself, which glows a little. About 1 / 150 of the light of a full Moon.
+// Integrated starlight and airglow. About 1/150 of the illuminance of the full Moon.
 public static const float3 NIGHT_SKY = float3(3.0e-7, 3.3e-7, 3.6e-7);
 
-// How bright that is from the camera, without what the air does to it. It's in the air itself, so in space there is less.
+// Night sky luminance at the camera, before extinction. Airglow originates in the atmosphere, so it decreases in space.
 public float3 night_sky(Frame_Constants *f) { return NIGHT_SKY / PI * exp(-max(f->height - 80000, 0) / 10000); }
 
-// By day, moonlight is too weak to matter.
+// Moonlight is negligible during the day.
 public bool is_dark(float sun_slope) { return sun_slope < 0.05; }
 
-// Light from the whole sky, by day and by night, on a surface facing up. `up` is where that is.
+// Sky irradiance on a horizontal surface, including the night. `up` is the local up vector.
 public float3 skylight_at(Frame_Constants *f, float height, float3 up) {
 	float  slope = dot(up, f->sun_direction);
 	float2 left  = sun_left(f, height, up);
 	float3 sun   = sunlight_at(f, height, slope) * left.x;
 	float3 light = sky_at(f, height, slope) * left.y + NIGHT_SKY;
-	// Real air has more dust than ours. It scatters some sunlight in all colors, so shadows are lighter and not that blue. With
-	// this, the sky gives about 11% of all light on a clear day. Measurements say 10 to 15%.
+	// Additional wavelength independent scattering by aerosols, which brightens shadows and reduces their saturation. The sky fraction of the global
+	// irradiance is about 11% under a clear sky, with measured values of 10 to 15%.
 	light += sun * (max(slope, 0) * 0.05 * exp(-max(height, 0) / 2000));
 	if (is_dark(slope)) { light += f->moon_light * sky_at(f, height, dot(up, f->moon_direction)); }
 	if (f->clouds->overcast > 0) {
@@ -167,15 +166,15 @@ public float3 skylight_at(Frame_Constants *f, float height, float3 up) {
 }
 
 /*
-Light pollution. Cities send light up, from their streets and walls, and air and clouds scatter it back. This is how much light gets there from
-below, in all colors together (times CITY_COLOR), at a place `relative` to the camera and at this height. The Sun is at `slope` there.
+Light pollution: upward city light scattered by air and clouds. Returns the upward irradiance (to be multiplied by CITY_COLOR) at a camera-relative
+position and height. `slope` is the sine of the solar elevation there.
 
-It comes from a photo of the whole Earth at night. The higher we are, the more of the surroundings we get light from, so the blurrier it is.
+Sampled from the global night lights map. The contributing area increases with height, so a coarser mip level is used.
 */
-public static const float CITY_LIGHT = 1.9 * CANDELA; // lux, straight above the middle of a large city
+public static const float CITY_LIGHT = 1.9 * CANDELA; // lux, above the center of a large city
 
 public float city_light(Frame_Constants *f, float3 relative, float height, float slope) {
-	float on = smoothstep(0.02, -0.035, slope); // as `lamps_on`
+	float on = smoothstep(0.02, -0.035, slope); // as in `lamps_on`
 	if (on == 0) return 0;
 	float2 place = f->place + map_offset(f, relative);
 	float2 uv    = float2((place.x + 180) / 360, clamp((90 - place.y) / 180, 0.001, 0.999));
@@ -186,29 +185,29 @@ public float city_light(Frame_Constants *f, float3 relative, float height, float
 }
 
 public struct Air {
-	public float3 light;       // that it adds
-	public float3 transmitted; // part of what is behind it that still reaches us
+	public float3 light;       // in-scattered radiance
+	public float3 transmitted; // transmittance to the background
 };
 
-// A line of sight that starts at the camera. `go` follows it, and adds up what the air does on the way.
+// Ray march through the atmosphere from the camera. `go` advances it, and accumulates in-scattering and extinction.
 public struct Line_Of_Sight {
 	Frame_Constants *frame = nullptr;
 	float3 direction = 0;
-	float  height = 0, radius = 0, slope = 0; // where it starts, and how much it goes up there
+	float  height = 0, radius = 0, slope = 0; // start height, radius, and cosine of the zenith angle
 	float  sun_slope = 0, sun_angle = 0, moon_slope = 0, moon_angle = 0;
 	float  rayleigh_phase = 0, mie_phase = 0, beam_phase = 0;
 	bool   dark = false;
-	bool   cities = false;   // could there be light from them?
-	float2 above_shadow = 0; // where we are now
-	float3 air = 0;          // that is behind us
+	bool   cities = false;   // whether light pollution can contribute
+	float2 above_shadow = 0; // at the current position
+	float3 air = 0;          // accumulated column density
 
 	public bool   shadows = false;
-	public float  scale = 1; // from meters to stretched meters
-	public float  start = 0; // where the atmosphere starts and ends. In stretched meters, like all distances here.
+	public float  scale = 1; // stretched meters per meter
+	public float  start = 0; // atmosphere entry and exit, in stretched meters, as all distances here
 	public float  end   = 0;
-	public float3 light = 0; // that reaches the camera from the way until now
+	public float3 light = 0; // accumulated in-scattering
 
-	public float2 lit = -1; // what clouds and mountains leave of the sunlight in the next piece, if you know it already
+	public float2 lit = -1; // sunlight visibility for clouds and terrain in the next step, if already known
 
 	public float3 passed() { return transmitted(air); }
 
@@ -219,14 +218,14 @@ public struct Line_Of_Sight {
 		float3 here  = density(h) * float3(1, frame->haze, 1) * (to - from);
 		float3 above = transmitted(air + here / 2);
 
-		// The Sun's slope also changes along the way, as the Earth curves.
+		// The solar elevation varies along the ray due to the curvature of the Earth.
 		float  s        = clamp((radius * sun_slope + t * sun_angle) / (RADIUS + h), -1, 1);
 		float2 left     = sun_left(frame, direction * ((start + t) / scale));
 		float3 sunlight = sunlight_at(frame, h, s) * left.x;
 		float3 around   = sky_at(frame, h, s) * left.y;
 		float  drops    = 0;
 		if (frame->clouds->cover > 0 && start == 0) {
-			// Without this, air below a gray sky would shine as if the Sun was there. And it gives beams between clouds.
+			// Cloud shadowing of the in-scattered light, which also produces crepuscular rays.
 			float2 under = under_clouds(frame, h);
 			around    = around * under.x + sunlight * (max(s, 0) * under.y);
 			if (lit.x >= 0) {
@@ -237,8 +236,7 @@ public struct Line_Of_Sight {
 				for (int j = 0; j < PLACES; j++) { sum += cloud_shadow(frame, direction * (lerp(from, to, (j + 0.5) / PLACES) / scale)); }
 				sunlight *= sum / PLACES;
 			}
-			// Below clouds the air is humid, and dust grows to tiny drops in it. Those send the light more evenly in all directions
-			// than dust does, and that is what makes beams visible.
+			// High humidity below clouds causes hygroscopic aerosol growth, with a more isotropic phase function, which makes crepuscular rays visible.
 			float humid = frame->beams * min(frame->clouds->cover * 3, 1) * (1 - smoothstep(frame->clouds->base, frame->clouds->base + 500, h));
 			drops = MIE * here.y * humid * beam_phase;
 		}
@@ -246,8 +244,8 @@ public struct Line_Of_Sight {
 		if (lit.y >= 0) {
 			sunlight *= lit.y;
 		} else if (shadows) {
-			// Not just "is the middle in the shadow?", as then the edge of a shadow in the air is a hard line. Between two points,
-			// the height above the shadow changes about evenly, so we know which part of the way is in the light.
+			// The height above the shadow boundary is approximately linear along a step, so the lit fraction is computed analytically. A binary test would
+			// result in hard edges.
 			const int PIECES = 3;
 			float sum = 0;
 			for (int j = 1; j <= PIECES; j++) {
@@ -265,7 +263,7 @@ public struct Line_Of_Sight {
 			light += above * moonlight * frame->moon_light * (RAYLEIGH * here.x + MIE * here.y);
 		}
 		if (cities) {
-			// Straight up it's twice as much as on a surface, as it comes from all sides.
+			// Actinic flux is twice the irradiance of a horizontal surface for isotropic illumination.
 			float city = city_light(frame, direction * ((start + t) / scale), h, s) * 2;
 			light += above * CITY_COLOR * city * (RAYLEIGH * here.x + MIE * here.y) / (4 * PI);
 		}
@@ -275,8 +273,7 @@ public struct Line_Of_Sight {
 };
 
 /*
-In this direction (length 1). With `shadows`, air behind a mountain stays dark. Together with the lit air next to it, that makes
-beams of light.
+`direction` is normalized. `shadows` enables volumetric terrain shadows.
 */
 public Line_Of_Sight line_of_sight(Frame_Constants *frame, float3 direction, bool shadows) {
 	Line_Of_Sight line = {};
@@ -297,11 +294,10 @@ public Line_Of_Sight line_of_sight(Frame_Constants *frame, float3 direction, boo
 	line.moon_slope = dot(moon, frame->stretched_up);
 	line.moon_angle = dot(stretched, moon);
 
-	// From space, continue from the point where we enter the atmosphere. Otherwise distances would be so
-	// large that heights are off by a kilometer.
+	// From space, the ray starts at the entry point of the atmosphere, as larger distances would cause height errors of about 1 km.
 	if (line.height > TOP) {
 		shadows = false;
-		float3 closest = (frame->stretched_up - stretched * line.slope) * line.radius; // to the center, on our line
+		float3 closest = (frame->stretched_up - stretched * line.slope) * line.radius; // point on the ray closest to the center
 		float  c       = length(closest);
 		if (line.slope >= 0 || c >= RADIUS + TOP) { return line; }
 		float half_way  = sqrt((RADIUS + TOP - c) * (RADIUS + TOP + c));
@@ -313,9 +309,9 @@ public Line_Of_Sight line_of_sight(Frame_Constants *frame, float3 direction, boo
 		line.moon_slope = dot(moon, closest - stretched * half_way) / line.radius;
 	}
 	float b  = line.radius * line.slope;
-	line.end = -b + sqrt(max(b * b + (TOP - line.height) * (line.radius + RADIUS + TOP), 0)); // from `start`
+	line.end = -b + sqrt(max(b * b + (TOP - line.height) * (line.radius + RADIUS + TOP), 0)); // relative to `start`
 
-	const float G = 0.76; // how much Mie scattering prefers going forward
+	const float G = 0.76; // asymmetry parameter of the Mie phase function
 	float angle = line.sun_angle;
 	line.rayleigh_phase = 3 / (16 * PI) * (1 + angle * angle);
 	line.mie_phase      = 3 / (8 * PI) * (1 - G * G) * (1 + angle * angle) / ((2 + G * G) * pow(1 + G * G - 2 * G * angle, 1.5));
@@ -323,22 +319,21 @@ public Line_Of_Sight line_of_sight(Frame_Constants *frame, float3 direction, boo
 	const float B = 0.55;
 	line.beam_phase     = (1 - B * B) / (4 * PI * pow(1 + B * B - 2 * B * angle, 1.5));
 
-	// Beams only show when the Sun is low. Otherwise looking up shadows is a waste of time.
+	// Volumetric shadows are only visible at low sun elevations, and otherwise skipped for performance.
 	line.shadows = shadows && frame->shadows->show_terrain != 0 && line.sun_slope > -0.05 && line.sun_slope < 0.4;
 	line.dark    = is_dark(line.sun_slope);
-	line.cities  = line.sun_slope < 0.1 || line.height > 15000; // from high up, we see places where it's already night
+	line.cities  = line.sun_slope < 0.1 || line.height > 15000; // from high altitudes, areas beyond the terminator are visible
 	if (line.shadows) line.above_shadow = shadow_edge(frame->shadows, 0);
 	return line;
 }
 
-// All air in this direction, up to this distance. More steps are more precise, but slower.
+// Marches in this direction up to the given distance. More steps increase accuracy and cost.
 public Air look_through(Frame_Constants *frame, float3 direction, float distance, int steps = 12, bool shadows = true) {
 	Line_Of_Sight line = line_of_sight(frame, direction, shadows);
 	float end = min(distance * line.scale - line.start, line.end);
 	if (end <= 0) return { 0, 1 };
 
-	// Short steps where it matters most: close to us, or at the end if we look down from high up, as most air is
-	// near the ground.
+	// Steps are concentrated near the camera, or near the end for rays from high altitude to the ground, where the density is highest.
 	float at_end = smoothstep(3000, 20000, line.height - height_after(line.height, line.slope, end));
 	for (int i = 0; i < steps; i++) {
 		float from = float(i) / steps, to = float(i + 1) / steps;
@@ -348,35 +343,34 @@ public Air look_through(Frame_Constants *frame, float3 direction, float distance
 }
 
 /*
-Following the light for every pixel would take most of the frame. But air changes slowly from one place to the next, so
-shaders/air.slang does it once per frame for a coarse grid: AIR_GRID columns over the screen, with places further and further
-away in each. For a pixel we mix the closest ones. This is called a "froxel" volume, from "frustum" and "voxel".
+Aerial perspective is precomputed at low resolution in a froxel volume (from frustum and voxel) by shaders/air.slang, as it varies smoothly:
+AIR_GRID columns over the screen, with an increasing depth spacing. It is sampled with trilinear filtering.
 
-`air_length` is where a column ends: always further than the ground. Mixing only works if neighbors have about the same length, so
-it can't just stop at the ground. Next to the horizon that would jump from a few kilometers to hundreds, and show as a line.
+`air_length` is the depth of a column, which always extends beyond the ground. Filtering requires a similar depth in adjacent columns. Ending them at
+the ground would cause a discontinuity from a few km to hundreds at the horizon.
 */
 public float air_length(Frame_Constants *f, float3 direction) {
 	return 1 / (1 / f->air_reach + max(-dot(direction, f->local_up), 0) / (4 * (max(f->height, 0) + 8000)));
 }
 
-// From 0 to 1 along a column, for a place from 0 to AIR_GRID.z. Most of them are close to us.
+// Normalized depth, 0 to 1, for a slice from 0 to AIR_GRID.z. Nonlinear, with most slices near the camera.
 public float air_place(float slice) {
 	float s = slice / AIR_GRID.z;
 	return s * s * s;
 }
 
 Air air_in_slice(Frame_Constants *f, float2 at, int slice) {
-	if (slice == 0) return { 0, 1 }; // right at the camera
+	if (slice == 0) return { 0, 1 }; // at the camera
 	int2   tile = int2((slice - 1) % AIR_TILES.x, (slice - 1) / AIR_TILES.x);
 	float2 uv   = (tile * AIR_GRID.xy + at) / (AIR_TILES * AIR_GRID.xy);
 	return { sample_texture_mipmap(f->air_light, Sampler.Linear_Clamp, uv, 0).rgb / f->air_scale, sample_texture_mipmap(f->air_passed, Sampler.Linear_Clamp, uv, 0).rgb };
 }
 
-// Between the camera and a place on the screen, `relative` to it.
+// Between the camera and a scene point, `relative` to the camera.
 public Air air_until(Frame_Constants *f, float3 relative) {
 	float  distance  = length(relative);
 	float3 direction = relative / distance;
-	if (f->air_reach <= 0) return look_through(f, direction, distance, 6); // from space
+	if (f->air_reach <= 0) return look_through(f, direction, distance, 6); // space view
 
 	float2 screen = float2(dot(relative, f->right) / dot(f->right, f->right), dot(relative, f->up) / dot(f->up, f->up)) / dot(relative, f->forward);
 	float2 at     = saturate(screen * float2(0.5, -0.5) + 0.5) * (AIR_GRID.xy - 1) + 0.5; // the outer columns are exactly at the edges
@@ -388,21 +382,21 @@ public Air air_until(Frame_Constants *f, float3 relative) {
 	return { lerp(a.light, b.light, mix), lerp(a.transmitted, b.transmitted, mix) };
 }
 
-// The same for what `surface_light` returns.
+// The same for the result of `surface_light`.
 public float4 through_air(Air air, float4 light) {
 	float3 left = light.rgb * air.transmitted, all = left + air.light;
 	return float4(all, light.a * dot(left, 1) / max(dot(all, 1), 1e-20));
 }
 
-// What is left of light from this place, relative to the camera, and what the air on the way adds.
+// Applies extinction and in-scattering to the radiance of a camera-relative point.
 public float3 through_air(Frame_Constants *f, float3 light, float3 relative) {
 	Air air = air_until(f, relative);
 	return light * air.transmitted + air.light;
 }
 
 /*
-The sky is an image with all directions on the screen: left to right around us, and top to bottom from straight up to the horizon.
-Most rows are close to the horizon, as most changes there.
+The sky is precomputed in an image that covers the view: azimuth horizontally, and elevation vertically from the zenith to the horizon, with the
+resolution concentrated near the horizon.
 */
 float horizon_angle(Frame_Constants *f) { return -acos(min(RADIUS / f->stretched_radius, 1)); }
 
@@ -425,34 +419,34 @@ float2 sky_place(Frame_Constants *f, float3 direction) {
 	return float2(saturate(angle / f->view_width * 0.5 + 0.5), 1 - sqrt(saturate(height)));
 }
 
-// Light of the air in a direction where nothing is behind it but space, and of the faintest stars.
+// In-scattered light for a ray that doesn't hit any geometry, including faint stars.
 public float3 empty_sky(Frame_Constants *f, float3 direction) {
 	float2 at = (sky_place(f, direction) * (SKY_SIZE - 1) + 0.5) / SKY_SIZE;
 	return sample_texture_mipmap(f->air_sky, Sampler.Linear_Clamp, at, 0).rgb / f->air_scale;
 }
 
 /*
-Light from a solid surface, lit by the Sun and the sky. The air in front of it comes later, with `through_air`.
-`relative` is its position relative to the camera, and `normal` which way it faces.
+Reflected radiance of an opaque surface, lit by Sun and sky. Aerial perspective is applied later by `through_air`. `relative` is camera-relative, and
+`normal` is the surface normal.
 
-Alpha is how much of the light comes from the sky and the ground, instead of straight from the Sun: from 0 to 1. The image of the world keeps
-that for corners.slang. Only the plane is different there, 2 less, so that antialias.slang knows what moves along with the camera.
+Alpha is the ambient fraction of the radiance, 0 to 1, which is stored in the scene image for corners.slang. For the aircraft it is offset by -2, to
+select the motion vectors in antialias.slang.
 */
 public float4 surface_light(Frame_Constants *f, float3 color, float3 relative, float3 normal) {
 	return surface_light(f, color, relative, normal, 0);
 }
 
-// What a surface is like, before there is any light on it. This is where rain will make roads darker and as smooth as water.
+// Surface properties before lighting. Intended extension point for wet surfaces.
 public struct Surface {
 	public float3 color;
 	public float3 normal;
-	public float  roughness; // from 0, a mirror, to 1
-	public float  shine;     // how much of it reflects like this at all, from 0 to 1
+	public float  roughness; // 0 is a mirror, 1 is fully rough
+	public float  shine;     // specular intensity, 0 to 1
 };
 
 /*
-Which part of the sky's light a surface reflects, seen from this angle (its sine). Water does so like a mirror at a shallow angle, but on a rough
-surface the stones hide each other there. The numbers are a fit by Brian Karis ("Physically Based Shading on Mobile") to the real integral.
+Fraction of skylight reflected at this angle, given by its sine. On rough surfaces, masking reduces the grazing reflection. Analytical fit by Brian
+Karis ("Physically Based Shading on Mobile") to the environment BRDF.
 */
 float sky_mirrored(float roughness, float view) {
 	float4 r = roughness * float4(-1, -0.0275, -0.572, 0.022) + float4(1, 0.0425, 1.04, -0.04);
@@ -461,8 +455,7 @@ float sky_mirrored(float roughness, float view) {
 }
 
 /*
-The same with a shine, like the one of asphalt towards a low Sun. Its stones are tiny mirrors that face all directions, but mostly up. How
-many of them reflect the Sun to us is the "GGX" curve, and how much light each reflects depends on the angle: at a shallow one nearly all.
+The same with a specular component: a microfacet BRDF with GGX distribution and Fresnel term, visible for example on asphalt towards a low Sun.
 */
 public float4 surface_light(Frame_Constants *f, Surface surface, float3 relative) {
 	Light light = light_at(f, relative);
@@ -470,7 +463,7 @@ public float4 surface_light(Frame_Constants *f, Surface surface, float3 relative
 	return surface_light(f, light, surface, relative);
 }
 
-// The same if the light is known, with shadows.
+// The same with precomputed light, including shadows.
 public float4 surface_light(Frame_Constants *f, Light light, Surface surface, float3 relative) {
 	float3 up     = up_at(f, relative);
 	float4 result = surface_light(f, light, surface.color, up, surface.normal, 0);
@@ -489,19 +482,19 @@ public float4 surface_light(Frame_Constants *f, Light light, Surface surface, fl
 		float  up_    = saturate(dot(surface.normal, middle));
 		float  curve  = up_ * up_ * (a * a - 1) + 1;
 		float  facing = a * a / (PI * curve * curve);
-		float  hidden = 0.5 / max(side * sqrt(view * view * (1 - a * a) + a * a) + view * sqrt(side * side * (1 - a * a) + a * a), 1e-4); // by other stones
+		float  hidden = 0.5 / max(side * sqrt(view * view * (1 - a * a) + a * a) + view * sqrt(side * side * (1 - a * a) + a * a), 1e-4); // masking and shadowing
 		mirror += bright * side * facing * hidden * (0.04 + 0.96 * pow(1 - saturate(dot(from, middle)), 5));
 	}
-	// And the sky, which is all around.
+	// Ambient specular.
 	float3 sky = light.sky / PI * sky_mirrored(surface.roughness, view);
 	float3 all_ = result.rgb + (mirror + sky) * surface.shine;
 	return float4(all_, (result.a * dot(result.rgb, 1) + dot(sky, 1) * surface.shine) / max(dot(all_, 1), 1e-20));
 }
 
-// The light that gets to a place, before we know what is there.
+// Incident light at a position, independent of the surface.
 public struct Light {
-	public float3 sun, moon;      // on a surface that faces them, without shadows
-	public float3 sky, reflected; // from above, and from the ground
+	public float3 sun, moon;      // irradiance at normal incidence, without shadows
+	public float3 sky, reflected; // irradiance from above, and reflected by the ground
 	public Lamp_Light lamps;
 };
 
@@ -515,26 +508,26 @@ public Light light_at(Frame_Constants *f, float3 relative) {
 	light.sky       = skylight_at(f, height, up);
 	light.reflected = (light.sky + light.sun * max(slope, 0)) * GROUND_REFLECTS;
 	light.lamps     = lamp_light(f, relative);
-	// The sky above a city gives back a bit of its light, and clouds a lot more.
+	// City light scattered back by the sky, and more strongly by clouds.
 	if (slope < 0.02) light.sky += CITY_COLOR * city_light(f, relative, 0, slope) * lerp(0.03, 0.25, saturate(f->clouds->cover)) * exp(-max(height, 0) / 3000);
 	return light;
 }
 
-// `through` is the color of the light that gets through it, such as in leaves. Then a tree in front of the Sun glows a bit.
+// `through` is the transmission color of thin surfaces such as leaves, for backlighting.
 public float4 surface_light(Frame_Constants *f, float3 color, float3 relative, float3 normal, float3 through) {
 	Light light = light_at(f, relative);
 	if (any(light.sun > 0) && (dot(normal, f->sun_direction) > 0 || any(through > 0))) light.sun *= sun_visible(f, relative);
 	return surface_light(f, light, color, up_at(f, relative), normal, through);
 }
 
-// The same if the light is known, with shadows.
+// The same with precomputed light, including shadows.
 public float4 surface_light(Frame_Constants *f, Light light, float3 color, float3 up, float3 normal, float3 through) {
 	float  side   = dot(normal, f->sun_direction);
 	float3 direct = light.sun * (side > 0 ? color * side : through * -side) + light.moon * color * max(dot(normal, f->moon_direction), 0);
-	// Surfaces facing up get light from the whole sky, those facing down only what the ground reflects, and walls half of both.
+	// Hemisphere lighting: upward surfaces receive skylight, downward surfaces ground reflection, and vertical surfaces half of each.
 	float  facing = dot(normal, up);
 	float3 around = color * lerp(light.reflected, light.sky, 0.5 + 0.5 * facing);
-	// Lamps shine from the side on walls, from many directions.
+	// Approximate illumination of walls by street lamps from many directions.
 	direct += color * light.lamps.direct * saturate(0.4 + 0.6 * facing);
 	around += color * light.lamps.reflected * (0.5 - 0.5 * facing);
 	float3 all    = direct + around;

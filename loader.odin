@@ -6,25 +6,25 @@ import "core:sync"
 import "core:thread"
 
 /*
-Reads things from the disk on other threads, so that flying never waits for them.
+Asynchronous disk I/O on worker threads.
 
-Everything that can be loaded has a Load_State. Whoever needs it asks for it in every frame, and the first time that starts a job here. When
-the job is done, the main thread copies the result to the graphics card. What nobody has asked for in a while makes room for other things.
+Every loadable resource has a Load_State. Users request it each frame, and the first request enqueues a job. When the job completes, the main thread
+uploads the result to the GPU. Resources that haven't been requested for some time are evicted.
 */
 Loader :: struct {
 	threads: [LOADER_THREADS]^thread.Thread,
-	jobs:    [dynamic]Job, // that nobody started yet. Only with `mutex`.
-	running: [dynamic]rawptr, // owners of the jobs that threads are doing. The same.
+	jobs:    [dynamic]Job, // pending jobs, protected by `mutex`
+	running: [dynamic]rawptr, // owners of the running jobs, protected by `mutex`
 	mutex:   sync.Mutex,
 	wake:    sync.Cond,
-	done:    sync.Cond, // a job
+	done:    sync.Cond, // signaled when a job completes
 	quit:    bool,
 }
 
 LOADER_THREADS :: 4
 
 Job :: struct {
-	run:   proc(owner: rawptr, index: int), // on another thread. At the end it must change the state, with `load_done`.
+	run:   proc(owner: rawptr, index: int), // runs on a worker thread, and must finish with `load_done`
 	owner: rawptr,
 	index: int,
 }
@@ -32,21 +32,21 @@ Job :: struct {
 Load_State :: enum {
 	Empty,
 	Loading,
-	Loaded, // from the disk, but not on the graphics card yet
+	Loaded, // read, but not uploaded yet
 	Ready,
-	Failed, // could not be read. Stays like this, so that we don't try again every frame.
+	Failed, // unreadable. Permanent, to avoid retrying every frame.
 }
 
 load_state :: proc(state: ^Load_State) -> Load_State { return intrinsics.atomic_load(state) }
 
-// At the end of a job, as from now on others read what it loaded.
+// Publishes the result of a job, with release semantics.
 load_done :: proc(state: ^Load_State, ok: bool) { intrinsics.atomic_store(state, Load_State.Loaded if ok else .Failed) }
 
 loader_start :: proc(loader: ^Loader) {
 	for &t in loader.threads { t = thread.create_and_start_with_poly_data(loader, loader_run, context) }
 }
 
-// Waits for the jobs that are running, and forgets the others.
+// Waits for running jobs, and discards pending ones.
 loader_stop :: proc(loader: ^Loader) {
 	sync.mutex_lock(&loader.mutex)
 	loader.quit = true
@@ -61,7 +61,7 @@ loader_stop :: proc(loader: ^Loader) {
 	delete(loader.running)
 }
 
-// Afterwards no thread uses anything of this owner, until there is a new job for it.
+// Afterwards no thread accesses memory of this owner, until a new job is enqueued.
 loader_forget :: proc(loader: ^Loader, owner: rawptr) {
 	sync.guard(&loader.mutex)
 	#reverse for job, i in loader.jobs { if job.owner == owner { ordered_remove(&loader.jobs, i) } }

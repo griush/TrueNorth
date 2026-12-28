@@ -26,11 +26,11 @@ location_to_tile_and_back :: proc(t: ^testing.T) {
 				faces += {tile.face}
 				testing.expect(t, sample.x >= 0 && sample.x <= QUADS && sample.y >= 0 && sample.y <= QUADS)
 				error := distance(place, tile_location(tile, sample))
-				testing.expectf(t, error < 1e-6, "%v, %v is off by %v m", lat, lon, error)
+				testing.expectf(t, error < 1e-6, "%v, %v: error of %v m", lat, lon, error)
 			}
 		}
 	}
-	testing.expect(t, faces == ~{}, "every face should be used")
+	testing.expect(t, faces == ~{}, "all faces must occur")
 }
 
 @(test)
@@ -39,7 +39,7 @@ neighbors_share_their_edge :: proc(t: ^testing.T) {
 	for i in 0..=QUADS {
 		testing.expect(t, distance(tile_location(a, {QUADS, f64(i)}), tile_location(b, {0, f64(i)})) < 1e-6)
 	}
-	// Also around the corner of the cube: from the top of Positive_X to the pole.
+	// Continuity across a cube edge: from the top of Positive_X to the pole.
 	for i in 0..=QUADS {
 		place := tile_location(a, {f64(i), QUADS})
 		face, point := location_face({place.latitude + 1e-9, place.longitude, 0})
@@ -55,7 +55,7 @@ tiles_are_about_as_large_as_promised :: proc(t: ^testing.T) {
 			tile := Tile{.Positive_Y, 4, x, y}
 			spacing := distance(tile_location(tile, {128, 128}), tile_location(tile, {129, 128}))
 			ratio := spacing / level_spacing(4)
-			testing.expectf(t, ratio > 0.7 && ratio < 1.3, "%v x the average", ratio)
+			testing.expectf(t, ratio > 0.7 && ratio < 1.3, "%v x the mean", ratio)
 		}
 	}
 }
@@ -76,7 +76,7 @@ compression_loses_nothing :: proc(t: ^testing.T) {
 	testing.expect_value(t, err, nil)
 	testing.expect_value(t, heights_decompress(compressed, after), nil)
 	testing.expect(t, before^ == after^)
-	testing.expect(t, heights_decompress(compressed[:len(compressed) / 2], after) != nil, "half a tile should be an error")
+	testing.expect(t, heights_decompress(compressed[:len(compressed) / 2], after) != nil, "truncated data must be rejected")
 }
 
 @(test)
@@ -84,8 +84,8 @@ only_the_sea_is_at_zero :: proc(t: ^testing.T) {
 	header := Header{height_offset = -1050, height_scale = 0.1875}
 	for height in ([]f64{-400, -1, -0.01, 0, 0.01, 1, 3143, 8849}) {
 		stored := sample_to_height(header, height_to_sample(header, height))
-		testing.expectf(t, (stored == 0) == (height == 0), "%v became %v", height, stored)
-		testing.expectf(t, abs(stored - height) < 0.2, "%v became %v", height, stored)
+		testing.expectf(t, (stored == 0) == (height == 0), "expected %v, got %v", height, stored)
+		testing.expectf(t, abs(stored - height) < 0.2, "expected %v, got %v", height, stored)
 	}
 	testing.expect(t, math.is_nan(sample_to_height(header, height_to_sample(header, math.nan_f64()))))
 }
@@ -132,7 +132,7 @@ write_and_read_region :: proc(t: ^testing.T) {
 	testing.expect(t, abs(sample_to_height(region.header, height_to_sample(region.header, 3143.1)) - 3143.1) < 0.101)
 	region_close(&region)
 
-	// Damage it in a few places. That may be noticed or not, but must never crash.
+	// Fuzzing: corrupt bytes may go undetected, but must not cause a crash.
 	data, _ := os.read_entire_file(PATH, context.temp_allocator)
 	for i in 0..<200 {
 		damaged := make([]u8, len(data), context.temp_allocator)
@@ -150,7 +150,7 @@ write_and_read_region :: proc(t: ^testing.T) {
 	}
 }
 
-// The one that the game makes when it has no other.
+// The built-in fallback.
 @(test)
 earth_without_land :: proc(t: ^testing.T) {
 	sea, data, err := region_only_sea()
@@ -161,19 +161,19 @@ earth_without_land :: proc(t: ^testing.T) {
 	heights := new(Heights)
 	defer free(heights)
 	testing.expect_value(t, region_read_tile(sea, {max(Face), WORLD_MAX_LEVEL, 7, 5}, heights), nil)
-	for h in heights { if sample_to_height(sea.header, h) != 0 { testing.fail_now(t, "there is land") } }
+	for h in heights { if sample_to_height(sea.header, h) != 0 { testing.fail_now(t, "unexpected land") } }
 }
 
-// The assets are in another repository, and everything has to work without them.
+// Assets are in a separate repository and optional.
 @(private="file")
 asset :: proc(name: string) -> (path: string, found: bool) {
 	path = strings.concatenate({#directory + "../assets/", name}, context.temp_allocator)
 	if os.is_file(path) { return path, true }
-	log.warnf("Not tested, as it isn't here: assets/%s", name)
+	log.warnf("Skipped, file not found: assets/%s", name)
 	return "", false
 }
 
-// The Earth that comes with the game: complete, and recognizable.
+// The global terrain must be complete and plausible.
 @(test)
 world_is_like_the_real_one :: proc(t: ^testing.T) {
 	path, found := asset("earth/world.terrain")
@@ -188,7 +188,7 @@ world_is_like_the_real_one :: proc(t: ^testing.T) {
 	defer free(heights)
 	for tile in world.tiles {
 		testing.expect_value(t, region_read_tile(world, tile, heights), nil)
-		for h in heights { if h == NO_DATA { testing.fail_now(t, "there is a hole") } }
+		for h in heights { if h == NO_DATA { testing.fail_now(t, "missing data") } }
 		free_all(context.temp_allocator)
 	}
 
@@ -205,7 +205,7 @@ world_is_like_the_real_one :: proc(t: ^testing.T) {
 		tile, sample := tile_at(earth.location_degrees(place.latitude, place.longitude, 0), WORLD_MAX_LEVEL)
 		testing.expect_value(t, region_read_tile(world, tile, heights), nil)
 		height := height_in_tile(world.header, heights, sample)
-		testing.expectf(t, height >= place.lowest && height <= place.highest, "%s is at %.0f m", place.name, height)
+		testing.expectf(t, height >= place.lowest && height <= place.highest, "%s: %.0f m", place.name, height)
 	}
 }
 
@@ -221,7 +221,7 @@ colors_are_at_the_right_place :: proc(t: ^testing.T) {
 	testing.expect(t, err == nil)
 	if err != nil { return }
 
-	// The first color of the block at this place, as red, green and blue from 0 to 1.
+	// First endpoint of the BC block at this location, as linear RGB from 0 to 1.
 	color_at :: proc(blocks: []u8, lat, lon: f64) -> [3]f32 {
 		x := int((lon + 180) / 360 * f64(WORLD_COLORS_SIZE.x)) / 4
 		y := int((90 - lat) / 180 * f64(WORLD_COLORS_SIZE.y)) / 4
@@ -233,7 +233,7 @@ colors_are_at_the_right_place :: proc(t: ^testing.T) {
 	amazon    := color_at(blocks, -5, -65)
 	greenland := color_at(blocks, 72, -40)
 	superior  := color_at(blocks, 47.7, -87.5)
-	siberia   := color_at(blocks, 62, 100) // under snow for most of the year
+	siberia   := color_at(blocks, 62, 100) // seasonal snow
 	testing.expectf(t, sahara.r > 0.5 && sahara.r > sahara.b * 1.3, "Sahara: %v", sahara)
 	testing.expectf(t, amazon.g < 0.35 && amazon.g > amazon.r,      "Amazon: %v", amazon)
 	testing.expectf(t, min(greenland.r, greenland.b) > 0.7,         "Greenland: %v", greenland)
@@ -241,7 +241,7 @@ colors_are_at_the_right_place :: proc(t: ^testing.T) {
 	testing.expectf(t, siberia.r < 0.45,                            "Siberia: %v", siberia)
 }
 
-// Compression loses nothing, whatever is in it.
+// Compression is lossless for arbitrary input.
 @(test)
 shore_compresses :: proc(t: ^testing.T) {
 	shore, back := new(Shore), new(Shore)
@@ -256,25 +256,25 @@ shore_compresses :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
-// From only land and sea, we find a straight coast halfway between the samples.
+// With only a land mask, the coastline is placed halfway between samples.
 @(test)
 shore_of_old_files :: proc(t: ^testing.T) {
 	header := Header{height_offset = -1050, height_scale = 0.1875}
 	heights, shore := new(Heights), new(Shore)
 	defer free(heights)
 	defer free(shore)
-	COAST :: 100 // the last sample in the sea
+	COAST :: 100 // last sea sample
 	for &h, i in heights { h = height_to_sample(header, 0 if i % STRIDE <= COAST else 5) }
 	shore_from_heights(header, heights, shore)
 	for x in 0..<STRIDE {
 		meters := shore_to_meters(shore[50 * STRIDE + x], 20)
 		expected := clamp((f64(x) - COAST - 0.5) * 20, -320, 320)
-		testing.expectf(t, abs(meters - expected) <= 2.6, "%d: %f instead of %f", x, meters, expected)
+		testing.expectf(t, abs(meters - expected) <= 2.6, "%d: got %f, expected %f", x, meters, expected)
 	}
 	free_all(context.temp_allocator)
 }
 
-// A coast from south to north, with a cliff of 20 m on its right, and a flat hill on that further on.
+// A north-south coastline with a 20 m cliff to the east, and a flat plateau beyond.
 @(private="file")
 coast_example :: proc(x, y: int) -> (height, shore: f64) {
 	spacing := level_spacing(11)
@@ -308,18 +308,18 @@ refined_coast :: proc(t: ^testing.T) {
 	shore   := new([STRIDE * STRIDE]f32, context.temp_allocator)
 	for column in u32(0)..<4 {
 		header := refine_example({.Positive_X, 13, column, 1}, heights, shore)
-		testing.expect(t, header != {}, "grass should stay grass")
+		testing.expect(t, header != {}, "class must be preserved")
 		for y in 0..=QUADS {
 			for x in 0..=QUADS {
 				i      := sample_index(x, y)
 				height := sample_to_height(header, heights[i])
-				testing.expect(t, (height == 0) == (shore[i] <= 0), "only the sea is exactly at 0")
-				testing.expect(t, height >= 0 && height < 55, "a curve shouldn't go far beyond its points")
+				testing.expect(t, (height == 0) == (shore[i] <= 0), "only the sea may be exactly 0")
+				testing.expect(t, height >= 0 && height < 55, "overshoot out of bounds")
 				if x % 4 != 0 || y % 4 != 0 { continue }
-				// The points of the file are still there, except where the cliff rises.
+				// Source samples are preserved, except along the cliff.
 				before, meters := coast_example(int(column) * QUADS / 4 + x / 4, QUADS / 4 + y / 4)
 				testing.expect(t, abs(f64(shore[i]) - meters) < 2 || abs(meters) > 280)
-				if meters > 20 { testing.expectf(t, abs(height - before) < 0.2, "%v m instead of %v m", height, before) }
+				if meters > 20 { testing.expectf(t, abs(height - before) < 0.2, "got %v m, expected %v m", height, before) }
 			}
 		}
 	}
@@ -358,7 +358,7 @@ roads_stay_the_same :: proc(t: ^testing.T) {
 		testing.expect(t, again[i].kind == road.kind && again[i].start == road.start && slice.equal(again[i].points, road.points))
 	}
 
-	// Broken files must give an error, or at least not crash.
+	// Corrupt input must be rejected, or at least not cause a crash.
 	bytes, _ := _decompress(compressed[4:], int((^u32le)(raw_data(compressed))^), context.temp_allocator)
 	for i in 0..<len(bytes) {
 		for value in ([]u8{0, 1, 127, 128, 255}) {
@@ -381,7 +381,7 @@ roads_stay_the_same :: proc(t: ^testing.T) {
 buildings_in_files :: proc(t: ^testing.T) {
 	list := []Building{
 		{kind = {height = 123, use = .Apartments, known = .Floors, color = {90, 80, 70}}, corners = {{10, 20}, {500, 25}, {490, 700}, {-30, 690}}, ends = {4}},
-		// With a courtyard.
+		// With an inner ring.
 		{kind = {height = 8300, use = .Office, known = .Mapped, color = {1, 2, 3}},
 		 corners = {{60000, 60000}, {66000, 60000}, {66000, 66000}, {60000, 66000}, {61000, 61000}, {61000, 62000}, {62000, 61000}}, ends = {4, 7}},
 		{kind = {height = 25, known = .Guess}, corners = {{0, 0}, {30, 0}, {0, 30}}, ends = {3}},
@@ -396,7 +396,7 @@ buildings_in_files :: proc(t: ^testing.T) {
 	}
 	buildings_delete(read)
 
-	// Broken files must give an error or something harmless, never a crash.
+	// Corrupt input must be rejected or decode to valid data, without crashing.
 	bytes, _ := _decompress(compressed[4:], int((^u32le)(raw_data(compressed))^), context.temp_allocator)
 	for i in 0..<len(bytes) {
 		for value in ([]u8{0, 1, 127, 128, 255}) {
@@ -428,7 +428,7 @@ places_outside_tiles :: proc(t: ^testing.T) {
 area_gets_full_detail :: proc(t: ^testing.T) {
 	for area in ([]Area{{27.6, -18.22, 27.9, -17.8}, {-54.9, -68.4, -54.7, -68.1}, {-0.5, 9, 0.5, 10}}) {
 		larger := area_with_blend(area)
-		// At the side closest to the equator too, where a degree is longer.
+		// Includes the side nearest to the equator, where a degree of longitude is longer.
 		for latitude in ([]f64{area.south, area.north}) {
 			scale := earth.meters_per_degree(math.to_radians(latitude))
 			for margin in ([]f64{

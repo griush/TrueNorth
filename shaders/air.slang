@@ -1,9 +1,9 @@
 /*
-Follows the light through the air, for everything on the screen. See `air_length` in atmosphere.slang.
+Computes aerial perspective in froxels. See `air_length` in atmosphere.slang.
 
-	1. columns: go along each column of the grid, and write down what we have at every place.
-	2. copy:    from there to textures, as those can mix neighbors for us. The layers of the grid are next to each other in it.
-	3. sky:     the same for directions with nothing in them, in an image of its own.
+	1. columns: integrates in-scattering and transmittance along each column of the froxel grid.
+	2. copy:    copies the result to textures, for filtered sampling. Depth slices are arranged in an atlas.
+	3. sky:     the same integral for rays without geometry, in a separate image.
 */
 import frame;
 import atmosphere;
@@ -15,17 +15,17 @@ import numbers;
 struct Air_Constants {
 	float4x4         last_camera;
 	Frame_Constants *frame;
-	uint2           *cells;    // two for each place: light, and which part passes
-	uint            *lit;      // which part of the sunlight gets past the clouds, and past the mountains
-	uint            *last_lit; // of the last frame
+	uint2           *cells;    // two per froxel: in-scattered light, and transmittance
+	uint            *lit;      // sunlight visibility, separately for clouds and terrain
+	uint            *last_lit; // history
 	float3           camera_moved;
 	float            last_reach;
-	uint             number;   // of the frame
+	uint             number;   // frame index
 	uint             has_last;
 };
 [[vk::push_constant]] ConstantBuffer<Air_Constants> constants;
 
-// From 0 to 1, and different for everything. PCG, by Mark Jarzynski and Marc Olano.
+// Hash to 0 to 1. PCG, by Mark Jarzynski and Marc Olano.
 float3 random3(uint3 v) {
 	v = v * 1664525u + 1013904223u;
 	v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
@@ -34,17 +34,17 @@ float3 random3(uint3 v) {
 	return float3(v >> 8) / 16777216.0;
 }
 
-// Two numbers from 0 to 1.
+// Two random numbers from 0 to 1.
 uint   pack_lit(float2 v) { return uint(v.x * 65535 + 0.5) | uint(v.y * 65535 + 0.5) << 16; }
 float2 unpack_lit(uint v) { return float2(v & 0xFFFF, v >> 16) / 65535; }
 
 int cell_index(int3 at) { return ((at.z * AIR_GRID.y + at.y) * AIR_GRID.x + at.x) * 2; }
 
 /*
-Beams of light are much thinner than the pieces of a column, so one look per piece would miss most of them. Instead, look at another
-random place in each frame, and mix that with what we saw before. The world stands still, so only the camera's movement counts.
+Crepuscular rays are much thinner than a froxel, so a single visibility sample would alias. The sample position is jittered per frame and
+accumulated temporally. The world is static, so reprojection only depends on camera motion.
 */
-float2 lit_before(Frame_Constants *f, float3 relative) { // -1 if we don't know
+float2 lit_before(Frame_Constants *f, float3 relative) { // -1 if there is no history
 	relative += constants.camera_moved;
 	float4 position = mul(constants.last_camera, float4(relative, 1));
 	if (constants.has_last == 0 || position.w <= 0) return -1;
@@ -90,7 +90,7 @@ void columns(uint3 thread : SV_DispatchThreadID) {
 			float2 now    = 0;
 			float3 start  = random3(uint3(thread.xy, i));
 			for (int j = 0; j < looks; j++) {
-				// Each place starts somewhere else, and then goes in steps that spread evenly ("R3", by Martin Roberts).
+				// Random offset per froxel, followed by a low-discrepancy sequence (R3, by Martin Roberts).
 				float3 random = frac(start + (constants.number + j) * float3(0.8191725, 0.6710436, 0.5497005)) - 0.5;
 				float2 at     = screen + random.xy * float2(2, -2) / (AIR_GRID.xy - 1);
 				now += lit_at(f, normalize(f->forward + f->right * at.x + f->up * at.y) * (lerp(from, to, random.z + 0.5) / line.scale), line.shadows);
@@ -123,7 +123,7 @@ Copy copy_fragment(Screen_Varyings input) {
 [shader("fragment")]
 float4 sky_fragment(Screen_Varyings input) : SV_Target {
 	Frame_Constants *f = constants.frame;
-	float2 at = (input.position.xy - 0.5) / (SKY_SIZE - 1); // the outer pixels are exactly at the edges
+	float2 at = (input.position.xy - 0.5) / (SKY_SIZE - 1); // the outer texel centers are exactly at the edges
 	Air   air = look_through(f, sky_direction(f, at), 1e12, 24);
 	return float4((air.light + air.transmitted * night_sky(f)) * f->air_scale, 1);
 }

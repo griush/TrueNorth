@@ -4,18 +4,18 @@ import "core:math/linalg"
 import "forge:gpu"
 import "terrain"
 
-// Draws the buildings of the tiles that are on the screen, and their shadows. See building_tiles.odin for how they are made.
+// Renders the buildings of the visible tiles, and their shadows. For mesh generation, see building_tiles.odin.
 Building_Renderer :: struct {
 	device:          ^gpu.Device,
 	pipeline:        gpu.Pipeline,
 	shadow_pipeline: gpu.Pipeline,
-	reach:           f64,  // how many times their own size they can be away
-	near:            bool, // there are some around here
+	reach:           f64,  // draw distance as a multiple of the building size
+	near:            bool, // buildings exist near the camera
 }
 
 /*
-A building of 10 m is 2 pixels high from 6 km. Nobody misses it there, so it's gone: before that, it slowly sinks into the ground. This also
-matches what is in the tiles, as those that are further away don't have the small ones.
+A 10 m building covers 2 pixels at 6 km, and is culled there. Before that it is lowered into the ground gradually, to avoid popping. The
+thresholds match the tile contents, as coarser tiles omit small buildings.
 */
 BUILDINGS_REACH :: 600.0
 
@@ -42,14 +42,14 @@ buildings_create :: proc(b: ^Building_Renderer, device: ^gpu.Device) -> gpu.Erro
 		one_sided     = true,
 	}
 	b.pipeline = gpu.pipeline_create(device, desc) or_return
-	// The view from the Sun is mirrored, so this one only draws the walls on the dark side. They make the same shadow, and what is in the
-	// light can't get a shadow from itself.
+	// The light view is mirrored, so back-face culling keeps the faces turned away from the light. The shadow is identical, and lit faces can't
+	// self-shadow.
 	desc.vertex_entry, desc.fragment_entry, desc.color_formats = "shadow_vertex", "shadow_fragment", {}
 	b.shadow_pipeline = gpu.pipeline_create(device, desc) or_return
 	return nil
 }
 
-// Before anything else of these. `distance` comes from the settings: 1 is normal.
+// Call before the other procedures. `distance` is a scale from the graphics settings, with 1 as default.
 buildings_update :: proc(b: ^Building_Renderer, ground: ^Ground, distance: f64) {
 	b.reach = BUILDINGS_REACH * distance
 	b.near  = false
@@ -80,7 +80,7 @@ buildings_draw :: proc(b: ^Building_Renderer, ground: ^Ground, cmd: ^gpu.Command
 	}
 }
 
-// To one of the maps of near_shadows.odin.
+// Renders to one of the cascades of near_shadows.odin.
 buildings_draw_shadow :: proc(b: ^Building_Renderer, s: ^Near_Shadow_Maps, ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Address, camera: Camera, index: int) {
 	if !b.near { return }
 	gpu.cmd_set_pipeline(cmd, b.shadow_pipeline)
@@ -104,9 +104,10 @@ buildings_draw_shadow :: proc(b: ^Building_Renderer, s: ^Near_Shadow_Maps, groun
 }
 
 /*
-Which blocks of which slot have the buildings and lamps of a part of the ground. `count` is how many blocks per side. `slot` is -1 if there are none.
+The slot and blocks that contain the buildings and lamps of a patch of terrain. `count` is the number of blocks per side. `slot` is -1 if there are
+none.
 
-Tiles that we made ourselves have no buildings, only the larger one from the file that they are a part of. The coarsest tiles have none either.
+Refined tiles have no buildings of their own, and refer to the ancestor from the region file. The coarsest levels have none.
 */
 building_blocks :: proc(ground: ^Ground, draw: Draw) -> (slot: int, from: [2]int, count: int) {
 	slot = draw.slot
@@ -117,7 +118,7 @@ building_blocks :: proc(ground: ^Ground, draw: Draw) -> (slot: int, from: [2]int
 		levels := uint(tile.level - terrain.BUILDINGS_LEVEL)
 		large  := terrain.Tile{tile.face, terrain.BUILDINGS_LEVEL, tile.x >> levels, tile.y >> levels}
 		found: bool
-		slot, found = ground.loaded[large] // always there, as we came from it
+		slot, found = ground.loaded[large] // always resident, as the traversal passed through it
 		if !found { return -1, {}, 0 }
 		corner := [2]int{int(tile.x - large.x << levels), int(tile.y - large.y << levels)} * 2 * BLOCK_ROW
 		from    = (corner + from) / int(1 << levels)
@@ -146,7 +147,7 @@ building_constants :: proc(b: ^Building_Renderer, ground: ^Ground, frame: gpu.Ad
 	}
 }
 
-// Only those that are large enough to be seen from here, and larger than `smallest`.
+// Only buildings above the size threshold for this distance, and above `smallest`.
 @(private="file")
 building_block_draw :: proc(b: ^Building_Renderer, ground: ^Ground, cmd: ^gpu.Command_Buffer, slot: int, block: ^Building_Block, camera: Camera, smallest: f64) {
 	needed := max((linalg.distance(block.around.center, camera.position) - block.around.radius) / b.reach, smallest)
@@ -156,7 +157,7 @@ building_block_draw :: proc(b: ^Building_Renderer, ground: ^Ground, cmd: ^gpu.Co
 	gpu.cmd_draw_indexed(cmd, ground.memory.buffer, (s.buildings.offset + s.building_blocks.indices) / size_of(u32) + block.first, count)
 }
 
-// For the trees, which must not grow there. 0 if there are none.
+// GPU address of the footprint mask for tree placement. 0 if there is none.
 covered_address :: proc(ground: ^Ground, slot: int) -> gpu.Address {
 	s := &ground.slots[slot]
 	if s.building_blocks == nil || s.buildings.size == 0 || s.building_blocks.covered < 0 { return 0 }

@@ -3,23 +3,22 @@ package source
 import "core:os"
 
 /*
-Where the bytes of a large file come from, when we only need some parts of it: the tiles of a region, or the models of a pack. Whoever reads
-them doesn't know if that's a file, memory, or later the internet: servers can also send just a part of a file ("range requests"), so that
-only needs another `read` here. And something that keeps what it got from there on the disk is again a source, which reads from another one.
+Random access to a large file of which only parts are needed, such as region tiles or pack entries. Abstracts the backing storage: a file, memory, or
+in the future HTTP range requests. A disk cache can be implemented as a source that wraps another one.
 */
 Source :: struct {
 	size: u64,    // bytes
-	data: rawptr, // whatever `read` needs
+	data: rawptr, // implementation state
 
-	// Fills all of `out`, or returns an error. It may take long, and several threads can call it at the same time. Call `read` below instead.
+	// Fills all of `out`, or returns an error. Blocking and thread-safe. Use the procedure `read` below instead.
 	read:  proc(source: Source, out: []u8, offset: u64) -> Error,
 	close: proc(source: Source), // or nil
 }
 
 Source_Error :: enum {
 	None,
-	Outside,   // there is nothing at that place
-	Too_Short, // it ended before it should
+	Outside,   // out of range
+	Too_Short, // unexpected end of file
 }
 
 Error :: union #shared_nil {
@@ -36,7 +35,7 @@ open_file :: proc(path: string) -> (source: Source, err: Error) {
 		return {}, size_err
 	}
 	read_file :: proc(source: Source, out: []u8, offset: u64) -> Error {
-		for done := 0; done < len(out); { // it may stop halfway, and must then be continued
+		for done := 0; done < len(out); { // handles partial reads
 			n := os.read_at((^os.File)(source.data), out[done:], i64(offset) + i64(done)) or_return
 			if n == 0 { return .Too_Short }
 			done += n
@@ -46,7 +45,7 @@ open_file :: proc(path: string) -> (source: Source, err: Error) {
 	return {size = u64(size), data = file, read = read_file, close = proc(source: Source) { os.close((^os.File)(source.data)) }}, nil
 }
 
-// `bytes` must stay there.
+// `bytes` must outlive the source.
 @(require_results)
 from_memory :: proc(bytes: []u8) -> Source {
 	read_memory :: proc(source: Source, out: []u8, offset: u64) -> Error {
@@ -63,7 +62,7 @@ read :: proc(source: Source, out: []u8, offset: u64) -> Error {
 	return source.read(source, out, offset)
 }
 
-// Also fine if it was never opened.
+// No effect on a zero value.
 close :: proc(source: ^Source) {
 	if source.close != nil { source.close(source^) }
 	source^ = {}

@@ -7,34 +7,34 @@ import "core:strconv"
 import "core:strings"
 
 /*
-Where planes roll and park. Taxiways are curves with a width, made of arcs as in package roads, because the yellow lines on them need a direction.
-Aprons, which are the large areas in front of terminals, are outlines.
+Pavement for taxiing and parking. Taxiways are curves with a width, composed of arcs as in package roads, as their centerline marking requires a
+direction. Aprons are polygons.
 */
 Taxiway :: struct {
-	name:    string, // the letter on its signs, such as A or N3. Can be empty.
-	width:   f64,    // 0 if an outline already has its pavement, so that this is only the line on it
+	name:    string, // designator as on its signs, such as A or N3. Can be empty.
+	width:   f64,    // m. 0 if the pavement is already covered by a polygon, so that only the centerline is drawn.
 	surface: Surface,
-	is_lane: bool,   // goes along parking places, so planes are slow there
+	is_lane: bool,   // aircraft stand taxilane, with reduced speed
 	points:  []Taxiway_Point,
 }
 
 Taxiway_Point :: struct {
 	location: earth.Location, // the height is 0
 	bend:     f64,            // of the arc that starts here, as in roads.Knot
-	junction: bool,           // others start, end or cross here
+	junction: bool,           // a taxiway starts, ends or crosses here
 }
 
 Apron :: struct {
 	surface: Surface,
-	rings:   [][]earth.Location, // the outline, and then its holes
+	rings:   [][]earth.Location, // outer ring, followed by the holes
 }
 
-MAX_TAXIWAY_WIDTH :: 63.0 // m, what fits in terrain.Road_Kind
+MAX_TAXIWAY_WIDTH :: 63.0 // m, limited by the encoding of terrain.Road_Kind
 
 @(private)
 Ring :: struct {
 	surface: Surface,
-	is_hole: bool, // in the last one that isn't
+	is_hole: bool, // belongs to the preceding outer ring
 	points:  []earth.Location,
 }
 
@@ -67,7 +67,7 @@ parse_taxiway :: proc(rest: ^string, allocator := context.allocator) -> (t: Taxi
 	return t, true
 }
 
-// Puts holes together with their outlines.
+// Assigns holes to their outer rings.
 @(private)
 aprons_from_rings :: proc(rings: []Ring, allocator := context.allocator) -> []Apron {
 	aprons := make([dynamic]Apron, allocator)
@@ -113,7 +113,7 @@ pavement_destroy :: proc(airport: Airport, allocator := context.allocator) {
 	delete(airport.aprons, allocator)
 }
 
-// What most taxiways of an airport are like, if the map doesn't say how wide they are: it depends on the planes that fit on its runways.
+// Default taxiway width when the map has no data, derived from the aircraft size supported by the runways.
 usual_taxiway_width :: proc(airport: Airport) -> f64 {
 	widest := 0.0
 	for r in airport.runways { widest = max(widest, r.width) }

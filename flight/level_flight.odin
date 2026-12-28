@@ -3,23 +3,21 @@ package flight
 import "core:math"
 import "core:math/linalg"
 
-// How to fly straight and level at some speed.
+// Trim solution for steady, level flight at a given speed.
 Level_Flight :: struct {
-	angle:           f64, // radians, how much the nose points up
-	bank:            f64, // radians, how much the right wing points down
+	angle:           f64, // radians, pitch
+	bank:            f64, // radians, bank angle, positive is right wing down
 	trim:            f64,
-	roll, yaw:       f64, // the stick and the rudder
-	throttle:        f64, // more than 1 if the engine is too weak
-	tow:             f64, // only without a propeller: how hard something has to pull at its nose, in parts of its weight
+	roll, yaw:       f64, // control inputs
+	throttle:        f64, // exceeds 1 if power is insufficient
+	tow:             f64, // without propeller only: required tow force relative to weight
 	propeller_speed: f64, // rad/s
 }
 
 /*
-Nothing may push the plane or turn it: that's six numbers that must be zero. And we have six things to change, which all
-affect several of them. So we try a small change of each, and from what that does, calculate how much of each we need
-as if everything was a straight line. It isn't, so repeat it a few times: this is "Newton's method".
+Solves for zero net force and moment, 6 equations with 6 unknowns, by Newton's method with a numerical Jacobian.
 
-`ok` is false if the plane can't, because it's too slow and stalls, or its elevator is too weak.
+`ok` is false if there is no solution, due to stall or insufficient elevator authority.
 */
 level_flight :: proc(model: ^Model, airspeed: f64, air: Air, flaps := 0.0) -> (level: Level_Flight, ok: bool) {
 	Vector :: [6]f64
@@ -29,13 +27,13 @@ level_flight :: proc(model: ^Model, airspeed: f64, air: Air, flaps := 0.0) -> (l
 		if model.engine.propeller.blades == 0 {
 			level.tow = x[2]
 		} else {
-			// The throttle follows from the speed of the propeller.
+			// The throttle is derived from the propeller speed.
 			level.propeller_speed = x[2] * model.engine.max_speed
 		}
 		return
 	}
 
-	// Forces and torques, all about 1 if they are as large as the weight.
+	// Forces and moments, normalized by the weight.
 	try :: proc(model: ^Model, state: ^State, level: ^Level_Flight, airspeed: f64, air: Air, flaps: f64) -> Vector {
 		state.velocity        = air.velocity + {0, airspeed, 0}
 		state.orientation     = linalg.quaternion_angle_axis_f64(level.angle, {1, 0, 0}) * linalg.quaternion_angle_axis_f64(level.bank, {0, 1, 0})
@@ -55,7 +53,7 @@ level_flight :: proc(model: ^Model, airspeed: f64, air: Air, flaps := 0.0) -> (l
 		return {total.y, total.z, turn.x, turn.y, turn.z, total.x}
 	}
 
-	state: State // keeps the circulation, so that every try starts close to its answer
+	state: State // preserves the circulation between iterations, for faster convergence
 	x := Vector{2 * math.RAD_PER_DEG, 0, 0.8, 0, 0, 0}
 	for _ in 0..<20 {
 		level = read(model, x)
@@ -64,16 +62,16 @@ level_flight :: proc(model: ^Model, airspeed: f64, air: Air, flaps := 0.0) -> (l
 		for w in wrong { largest = max(largest, abs(w)) }
 		if largest < 1e-5 { return level, true }
 
-		slopes: [6]Vector // one for each thing to change
+		slopes: [6]Vector // Jacobian columns
 		for &slope, i in slopes {
 			STEP :: 1e-3
 			moved := x
-			moved[i] += STEP if x[i] < 0.5 else -STEP // the controls do nothing beyond their limits
+			moved[i] += STEP if x[i] < 0.5 else -STEP // step inwards, as controls saturate at their limits
 			there := read(model, moved)
 			slope = (try(model, &state, &there, airspeed, air, flaps) - wrong) / (moved[i] - x[i])
 		}
 		change := solve(slopes, -wrong) or_break
-		// Not too far at once, or it ends up beyond the stall, where everything is the other way around.
+		// Limits the step size, to avoid divergence beyond the stall.
 		LIMITS :: Vector{0.05, 0.5, 1, 0.5, 0.5, 0.05}
 		x += linalg.clamp(change, -LIMITS, LIMITS)
 		x  = linalg.clamp(x, Vector{-1, -1, 0.02, -1, -1, -1}, Vector{1, 1, 100, 1, 1, 1})
@@ -81,12 +79,12 @@ level_flight :: proc(model: ^Model, airspeed: f64, air: Air, flaps := 0.0) -> (l
 	return
 }
 
-// How much of each column gives `wanted` together.
+// Solves the linear system for `wanted`.
 @(private="file")
 solve :: proc(columns: [6][6]f64, wanted: [6]f64) -> (x: [6]f64, ok: bool) {
 	c, w := columns, wanted
 	for k in 0..<6 {
-		// Start with the row where it matters the most.
+		// Partial pivoting.
 		best := k
 		for row in k + 1..<6 { if abs(c[k][row]) > abs(c[k][best]) { best = row } }
 		if abs(c[k][best]) < 1e-9 { return x, false }
@@ -106,4 +104,4 @@ solve :: proc(columns: [6][6]f64, wanted: [6]f64) -> (x: [6]f64, ok: bool) {
 	return x, true
 }
 
-GRAVITY :: 9.80665 // m/s², the standard one. For calculations about a plane, and not for flying it.
+GRAVITY :: 9.80665 // m/s², standard gravity, for nominal calculations rather than for the simulation.

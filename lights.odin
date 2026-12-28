@@ -9,17 +9,17 @@ import "roads"
 import "terrain"
 
 /*
-Lights at night. Windows are a part of the walls, see shaders/buildings.slang. Lamps are only points: from any distance, nearly all of them
-are smaller than a pixel. So each is a small spot, with as much light as really gets here. See shaders/lights.slang.
+Night lighting. Windows are part of the facade shader, see shaders/buildings.slang. Lamps are subpixel at nearly all distances, so they are
+rendered as point sprites with physically based intensity, see shaders/lights.slang.
 
-They also light up what is around them. There are thousands, too many to look at for every pixel. So we draw how much light gets to the ground,
-as seen from above, in a few maps around the camera, each larger than the one before. Then every pixel only has to look at one place there.
+Thousands of lamps illuminate their surroundings, too many for per-pixel light loops. Their irradiance on the ground is rendered from above into
+nested maps around the camera, so shading needs a single lookup.
 */
 Light_Renderer :: struct {
 	pipeline:     gpu.Pipeline,
 	map_pipeline: gpu.Pipeline,
 	maps:         [LAMP_MAPS]gpu.Texture,
-	places:       [LAMP_MAPS]Lamp_Map_Place, // when each was drawn
+	places:       [LAMP_MAPS]Lamp_Map_Place, // parameters of the last update of each map
 	frame:        int,
 	buffers:      [gpu.FRAMES_IN_FLIGHT]gpu.Buffer, // Lamps
 }
@@ -32,7 +32,7 @@ Lamp_Map_Place :: struct {
 
 LAMP_MAPS       :: 3
 LAMP_MAP_PIXELS :: 1024
-LAMP_MAP_SIZES  :: [LAMP_MAPS]f64{500, 3500, 25_000} // m, half of a side
+LAMP_MAP_SIZES  :: [LAMP_MAPS]f64{500, 3500, 25_000} // m, half extent
 
 // These must match shaders/common/lamps.slang and frame.slang.
 Lamp_Map :: struct {
@@ -48,19 +48,19 @@ Lamps :: struct {
 
 // Must match shaders/lights.slang.
 Light_Point :: struct {
-	at:     [2]f32, // in quads of the tile
-	height: f32,    // m above the sea
-	kind:   u32,    // Light_Kind: 6 bits, how many levels less detailed tiles still have it: 2, random: 8, and for lamps, how strong they are in steps of 100 candela: 14, orange: 1, high: 1. See airport_lights.odin for airports.
+	at:     [2]f32, // tile coordinates, in quads
+	height: f32,    // m MSL
+	kind:   u32,    // Light_Kind: 6 bits, number of coarser levels that retain it: 2, random: 8. For lamps: intensity in units of 100 candela: 14, sodium: 1, high: 1. For airports, see airport_lights.odin.
 }
 Light_Kind :: enum u32 { Tower, Lamp, Taxi_Edge, Taxi_Center, Guard, Beacon, Flood, Approach, Approach_Red, Flash }
 
-// While we make a tile.
+// State during tile generation.
 Block_Light :: struct {
 	using point: Light_Point,
 	block: int,
 }
 
-// From here on, buildings have a red light on top, for planes.
+// Minimum building height for an obstruction light.
 TOWER_HEIGHT :: 100.0 // m
 
 Light_Constants :: struct {
@@ -71,7 +71,7 @@ Light_Constants :: struct {
 	map_:   u32,
 }
 
-// How many windows are lit when it's dark, for every hour that clocks say.
+// Fraction of lit windows at night, by local hour.
 @(private="file", rodata)
 HOMES_LIT := [24]f64{
 	0.20, 0.11, 0.07, 0.05, 0.05, 0.08, 0.18, 0.28, 0.25, 0.18, 0.15, 0.15,
@@ -83,7 +83,7 @@ OFFICES_LIT := [24]f64{
 	0.85, 0.85, 0.85, 0.85, 0.85, 0.75, 0.56, 0.42, 0.32, 0.25, 0.19, 0.15,
 }
 
-// `hour` is from 0 to 24.
+// `hour` is 0 to 24.
 windows_lit :: proc(hour: f64) -> (homes, offices: f64) {
 	from, part := math.modf(hour)
 	a, b := int(from) %% 24, (int(from) + 1) %% 24
@@ -111,20 +111,20 @@ lights_create :: proc(l: ^Light_Renderer, device: ^gpu.Device) -> (err: gpu.Erro
 	return
 }
 
-// Draws the maps again that need it, and returns where the shaders find `Lamps`.
+// Updates the maps that need it, and returns the GPU address of `Lamps`.
 lights_draw_maps :: proc(l: ^Light_Renderer, ground: ^Ground, frame: gpu.Frame, frame_address: gpu.Address, camera: Camera, sun: [3]f64, jumped: bool) -> gpu.Address {
 	device := ground.device
 	axes   := earth.axes(camera.position)
 	above  := earth.height(camera.position) - ground_height(ground, camera.position)
 	lamps: Lamps
 	l.frame += 1
-	// From far above, only the lamps themselves are left.
+	// At high altitude only the point sprites remain visible.
 	lamps.show = linalg.dot(sun, axes.up) < 0.03 && above < 40_000
 	if !lamps.show { l.places = {} }
 	sizes := LAMP_MAP_SIZES
 	for &place, i in l.places {
 		if !lamps.show { break }
-		// Not in every frame, as lamps don't move. But they turn on, and new tiles arrive.
+		// Not updated every frame, as lamps are static. Invalidated by the time of day and by new tiles.
 		EVERY, TURN := [LAMP_MAPS]int{16, 32, 64}, [LAMP_MAPS]int{0, 4, 12}
 		under := camera.position - axes.up * above
 		if jumped || !place.drawn || l.frame % EVERY[i] == TURN[i] || linalg.distance(place.center, under) > sizes[i] / 8 {
@@ -182,7 +182,7 @@ light_constants :: proc(ground: ^Ground, frame: gpu.Address, index: int, camera:
 	}
 }
 
-// After everything that isn't transparent.
+// Call after opaque geometry.
 lights_draw :: proc(l: ^Light_Renderer, ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Address, camera: Camera, aspect: f64) {
 	gpu.cmd_set_pipeline(cmd, l.pipeline)
 	planes := view_planes(camera, aspect)
@@ -204,12 +204,12 @@ lights_draw :: proc(l: ^Light_Renderer, ground: ^Ground, cmd: ^gpu.Command_Buffe
 @(private="file") HIGHEST_LIGHT :: 900.0 // m
 
 /*
-Where the lamps along the roads of a tile are, for the loader threads. The map says which roads are lit, but for most of them nobody wrote
-it down. Then we guess: motorways are, and streets, and other roads only where there are streets around.
+Places the street lamps of a tile, on the loader threads. Lighting is rarely tagged in OpenStreetMap. Without a tag it is inferred: motorways
+and streets are lit, and other roads only in urban areas.
 
-Far tiles would have too many. But if each tile had its own lamps, they would all jump when a tile is replaced by a more detailed one. So all
-come from the same roads, those of the most detailed level, and every lamp has a number from 0 to 3 that says until which level it's there.
-In lights.slang, those that the next level doesn't have fade out before that, while the others get stronger. See `lamp_part`.
+Coarse tiles must reduce the count, but independent placement per level would cause popping. So lamps are always placed on the roads of the finest
+level, with a number from 0 to 3 for the coarsest level that retains them. In lights.slang, lamps absent from the next level fade out before the
+transition while the intensity of the others is increased. See `lamp_part`.
 */
 street_lamps :: proc(ground: ^Ground, tile: terrain.Tile, roads: []terrain.Road, header: terrain.Header, heights: ^terrain.Heights) -> (lights: []Block_Light, err: terrain.Error) {
 	if tile.level < terrain.ROADS_MIN_LEVEL || tile.level > terrain.ROADS_LEVEL { return }
@@ -229,7 +229,7 @@ street_lamps :: proc(ground: ^Ground, tile: terrain.Tile, roads: []terrain.Road,
 	return list[:], nil
 }
 
-// Those of `part`, one of the most detailed tiles, for the tile `whole` that it's in, with the heights of that.
+// Places the lamps of `part`, a tile of the finest level, into its ancestor `whole`, using the heights of the latter.
 @(private="file")
 street_lamps_add :: proc(
 	lights: ^[dynamic]Block_Light, part: terrain.Tile, all: []terrain.Road,
@@ -237,7 +237,7 @@ street_lamps_add :: proc(
 ) {
 	if len(all) == 0 { return }
 	QUADS_PER_STEP :: f64(terrain.QUADS) / terrain.ROAD_STEPS
-	random :: proc(a, b: u32) -> u32 { // the usual way to mix bits, from MurmurHash
+	random :: proc(a, b: u32) -> u32 { // integer hash with the finalizer of MurmurHash
 		h := a * 0x9E3779B1 ~ b * 0x85EBCA6B
 		h  = (h ~ h >> 16) * 0xC2B2AE35
 		return h ~ h >> 13
@@ -245,11 +245,11 @@ street_lamps_add :: proc(
 	axes   := terrain.road_axes(part)
 	back   := linalg.inverse(axes)
 	levels := uint(terrain.ROADS_LEVEL - whole.level)
-	corner := [2]f64{f64(part.x - whole.x << levels), f64(part.y - whole.y << levels)} * terrain.QUADS // of the part in the whole one
+	corner := [2]f64{f64(part.x - whole.x << levels), f64(part.y - whole.y << levels)} * terrain.QUADS // origin of the part in the ancestor
 
-	// Squares of 150 m with streets in them.
+	// Grid of 150 m cells that contain streets.
 	SQUARES :: 32
-	streets: [SQUARES + 2][SQUARES + 2]bool // with a border, so that we can look at neighbors
+	streets: [SQUARES + 2][SQUARES + 2]bool // padded for neighbor lookups
 	for road in all {
 		if road.class != .Residential && !(.Lit in road.flags && road.class > .Tertiary) { continue }
 		for p, i in road.points[:max(len(road.points) - 1, 0)] {
@@ -270,7 +270,7 @@ street_lamps_add :: proc(
 		return count >= 3
 	}
 
-	number := u32(0) // of the lamp, the same for every `whole`
+	number := u32(0) // lamp index, identical for every `whole`
 	for road in all {
 		if .Tunnel in road.flags || .Unlit in road.flags { continue }
 		if .Lit not_in road.flags && road.class > .Residential { continue }
@@ -299,7 +299,7 @@ street_lamps_add :: proc(
 					number += 1
 					dice := random(number, part.x * 7919 ~ part.y)
 
-					// Half of them are only in the most detailed level, a quarter until the next one, and an eighth each until the last two.
+					// Half of them are only in the finest level, a quarter up to the next one, and an eighth each up to the last two.
 					until := uint(dice & 7)
 					until  = 0 if until < 4 else 1 if until < 6 else until - 4
 					if until < levels { continue }
@@ -307,7 +307,7 @@ street_lamps_add :: proc(
 					height := terrain.height_in_tile(header, heights, here)
 					if math.is_nan(height) { continue }
 
-					// A district gets the same kind of lamps. Orange ones are old, and there are more left on large roads.
+					// Lamp type is uniform per district. Sodium lamps are older, and more common on large roads.
 					CELL   :: 32 // quads
 					orange := random(part.x * terrain.QUADS / CELL + u32(at.x) / CELL, part.y * terrain.QUADS / CELL + u32(at.y) / CELL) % 100 < (45 if large else 25)
 					append(lights, Block_Light{
@@ -324,7 +324,7 @@ street_lamps_add :: proc(
 	}
 }
 
-// Every level of tiles is there at least until this many m, times 2 for each one that is less detailed than those with all lamps.
+// Each level is resident at least up to this distance in m, doubled for every level coarser than the finest one.
 lamp_reach :: proc(ground: ^Ground) -> f64 {
 	return terrain.level_spacing(terrain.ROADS_LEVEL - 1) * terrain.QUADS * DETAIL_DISTANCE * ground.detail
 }

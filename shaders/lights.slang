@@ -1,5 +1,5 @@
 /*
-Lamps that are too small to see their shape. See lights.odin.
+Point lights below the pixel size. See lights.odin.
 */
 import frame;
 import tile;
@@ -10,18 +10,18 @@ import lamps;
 import spot;
 import numbers;
 
-// These must match lights.odin.
+// Must match lights.odin.
 struct Light_Point {
 	float2 at;     // in quads of the tile
-	float  height; // m above the sea
-	uint   kind;   // 0 is on a tower and 1 a street lamp. The rest is explained in lights.odin.
+	float  height; // m MSL
+	uint   kind;   // 0 for obstacle lights, 1 for street lamps. For the others see lights.odin.
 };
 
 struct Light_Constants {
 	Frame_Constants *frame;
 	Terrain_Tile    *tile;
 	Light_Point     *points;
-	float3           center; // of the tile, relative to the camera
+	float3           center; // of the tile, camera-relative
 	uint             map;
 };
 [[vk::push_constant]] ConstantBuffer<Light_Constants> constants;
@@ -35,23 +35,23 @@ struct Varyings {
 // As Light_Kind in lights.odin.
 static const uint TOWER = 0, LAMP = 1, TAXI_EDGE = 2, TAXI_CENTER = 3, GUARD = 4, BEACON = 5, FLOOD = 6, APPROACH = 7, APPROACH_RED = 8, FLASH = 9;
 
-// Red lights on towers: some always on, and others slowly go on and off, 30 times per minute.
+// Red obstacle lights: steady, or blinking at 30 cycles per minute.
 float3 tower_light(Frame_Constants *f, float random) {
 	float blink = 1;
 	if (random > 0.5) {
 		float moment = frac(f->seconds / 2 + random * 17);
 		blink = smoothstep(0, 0.15, moment) * smoothstep(0.65, 0.45, moment) * 2;
 	}
-	return float3(1, 0.045, 0.02) * 900 * blink; // candela
+	return float3(1, 0.045, 0.02) * 900 * blink; // cd
 }
 
-float candela(Light_Point p)   { return (p.kind >> 16 & 0x3FFF) * 100.0; } // straight down
+float candela(Light_Point p)   { return (p.kind >> 16 & 0x3FFF) * 100.0; } // towards the nadir
 bool  is_orange(Light_Point p) { return (p.kind >> 30 & 1) != 0; }
-float lamp_height(Light_Point p) { return (p.kind & 0x3F) == FLOOD ? 22 : p.kind >> 31 != 0 ? 11 : 7; } // m, over the ground
+float lamp_height(Light_Point p) { return (p.kind & 0x3F) == FLOOD ? 22 : p.kind >> 31 != 0 ? 11 : 7; } // m AGL
 
 /*
-What we see of the lights of an airport from here, in candela. `to_us` is the direction from the light.
-The colors are those of the glass in front of a white lamp, as in runway_lights.slang.
+Luminous intensity of an airport light towards the camera, in cd. `to_us` is the direction from the light to the camera. Colors are those of filtered white
+lamps, as in runway_lights.slang.
 */
 float3 airport_light(Frame_Constants *f, Light_Point p, float3 up, float3 to_us) {
 	uint   kind    = p.kind & 0x3F;
@@ -59,7 +59,7 @@ float3 airport_light(Frame_Constants *f, Light_Point p, float3 up, float3 to_us)
 	float  heading = (p.kind >> 16 & 0x3FFF) * (2 * PI / 16384);
 	float3 east    = normalize(cross(float3(0, 0, 1), up)), north = cross(up, east);
 	float  high    = dot(to_us, up);
-	// 1 if we look straight at it: we come from where planes with this heading come from.
+	// 1 on the beam axis, for an approach along this heading.
 	float  front   = -dot(to_us, east * sin(heading) + north * cos(heading)) / sqrt(max(1 - high * high, 1e-6));
 	switch (kind) {
 	case TAXI_EDGE:   return float3(0.03, 0.1, 1) * 25 * lerp(1, 0.4, saturate(high * 2));
@@ -69,7 +69,7 @@ float3 airport_light(Frame_Constants *f, Light_Point p, float3 up, float3 to_us)
 		return float3(1, 0.5, 0.05) * 300 * smoothstep(0, 0.08, moment) * smoothstep(0.5, 0.42, moment) * lerp(0.05, 1, smoothstep(0.3, 0.9, front));
 	}
 	case BEACON: {
-		// It turns 12 times per minute, and has a white light on one side and a green one on the other.
+		// Rotating beacon at 12 rpm, with a white and a green beam in opposite directions.
 		float turn   = frac(f->seconds / 5 + phase + atan2(dot(to_us, east), dot(to_us, north)) / (2 * PI));
 		float beam   = (turn < 0.5 ? turn : turn - 0.5) - 0.25;
 		float3 color = turn < 0.5 ? float3(1, 0.88, 0.7) : float3(0.03, 0.8, 0.3);
@@ -78,7 +78,7 @@ float3 airport_light(Frame_Constants *f, Light_Point p, float3 up, float3 to_us)
 	case APPROACH:     return float3(1, 0.88, 0.7) * 700 * lerp(0.01, 1, smoothstep(0.85, 0.98, front)) * lerp(1, 0.1, smoothstep(0.2, 0.5, high));
 	case APPROACH_RED: return float3(1, 0.03, 0.015) * 350 * lerp(0.01, 1, smoothstep(0.85, 0.98, front)) * lerp(1, 0.1, smoothstep(0.2, 0.5, high));
 	case FLASH: {
-		// Twice per second, the furthest one first, like a ball that rolls to the runway.
+		// Sequenced approach flashers, twice per second, from the outermost one towards the threshold.
 		float moment = frac(f->seconds * 2 - phase);
 		return float3(0.9, 0.95, 1.1) * 12000 * smoothstep(0.09, 0.0, moment) * lerp(0.01, 1, smoothstep(0.7, 0.95, front));
 	}
@@ -86,7 +86,7 @@ float3 airport_light(Frame_Constants *f, Light_Point p, float3 up, float3 to_us)
 	return 0;
 }
 
-// m, over the ground
+// m AGL
 float airport_light_height(uint kind) {
 	switch (kind) {
 	case TAXI_EDGE:   return 0.35;
@@ -111,18 +111,18 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 
 	Varyings output;
 	output.corner   = float2(square_corner(index)) * 2 - 1;
-	output.position = asfloat(0x7FC00000); // then the GPU skips it
+	output.position = asfloat(0x7FC00000); // NaN, discarded by the rasterizer
 	output.color    = 0;
 	float on = lamps_on(f, place.up, random);
-	if (kind >= GUARD && kind != FLOOD) on = lamps_on(f, place.up, 0.3); // their random number is something else
+	if (kind >= GUARD && kind != FLOOD) on = lamps_on(f, place.up, 0.3); // the random bits have a different use here
 	if (street || kind == TAXI_EDGE || kind == TAXI_CENTER) on *= lamp_part(f, distance, point.kind >> 6 & 3);
 	if (on == 0) return output;
 
 	Spot spot = spot_at(f, distance, airport ? 0.1 : 0.2);
 	float3 light = tower_light(f, random) * CANDELA;
 	if (street) {
-		// Most of the light goes down, but from above we still see some of the lamp, and the bright spot below it.
-		float down = dot(relative, place.up) / distance; // 1 if it's straight above us
+		// Mostly downward distribution, with some visibility of the lamp and its lit surroundings from above.
+		float down = dot(relative, place.up) / distance; // 1 at the zenith of the camera
 		light = (is_orange(point) ? ORANGE_LAMP : WHITE_LAMP) * candela(point) * lerp(0.08, 0.6, smoothstep(-0.05, 0.3, down)) * CANDELA;
 	}
 
@@ -130,7 +130,7 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 		light  = airport_light(f, point, place.up, -relative / distance);
 		light *= close_light(light, distance) * CANDELA;
 		if (all(light == 0)) return output;
-		relative *= 0.998; // a bit closer to us, as far away the terrain isn't exact
+		relative *= 0.998; // depth bias, as distant terrain is less precise
 	}
 
 	output.color        = light / spot.area * on * air_until(f, relative).transmitted;
@@ -144,14 +144,14 @@ float4 fragment_main(Varyings input) : SV_Target {
 	return float4(stored(constants.frame, input.color * spot_shape(input.corner)), 0);
 }
 
-// The maps of the light on the ground, see lamps.slang.
+// Top-view illuminance maps, see lamps.slang.
 struct Map_Varyings {
 	float4 position : SV_Position;
-	float2 from     : FROM; // m from the lamp
+	float2 from     : FROM; // m, relative to the lamp
 	nointerpolation float3 color  : COLOR;
 	nointerpolation float  height : HEIGHT; // m
 };
-static const float MAP_REACH = 5; // times its height
+static const float MAP_REACH = 5; // radius, as a multiple of the height
 
 [shader("vertex")]
 Map_Varyings map_vertex(uint index : SV_VulkanVertexID) {
@@ -169,7 +169,8 @@ Map_Varyings map_vertex(uint index : SV_VulkanVertexID) {
 	uint kind = point.kind & 0x3F;
 	if (kind != LAMP && kind != FLOOD || on == 0) return output;
 
-	// Glass sends the light to the sides, as if the lamp was higher. In the large maps it's as wide as a pixel, with the same light in total.
+	// The luminaire optics widen the distribution, modeled as an increased height. In coarse cascades it is widened to the texel size, with conserved
+	// energy.
 	output.height   = max(lamp_height(point) * 1.3, 1.4 * m.half_size / LAMP_MAP_PIXELS * 2);
 	output.from     = (float2(square_corner(index)) * 2 - 1) * output.height * MAP_REACH;
 	float2 at       = (float2(dot(from, m.east), dot(from, m.north)) + output.from) / m.half_size;
@@ -181,7 +182,7 @@ Map_Varyings map_vertex(uint index : SV_VulkanVertexID) {
 
 [shader("fragment")]
 float4 map_fragment(Map_Varyings input) : SV_Target {
-	// The further away, the weaker, and the more it comes from the side.
+	// Inverse-square law with the cosine of the incidence angle.
 	float h = input.height, square = dot(input.from, input.from);
 	float end = saturate(1 - square / (h * h * MAP_REACH * MAP_REACH));
 	return float4(input.color * h / pow(h * h + square, 1.5) * end * end, 0);

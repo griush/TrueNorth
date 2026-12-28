@@ -1,36 +1,36 @@
 /*
-What is painted on taxiways and aprons: yellow lines to follow, lines to wait at, and the numbers of stands. As for roads, a grid of squares says
-which of them are close, so a pixel only has to look at a few. See markings.odin.
+Painted markings on taxiways and aprons: centerlines, holding positions and stand numbers. As for roads, a uniform grid contains the markings near each
+cell, so only a few are tested per pixel. See markings.odin.
 */
 module markings;
 
 import arcs;
 import paint;
 
-// These must match markings.odin.
+// Must match markings.odin.
 static const int  GRID = 128;
 static const int  QUADS_PER_SQUARE = 2;
 static const uint LINE = 0, HOLD_RUNWAY = 1, HOLD_ILS = 2, HOLD_INTERMEDIATE = 3, STOP = 4, TEXT = 5;
 
 struct Marking {
-	float4 ends; // m. An arc for lines. The others go from left to right, for whoever comes to them.
+	float4 ends; // m. End points of an arc for lines. For other types, left and right end as seen from the approach direction.
 	float  bend;
 	uint   kind;
-	uint2  text; // 8 letters
+	uint2  text; // 8 characters
 };
 
 public struct Markings_Grid {
 	Marking *markings;
-	uint    *lists; // 16 bits for each
+	uint    *lists; // 16 bits per entry
 	uint     starts[GRID * GRID + 1];
 };
 
 /*
-x is how much of the pixel has paint, and y the same for the black around it, which makes it easier to see on concrete. `at` is in quads, `p` in
-meters, and the steps are how many meters it is to the next pixel.
+x is the paint coverage, and y the coverage of the black outline, which improves contrast on concrete. `at` is in quads, `p` in meters, and the
+steps are the pixel footprint in meters.
 */
 public float2 markings_at(Markings_Grid *grid, float2 at, float2 p, float2 step_x, float2 step_y) {
-	const float FURTHEST = 1.5; // m per pixel. Lines have 15 cm, so there is nothing left to see.
+	const float FURTHEST = 1.5; // m per pixel. Lines have a width of 15 cm, and are not visible beyond this.
 	float pixel = min(length(step_x), length(step_y));
 	int2  square = int2(floor(at / QUADS_PER_SQUARE));
 	if (pixel > FURTHEST || any(square < 0) || any(square >= GRID)) return 0;
@@ -57,7 +57,7 @@ public float2 markings_at(Markings_Grid *grid, float2 at, float2 p, float2 step_
 		float across = between(q.x, size.x, 0, wide), here = 0, around = 0;
 		switch (m.kind) {
 		case HOLD_RUNWAY:
-			// Solid lines on our side, and dashed ones on the side of the runway: whoever comes from there may go on.
+			// Solid lines on the holding side, and dashed lines on the runway side.
 			here   = across * (between(q.y, size.y, 0, 0.3) + between(q.y, size.y, 0.6, 0.9)
 			       + stripes(q.x, size.x, 0.9, 1.8) * (between(q.y, size.y, 1.2, 1.5) + between(q.y, size.y, 1.8, 2.1)));
 			around = across * between(q.y, size.y, -0.15, 2.25);
@@ -75,7 +75,7 @@ public float2 markings_at(Markings_Grid *grid, float2 at, float2 p, float2 step_
 			here = across * between(q.y, size.y, 0, 0.3);
 			break;
 		default:
-			// Each letter has a box of 3 by 9, and 0.7 to the next one.
+			// Glyph box of 3 x 9, with a spacing of 0.7.
 			uint count = m.text.x == 0 ? 0 : m.text.y == 0 ? firstbithigh(m.text.x) / 8 + 1 : firstbithigh(m.text.y) / 8 + 5;
 			float scale = wide / (count * 3.7);
 			int   n     = int(floor(q.x / scale / 3.7));

@@ -1,7 +1,7 @@
-package terrain_tool
+package generator
 
-import "../../earth"
-import "../../terrain"
+import "../earth"
+import "../terrain"
 import "core:compress/deflate"
 import "core:fmt"
 import "core:math"
@@ -9,41 +9,39 @@ import "core:os"
 import "core:strings"
 
 /*
-Heights from Copernicus GLO-30: a satellite measured the whole Earth with radar from 2011 to 2015, with a
-height about every 30 m. It measures what it sees from above, so forests and buildings are part of the ground. For
-buildings, see bare_ground.odin.
+Elevation from Copernicus GLO-30: a global radar survey from 2011 to 2015 with a resolution of 30 m. It is a surface model, so it includes vegetation
+and buildings. For the latter, see bare_ground.odin.
 
-There is a file for every square of 1 by 1 degree with land in it. Rows go from north to south.
+One GeoTIFF per 1 x 1 degree cell with land. Rows are ordered from north to south.
 */
 SERVER   :: "https://copernicus-dem-30m.s3.amazonaws.com"
-SERVER90 :: "https://copernicus-dem-90m.s3.amazonaws.com" // less detailed, but has all countries
+SERVER90 :: "https://copernicus-dem-90m.s3.amazonaws.com" // lower resolution, but with global coverage
 
-// The licence requires both sentences with everything that is made from it.
+// Attribution required by the license, for all derived products.
 NOTICE :: `Produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.
 The organisations in charge of the Copernicus programme by law or by delegation do not incur any liability for any use of the Copernicus WorldDEM-30.`
 
-ROWS :: 3600 // in a square, so 1 arcsecond or 31 m apart
+ROWS :: 3600 // per cell: 1 arcsecond, or 31 m
 
-// Each half as detailed as the one before, by averaging. This is what images on the GPU call mipmaps: to draw
-// something small, taking one of many samples gives noise, and averaging all of them each time is slow.
+// Mip chain by box filtering, to avoid aliasing at coarse levels.
 MIPS :: 4
 
 Square :: struct {
 	kind: enum {
 		Not_Loaded,
-		Sea,     // not in the list, as there is no land
-		Missing, // has land, but is not public. This is the case for Armenia and Azerbaijan.
+		Sea,     // not listed, as it contains no land
+		Missing, // contains land, but is not public. This applies to Armenia and Azerbaijan.
 		Land,
 	},
-	mips: [MIPS][]f32, // row by row
+	mips: [MIPS][]f32, // row-major
 }
 
-// By degrees from the north pole and from longitude -180: [0][0] is the square with corner 90 N 180 W.
+// Indexed by degrees from the north pole and from longitude -180: [0][0] is the cell with its corner at 90 N 180 W.
 Source :: struct {
 	squares: ^[180][360]Square,
 }
 
-// Degrees of longitude get narrower towards the poles, so there are fewer columns.
+// The number of columns decreases with latitude.
 columns :: proc(row_of_squares: int) -> int {
 	from_equator := 89 - row_of_squares if row_of_squares < 90 else row_of_squares - 90
 	switch {
@@ -62,8 +60,8 @@ square_name :: proc(row, column: int, spacing: int) -> string {
 		"N" if south >= 0 else "S", abs(south), "E" if west >= 0 else "W", abs(west))
 }
 
-// Downloads to a file, unless we already have it. With `bytes`, only the first part. Needs the program `curl`, for its encryption.
-// The file gets the date that the server says it's from.
+// Downloads a file, unless it is cached. `bytes` limits the size with a range request. Uses the curl executable for TLS. The file gets the
+// modification time of the server.
 download :: proc(url, path: string, bytes := 0) -> (ok: bool) {
 	if os.exists(path) { return true }
 	make_folder_for(path) or_return
@@ -87,29 +85,29 @@ make_folder_for :: proc(path: string) -> (ok: bool) {
 	if end < 0 { return true }
 	folder := path[:end]
 	if err := os.make_directory_all(folder); err != nil && err != .Exist {
-		fmt.eprintfln("cannot make the folder %s: %v", folder, err)
+		fmt.eprintfln("cannot create the directory %s: %v", folder, err)
 		return false
 	}
 	return true
 }
 
 print_broken :: proc(path: string) {
-	fmt.eprintfln("cannot read %s. If you delete it, it will be downloaded again.", path)
+	fmt.eprintfln("%s is corrupt. Delete it to download it again.", path)
 }
 
-// How many degrees of longitude and latitude these meters are.
+// Converts meters to degrees of longitude and latitude.
 to_degrees :: proc(place: earth.Location, meters: f64) -> [2]f64 {
 	return {meters / earth.METERS_PER_DEGREE / max(math.cos(place.latitude), 0.01), meters / earth.METERS_PER_DEGREE}
 }
 
-// Tiles stick out of the area, so data must go a bit further than its edge. In degrees, as above.
+// Tiles extend beyond the area, so data is required with a margin. In degrees, as above.
 margin_around :: proc(area: terrain.Area, level: u8) -> [2]f64 {
 	margin := terrain.level_spacing(level) * terrain.QUADS * 1.5 / earth.METERS_PER_DEGREE
 	middle := max(abs(area.south), abs(area.north))
 	return {margin / max(math.cos(math.to_radians(middle)), 0.05), margin}
 }
 
-// Fills in the mips of a square from its file.
+// Loads the mip chain of a cell from its file.
 square_load :: proc(square: ^Square, path: string, width: int) -> (ok: bool) {
 	file, err := os.read_entire_file(path, context.allocator)
 	if err != nil { return false }
@@ -122,7 +120,7 @@ square_load :: proc(square: ^Square, path: string, width: int) -> (ok: bool) {
 	return true
 }
 
-// Makes the less detailed mips from the first one.
+// Computes the coarser mip levels from the first one.
 square_average :: proc(square: ^Square, width: int) {
 	w, h := width, ROWS
 	for level in 1..<MIPS {
@@ -140,23 +138,22 @@ square_average :: proc(square: ^Square, width: int) {
 }
 
 /*
-The largest image of a TIFF file. That format can contain nearly anything, but all our sources are alike: square
-blocks of numbers, compressed with zlib.
+Minimal TIFF reader for the full-resolution image. Supports only the subset used by the data sources: tiled, with Deflate compression.
 */
 Tiff :: struct {
 	file:           []u8,
-	size, across:   [2]int, // in pixels, and in blocks
+	size, across:   [2]int, // in pixels, and in tiles
 	block_size:     int,
 	block_bytes:    int,
-	offsets, sizes: Tiff_Tag, // of the blocks
+	offsets, sizes: Tiff_Tag, // of the tiles
 }
 
 Tiff_Tag :: struct { count, value: int }
 
 Tiff_Kind :: enum {
-	Floats, // f32, with "predictor 3": numbers split in their 4 bytes, and only differences between bytes
+	Floats, // f32 with predictor 3: byte-wise differences of the split floating-point bytes
 	Bytes,
-	Colors, // 4 times u16 for each pixel, with "predictor 2": only differences between pixels
+	Colors, // 4 x u16 per pixel with predictor 2: horizontal differences
 }
 
 tiff_number :: proc(file: []u8, at, size: int) -> (value: int, ok: bool) {
@@ -165,7 +162,7 @@ tiff_number :: proc(file: []u8, at, size: int) -> (value: int, ok: bool) {
 	return value, true
 }
 
-// Skips the first images, as a file can have smaller versions after the largest. Fails if the file is not as expected.
+// Skips the given number of image directories, as overviews can follow the full resolution. Fails for unsupported layouts.
 tiff_open :: proc(file: []u8, width, height, block_size: int, kind: Tiff_Kind, skip := 0) -> (tiff: Tiff, ok: bool) {
 	if len(file) < 8 || string(file[:4]) != "II*\x00" { return }
 	directory := tiff_number(file, 4, 4) or_return
@@ -185,7 +182,7 @@ tiff_open :: proc(file: []u8, width, height, block_size: int, kind: Tiff_Kind, s
 		}
 	}
 
-	// By number: size, compression, numbers per pixel, predictor and block size.
+	// Tag IDs: size, compression, samples per pixel, predictor and tile size.
 	predictor := [Tiff_Kind]int{.Floats = 3, .Bytes = 1, .Colors = 2}
 	expected  := [?][2]int{
 		{256, width}, {257, height}, {259, 8}, {277, 4 if kind == .Colors else 1}, {317, predictor[kind]}, {322, block_size}, {323, block_size},
@@ -193,7 +190,7 @@ tiff_open :: proc(file: []u8, width, height, block_size: int, kind: Tiff_Kind, s
 	for e in expected {
 		if tags[e[0]].value != e[1] { return }
 	}
-	// Bits, and what kind of numbers. With several numbers per pixel, these are lists for which the tag only says where they are.
+	// Bits per sample and sample format. With several samples per pixel, the tag contains an offset to an array.
 	switch kind {
 	case .Floats: if tags[258].value != 32 || tags[339].value != 3 { return }
 	case .Bytes:  if tags[258].value != 8  || tags[339].value != 1 { return }
@@ -214,9 +211,9 @@ tiff_open :: proc(file: []u8, width, height, block_size: int, kind: Tiff_Kind, s
 	return tiff, true
 }
 
-// Decompresses one block. Those at the right and bottom edge are as large as the others, and partly empty.
+// Decompresses one tile. Tiles at the right and bottom edge have the full size, with padding.
 tiff_block :: proc(tiff: Tiff, block: int, bytes: ^[dynamic]u8) -> (ok: bool) {
-	// A single number is in the tag itself, more are elsewhere.
+	// A single value is stored inline, and arrays at an offset.
 	offset, size := tiff.offsets.value, tiff.sizes.value
 	if tiff.offsets.count > 1 {
 		offset = tiff_number(tiff.file, tiff.offsets.value + block * 4, 4) or_return
@@ -228,7 +225,7 @@ tiff_block :: proc(tiff: Tiff, block: int, bytes: ^[dynamic]u8) -> (ok: bool) {
 	return len(bytes) == tiff.block_bytes
 }
 
-// Reads the whole image.
+// Reads the entire image.
 tiff_decode :: proc(file: []u8, width, height, block_size: int, output: []f32) -> (ok: bool) {
 	tiff := tiff_open(file, width, height, block_size, .Floats) or_return
 	bytes := make([dynamic]u8)
@@ -248,7 +245,7 @@ tiff_decode :: proc(file: []u8, width, height, block_size: int, output: []f32) -
 	return true
 }
 
-// NaN where we have no data.
+// NaN if there is no data.
 @(private="file")
 get :: proc(source: Source, mip, row, column, width: int) -> f64 {
 	rows := ROWS >> uint(mip)
@@ -263,8 +260,7 @@ get :: proc(source: Source, mip, row, column, width: int) -> f64 {
 	return f64(square.mips[mip][r % rows * width + c % width])
 }
 
-// Catmull-Rom: a smooth curve through b and c, using their neighbors for its slope. Straight lines between
-// samples would show as facets, as our tiles have more samples than the source.
+// Catmull-Rom interpolation between b and c. Linear interpolation would show facets, as tiles have a higher sample density than the source.
 @(private="file")
 curve :: proc(a, b, c, d, t: f64) -> f64 {
 	return b + t / 2 * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a)))
@@ -272,17 +268,17 @@ curve :: proc(a, b, c, d, t: f64) -> f64 {
 
 @(private="file")
 smooth_height :: proc(source: Source, mip: int, latitude, longitude: f64) -> f64 {
-	// Averaging moved the first sample of each mip: it's now in the middle of those it came from.
+	// Box filtering shifts the sample centers of each mip level.
 	scale := f64(int(1) << uint(mip))
 	shift := (scale - 1) / 2
 
 	y      := ((90 - latitude) * ROWS - shift) / scale
 	row    := math.floor(y)
 	rows   : [4]f64
-	lowest := math.inf_f64(1) // of the 4 closest samples
+	lowest := math.inf_f64(1) // of the 4 nearest samples
 	for &value, i in rows {
 		r := int(row) + i - 1
-		width  := columns(clamp(r / (ROWS >> uint(mip)), 0, 179)) // differs per row, at some latitudes
+		width  := columns(clamp(r / (ROWS >> uint(mip)), 0, 179)) // depends on the latitude band
 		x      := ((longitude + 180) * f64(width) - shift) / scale
 		column := math.floor(x)
 		s: [4]f64
@@ -294,11 +290,11 @@ smooth_height :: proc(source: Source, mip: int, latitude, longitude: f64) -> f64
 	}
 	height := curve(rows[0], rows[1], rows[2], rows[3], y - row)
 
-	// The curve goes a bit too low where a slope ends. Next to the sea that would put the beach under water.
+	// Undershoot at the foot of a slope would place beaches below sea level.
 	return 0 if lowest == 0 && height < 0 else height
 }
 
-// The average height of an area of `spacing` meters around a place.
+// Mean elevation of an area of `spacing` meters around a point.
 source_height :: proc(source: Source, place: earth.Location, spacing: f64) -> f64 {
 	SOURCE_SPACING :: 30.9
 	mip    := clamp(int(math.floor(math.log2(spacing / SOURCE_SPACING))), 0, MIPS - 1)

@@ -1,11 +1,10 @@
 /*
-From light to a picture. The world is drawn with real amounts of light, where the Sun can be thousands of times as bright
-as a shadow. A screen can't show that, and neither can an eye or a camera see it all at once. So:
+Exposure and tone mapping: converts scene radiance to display values.
 
-	1. meter:  measure how bright the image is, in a small version of it. With the bloom, as the glare of the Sun is what blinds us.
-	   blur:   make that blurry, so that it says how bright each region is.
-	2. adapt:  move the eye towards that, a bit every frame. The result is a texture of a single pixel.
-	3. show:   add the bloom, multiply everything by the exposure that belongs to it, and squeeze the rest between black and white.
+	1. meter:  measures luminance in a downsampled image, including bloom, as glare affects adaptation.
+	   blur:   low-pass filter, for regional luminance.
+	2. adapt:  updates the adaptation state exponentially over time, stored in a 1 x 1 texture.
+	3. show:   adds bloom, and applies exposure and the tone mapping curve.
 */
 import frame;
 import bindless;
@@ -17,37 +16,37 @@ import screen;
 struct Picture_Constants {
 	uint2  *bloom;     // see bloom.slang
 	float2  bloom_size;
-	float   strength;  // the part of the light that goes astray
+	float   strength;  // scattered fraction of the light
 	uint   image;
 	uint   meter;
-	uint   regions;    // the meter, but blurry
-	uint   adapted;    // for step 2 the one of the last frame, for step 3 that of this one
-	uint   scaled_by;  // what the light of the image was multiplied with, see exposure.slang
+	uint   regions;    // blurred meter image
+	uint   adapted;    // adaptation state: the previous one in pass 2, and the current one in pass 3
+	uint   scaled_by;  // pre-exposure state of the image, see exposure.slang
 	uint   curve;
 	uint   automatic;
 	float  exposure;   // factor
-	float  adaptation; // 0 doesn't adapt, 1 makes everything equally bright
-	float  brighter;   // how much of the difference to adapt in this frame
+	float  adaptation; // 0 disables adaptation, 1 is full adaptation
+	float  brighter;   // adaptation rate for this frame
 	float  darker;
 	float  contrast;
 	float  saturation;
 	float  warmth;
-	float  local;      // how much each part of the image adapts by itself
-	float  night;      // how much color disappears in the dark
+	float  local;      // strength of local adaptation
+	float  night;      // strength of the Purkinje effect
 	float  vignette;
-	float  limit;      // stops, the most it can adapt to the dark
+	float  limit;      // stops, maximum adaptation to darkness
 };
 [[vk::push_constant]] ConstantBuffer<Picture_Constants> constants;
 
 [shader("vertex")]
 Screen_Varyings vertex_main(uint index : SV_VulkanVertexID) { return screen_vertex(index); }
 
-// log2 of what the eye is used to.
+// log2 of the adaptation luminance.
 float used_to() { return sample_texture_mipmap(constants.adapted, Sampler.Nearest_Clamp, 0.5, 0).x; }
 
 float luminance(float3 color) { return dot(color, float3(0.2126, 0.7152, 0.0722)); }
 
-// A mix of the 4 closest cells, as a sampler does with textures.
+// Bilinear interpolation of a buffer.
 float4 bloom_at(float2 uv) {
 	float2 p    = clamp(uv * constants.bloom_size - 0.5, 0, constants.bloom_size - 1);
 	uint2  a    = uint2(p), b = min(a + 1, uint2(constants.bloom_size) - 1);
@@ -58,8 +57,8 @@ float4 bloom_at(float2 uv) {
 }
 
 /*
-The light that goes astray, still multiplied by `light_scale`, and in w which part of the image is left. Near the edge of the screen, less comes
-in from outside, as we don't know what is there. So take away less too, or the edges would be darker.
+Scattered light, multiplied by `light_scale`, with the remaining fraction of the image in w. Near the screen edges, light from outside is missing, so
+the attenuation is reduced accordingly to prevent darkening.
 */
 float4 glare_at(float2 uv) {
 	if (constants.strength == 0) return float4(0, 0, 0, 1);
@@ -67,15 +66,14 @@ float4 glare_at(float2 uv) {
 	return float4(bloom.rgb * constants.strength, 1 - constants.strength * bloom.a);
 }
 
-static const float DAY = -0.9; // log2 of how bright a landscape is on a normal day
+static const float DAY = -0.9; // log2 of the typical daylight luminance
 
 // ---- 1
 
 static const int2 METER_SIZE = int2(64, 36);
 
 /*
-Eyes work with ratios: from 1 to 2 looks like as much as from 100 to 200. So we take averages of the logarithm, and that also
-keeps a tiny but extremely bright Sun from deciding everything.
+Averages log luminance, according to the logarithmic response of the eye. This also limits the influence of small, very bright areas such as the Sun.
 */
 [shader("fragment")]
 float meter_fragment(Screen_Varyings input) : SV_Target {
@@ -90,7 +88,7 @@ float meter_fragment(Screen_Varyings input) : SV_Target {
 			light += bright;
 		}
 	}
-	// The Sun in space is so small that the black around it would win, and then it would blind us.
+	// In space the Sun covers too few pixels to affect the average, which would cause overexposure.
 	return max(sum / 16, log2(light / 16) - 3);
 }
 
@@ -117,9 +115,9 @@ float adapt_fragment(Screen_Varyings input) : SV_Target {
 		for (int x = 0; x < METER_SIZE.x; x++) {
 			float2 uv     = (float2(x, y) + 0.5) / METER_SIZE;
 			float2 from   = uv * 2 - 1;
-			float  weight = exp(-1.5 * dot(from, from)); // what you look at counts for more
+			float  weight = exp(-1.5 * dot(from, from)); // center-weighted
 			float  cell   = sample_texture_mipmap(constants.meter, Sampler.Nearest_Clamp, uv, 0).x;
-			// So does what is bright. Or the black space around the Earth would make us think that it's night.
+			// Also weighted by luminance, so that a black background in space doesn't dominate.
 			weight  *= exp2(0.5 * cell);
 			sum     += weight * cell;
 			weights += weight;
@@ -127,17 +125,17 @@ float adapt_fragment(Screen_Varyings input) : SV_Target {
 	}
 	float now    = sum / weights;
 	float before = used_to();
-	if (!isfinite(now)) return before; // one broken pixel must not blind us forever
+	if (!isfinite(now)) return before; // a NaN would persist in the history
 	return lerp(before, now, now > before ? constants.brighter : constants.darker);
 }
 
 // ---- 3
 
-static const uint CURVE_ACES = 1, CURVE_NEUTRAL = 2; // and 0 is AgX
+static const uint CURVE_ACES = 1, CURVE_NEUTRAL = 2; // 0 is AgX
 
 /*
-AgX, by Troy Sobotka, in the short version of Benjamin Wrensch. Works like film: what gets brighter also loses color on its
-way to white. With a curve for red, green and blue apart, a bright orange becomes yellow instead.
+AgX by Troy Sobotka, in the approximation by Benjamin Wrensch. Similar to film, bright colors desaturate towards white, which avoids the hue shifts of
+per-channel curves.
 */
 float3 agx(float3 color) {
 	const float3x3 INSET = float3x3(
@@ -148,18 +146,17 @@ float3 agx(float3 color) {
 		 1.19687900512017,   -0.0980208811401368, -0.0990297440797205,
 		-0.0528968517574562,  1.15190312990417,   -0.0989611768448433,
 		-0.0529716355144438, -0.0980434501171241,  1.15107367264116);
-	const float DARKEST = -12.47393, BRIGHTEST = 4.026069; // log2
+	const float DARKEST = -12.47393, BRIGHTEST = 4.026069; // log2 of the input range
 
 	float3 x = mul(INSET, color);
 	x = saturate((log2(max(x, 1e-10)) - DARKEST) / (BRIGHTEST - DARKEST));
 	float3 x2 = x * x, x4 = x2 * x2;
 	x = 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
-	return pow(saturate(mul(OUTSET, x)), 2.2); // the screen's own curve comes after this
+	return pow(saturate(mul(OUTSET, x)), 2.2); // linearized, as the sRGB transfer function is applied by the swapchain
 }
 
 /*
-ACES, the standard of the film industry, in the short version of Stephen Hill. Has strong contrast, but very bright
-colors change: blue goes to purple.
+ACES, in the approximation by Stephen Hill. High contrast, with hue shifts of bright colors, such as blue towards purple.
 */
 float3 aces(float3 color) {
 	const float3x3 INPUT = float3x3(
@@ -171,18 +168,17 @@ float3 aces(float3 color) {
 		-0.10208,  1.10813, -0.00605,
 		-0.00327, -0.07276,  1.07602);
 
-	float3 x = mul(INPUT, color / 0.6); // it's made for more light than the others
+	float3 x = mul(INPUT, color / 0.6); // exposure normalization relative to the other curves
 	x = (x * (x + 0.0245786) - 0.000090537) / (x * (0.983729 * x + 0.4329510) + 0.238081);
 	return saturate(mul(OUTPUT, x));
 }
 
 /*
-PBR Neutral, by Khronos. Made for photos of products, so it leaves all colors as they are, and only squeezes the
-brightest ones together.
+Khronos PBR Neutral. Preserves base colors, and only compresses highlights.
 */
 float3 neutral(float3 color) {
-	const float START = 0.8 - 0.04; // of the squeezing
-	const float FADE  = 0.15;       // how fast colors go to white
+	const float START = 0.8 - 0.04; // start of the compression
+	const float FADE  = 0.15;       // rate of desaturation
 
 	float darkest = min(color.r, min(color.g, color.b));
 	color -= darkest < 0.08 ? darkest - 6.25 * darkest * darkest : 0.04;
@@ -213,20 +209,18 @@ float4 show_fragment(Screen_Varyings input) : SV_Target {
 	float exposure = constants.exposure;
 	if (constants.automatic != 0) {
 		float used = used_to();
-		// With a full Moon an eye gets to about 13 stops.
+		// Adaptation under a full Moon is about 13 stops.
 		exposure *= exp2(min((DAY - used) * constants.adaptation, constants.limit));
 
-		// Each part of an eye also adapts a bit by itself, so we can see what is in a shadow while the sky is bright. The
-		// regions are very blurry, or there would be a bright line around every mountain.
+		// Local adaptation, which increases the visible dynamic range. The regions are strongly blurred to prevent halos.
 		float region = sample_texture_mipmap(constants.regions, Sampler.Linear_Clamp, input.uv, 0).x;
-		// That doesn't help against glare, as it's not in the world but in the eye itself.
+		// Not applied to glare, which originates in the eye.
 		float local = exp2(clamp((used - region) * constants.local, -1, 2));
 		color = color * local + glare.rgb * min(local, 1);
 
-		// In the dark, only the cells in our eyes that don't see color still work. They prefer blue: a red
-		// flower turns black at night before its leaves do.
+		// Scotopic vision: rods have no color perception, and their sensitivity is shifted towards blue (Purkinje effect).
 		float dark  = (1 - smoothstep(-17, -7, used)) * constants.night;
-		// Where there is enough light, like in a lit window, the others work too.
+		// Fades out in bright areas, such as lit windows, where cones are active.
 		dark *= 1 - smoothstep(-21, -16, log2(max(dot(color, float3(0.2, 0.7, 0.1)), 1e-9)));
 		float seen  = dot(color, float3(0.06, 0.5, 0.44));
 		color       = lerp(color, seen * float3(0.93, 0.99, 1.14), dark);
@@ -239,14 +233,13 @@ float4 show_fragment(Screen_Varyings input) : SV_Target {
 	float2 from = input.uv * 2 - 1;
 	color *= 1 - constants.vignette * smoothstep(0.3, 2, dot(from, from));
 
-	const float GRAY = 0.18; // what we see as halfway between black and white
+	const float GRAY = 0.18; // middle gray
 	color = max(lerp(luminance(color), color, constants.saturation), 0);
 	color = GRAY * pow(color / GRAY, constants.contrast);
 
 	color = to_screen(color);
 
-	// Screens have only 256 steps of brightness, which is visible as bands in a smooth sky. A bit of noise,
-	// smaller than one step, hides them.
+	// Dithering, to prevent banding by the 8-bit quantization in smooth gradients.
 	float noise = pixel_noise(input.position.xy) - 0.5;
 	return float4(color + noise * max(2 * sqrt(color), 0.08) / 255, 1);
 }

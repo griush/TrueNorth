@@ -8,16 +8,14 @@ import "core:mem/virtual"
 import "core:strings"
 
 /*
-Adds the models of a glTF file to a pack, with their materials. It makes simpler versions of them for further away, and smaller images in
-a format that graphics cards can read directly.
+Imports the models of a glTF file into a pack, with their materials. Generates mesh LODs and block-compressed textures with mipmaps.
 
-What comes out is exactly what the game draws, so there is no other kind of model in between. If that isn't possible, `problem` says why, for
-whoever made the file.
+The output is the runtime format, without an intermediate representation. On failure, `problem` is a user-facing description.
 */
 @(require_results)
 add_gltf :: proc(b: ^Builder, path: string, tags := "", options := IMPORT_NORMAL) -> (problem: Problem) {
 	arena: virtual.Arena
-	if virtual.arena_init_growing(&arena) != nil { return "there is not enough memory" }
+	if virtual.arena_init_growing(&arena) != nil { return "out of memory" }
 	defer virtual.arena_destroy(&arena)
 	result_allocator := context.temp_allocator
 	{
@@ -28,19 +26,19 @@ add_gltf :: proc(b: ^Builder, path: string, tags := "", options := IMPORT_NORMAL
 	return nil
 }
 
-// What is wrong with a file, or nil.
+// Describes why the file was rejected, or nil.
 Problem :: union { string }
 
 Import_Options :: struct {
 	details:       [3]Detail,
-	pixels:        int, // the largest width and height of images
-	leaves_pixels: int, // more, as one image has many of them
-	scale:         f32, // for files that are not in meters
-	name:          string, // instead of the one in the file
-	author:        string, // the same. Who made it, and what others may do with it.
+	pixels:        int, // maximum texture dimension
+	leaves_pixels: int, // likewise for foliage, which uses texture atlases
+	scale:         f32, // for files with units other than meters
+	name:          string, // overrides the name in the file
+	author:        string, // overrides the author and license in the file
 }
 
-// How many triangles a version of a model can have.
+// Triangle budget per LOD.
 Detail :: struct { leaves, solid: int }
 
 IMPORT_NORMAL :: Import_Options{
@@ -58,16 +56,16 @@ _add_gltf :: proc(b: ^Builder, path, tags: string, options: Import_Options) -> (
 	notice := options.author
 	if notice == "" { notice = source.asset.copyright }
 	if notice == "" && extras.author != "" { notice = fmt.aprintf("%s, %s, %s", extras.author, extras.license, extras.source) }
-	if notice == "" { return "it doesn't say who made it, so write that too" }
+	if notice == "" { return "the file has no author or license metadata, so it must be entered manually" }
 
 	for &model, i in models {
 		if options.name != "" { model.name = options.name if len(models) == 1 else fmt.aprintf("%s %d", options.name, i + 1) }
 		for piece in model.pieces { for &p in piece.points { p *= options.scale } }
 	}
 
-	// First everything that can go wrong, so that a pack never gets half of a file.
+	// Validation precedes all modifications, so that a failed import leaves the pack unchanged.
 	for model in models {
-		if _, exists := builder_find(b^, .Model, model.name); exists { return fmt.aprintf("there is already a model called %q", model.name) }
+		if _, exists := builder_find(b^, .Model, model.name); exists { return fmt.aprintf("a model with the name %q already exists", model.name) }
 	}
 	materials := make(map[int]u32)
 	for model in models {
@@ -90,7 +88,7 @@ _has_holes :: proc(m: Gltf_Material) -> bool { return m.alphaMode == "MASK" || m
 _add_gltf_material :: proc(b: ^Builder, source: Gltf_Source, index: int, notice: string, options: Import_Options) -> (id: u32, problem: Problem) {
 	from := source.materials[index]
 	name := from.name if from.name != "" else fmt.aprintf("material %d", index + 1)
-	// Many files have a "Material" or "Leaves", and each is another one.
+	// Generic material names such as "Material" or "Leaves" are common, so collisions are renamed.
 	for n, first := 2, name; ; n += 1 {
 		if _, taken := builder_find(b^, .Material, name); !taken { break }
 		name = fmt.aprintf("%s %d", first, n)
@@ -98,7 +96,7 @@ _add_gltf_material :: proc(b: ^Builder, source: Gltf_Source, index: int, notice:
 
 	holes := _has_holes(from)
 	most  := options.leaves_pixels if holes else options.pixels
-	color := Image{4, make([][4]f32, 16)} // a white one, for those that are a single color
+	color := Image{4, make([][4]f32, 16)} // white, for untextured materials
 	for &p in color.pixels { p = 1 }
 	if texture, has_image := from.pbrMetallicRoughness.baseColorTexture.?; has_image { color = _gltf_image(source, texture) or_return }
 	factor := from.pbrMetallicRoughness.baseColorFactor.? or_else 1
@@ -108,7 +106,7 @@ _add_gltf_material :: proc(b: ^Builder, source: Gltf_Source, index: int, notice:
 		p.a   *= factor.a
 		alpha += p.a / f32(len(color.pixels))
 	}
-	if holes && alpha > 0.999 { return 0, fmt.aprintf("the material %q should be transparent, but its image has no transparency. Is it a JPEG? Use PNG.", name) }
+	if holes && alpha > 0.999 { return 0, fmt.aprintf("the material %q is transparent, but its texture has no alpha channel. Use PNG instead of JPEG", name) }
 	color = _resize(color, most)
 	material := Material{cut = from.alphaCutoff.? or_else 0.5 if holes else 0}
 	material.average = average_color(color.pixels)
@@ -116,7 +114,7 @@ _add_gltf_material :: proc(b: ^Builder, source: Gltf_Source, index: int, notice:
 	size  := [2]int{color.size.x, color.size.y}
 	bytes := _encode_leaves(color, material.cut) if holes else _encode(color, .BC1)
 	material.color = _add_texture(b, fmt.aprintf("%s color", name), notice, bytes, .BC3 if holes else .BC1, size) or_return
-	// Leaves are lit as a part of the whole tree, so there each bump would only be noise.
+	// Leaves are shaded with the smoothed normals of the crown, where normal maps would only add noise.
 	if bumps, has_bumps := from.normalTexture.?; has_bumps && !holes {
 		normal := _gltf_image(source, bumps) or_return
 		for &p in normal.pixels { p = p * 2 - 1 }
@@ -142,7 +140,7 @@ _add_texture :: proc(b: ^Builder, name, notice: string, blocks: []u8, format: Te
 	return added, nil
 }
 
-// `blocks` are all mipmaps, until the one of a single pixel.
+// `blocks` contains the full mip chain, down to 1 x 1.
 @(require_results)
 builder_add_texture :: proc(b: ^Builder, name, notice: string, blocks: []u8, format: Texture_Format, size: [2]int) -> (id: u32, err: Error) {
 	header := Texture_Header{format = format, width = u32(size.x), height = u32(size.y), mipmaps = u32(mipmap_count(size))}
@@ -158,14 +156,14 @@ mipmap_count :: proc(size: [2]int) -> (count: int) {
 	return
 }
 
-// To the largest powers of 2 that fit in `most` and in the image. Each new pixel is the average of what it covers.
+// Downscales to the largest powers of 2 within `most` and the image size, with an area-weighted box filter.
 @(private="file")
 _resize :: proc(image: Image, most: int) -> Image {
 	size := [2]int{1, 1}
 	for n, i in image.size { for size[i] * 2 <= min(n, most) { size[i] *= 2 } }
 	if size == image.size { return image }
 
-	// First all rows, and then all columns.
+	// Separable: rows first, then columns.
 	along :: proc(from: [][4]f32, count, next, lines, line_next: int, to: int) -> [][4]f32 {
 		out := make([][4]f32, lines * to)
 		scale := f32(count) / f32(to)
@@ -182,7 +180,7 @@ _resize :: proc(image: Image, most: int) -> Image {
 		return out
 	}
 	rows    := along(image.pixels, image.size.x, 1, image.size.y, image.size.x, size.x)
-	columns := along(rows, image.size.y, size.x, size.x, 1, size.y) // on its side
+	columns := along(rows, image.size.y, size.x, size.x, 1, size.y) // transposed
 	result  := Image{size, make([][4]f32, size.x * size.y)}
 	for x in 0..<size.x { for y in 0..<size.y { result.pixels[y * size.x + x] = columns[x * size.y + y] } }
 	return result
@@ -195,7 +193,7 @@ _encode :: proc(image: Image, format: Texture_Format) -> []u8 {
 	return out[:]
 }
 
-// All mipmaps, from the largest. Colors are linear, and normals from -1 to 1.
+// Full mip chain, largest first. Colors are linear, and normals are -1 to 1.
 append_mipmaps :: proc(out: ^[dynamic]u8, pixels: [][4]f32, full: [2]int, format: Texture_Format) {
 	level := make([][4]f32, len(pixels))
 	defer delete(level)
@@ -229,11 +227,11 @@ append_blocks :: proc(out: ^[dynamic]u8, pixels: [][4]f32, size: [2]int, format:
 	}
 }
 
-// For images with holes, which need two more things than others.
+// Additional processing for alpha-tested textures.
 @(private="file")
 _encode_leaves :: proc(image: Image, cut: f32) -> []u8 {
-	// Around a leaf the image can have any color. Smaller versions would mix it in, so first fill it with that of the nearest leaves:
-	// those are what is left when it is made so small that they reach there.
+	// Texels outside of the leaves have arbitrary colors, which would bleed into the mipmaps. They are filled with the color of the nearest leaves, taken
+	// from the coarser mip levels.
 	levels := make([dynamic]Image)
 	first  := Image{image.size, make([][4]f32, len(image.pixels))}
 	solid  := 0
@@ -265,8 +263,8 @@ _encode_leaves :: proc(image: Image, cut: f32) -> []u8 {
 		}
 	}
 
-	// Needles are thinner than a pixel from far away, and then nothing would be left of them. So keep the same part of the image solid, by
-	// making everything more or less transparent.
+	// Coverage preservation: thin features such as needles would fail the alpha test at coarse mip levels. Alpha is scaled per level to keep the
+	// fraction of opaque texels constant.
 	out := make([dynamic]u8)
 	for level in levels {
 		if level.size.x >= 8 && level.size.y >= 8 {
@@ -290,7 +288,8 @@ _encode_leaves :: proc(image: Image, cut: f32) -> []u8 {
 @(private="file")
 _model_make :: proc(model: Source_Model, source: Gltf_Source, materials: map[int]u32, options: Import_Options) -> []u8 {
 	is_leaves :: proc(source: Gltf_Source, p: Piece) -> bool { return _has_holes(source.materials[p.material]) }
-	// Each part gets as many triangles as its share of the area, of what is solid or of leaves. How many it had says nothing about that.
+	// The triangle budget is distributed by surface area, separately for solid and foliage parts. The original triangle count is not a useful
+	// weight.
 	total: [2]f32
 	areas := make([]f32, len(model.pieces))
 	for p, i in model.pieces {
@@ -338,7 +337,7 @@ _model_make :: proc(model: Source_Model, source: Gltf_Source, materials: map[int
 		append(&versions, Version{first_part = u32(len(parts))})
 		for piece in pieces {
 			if len(piece.corners) == 0 { continue }
-			// Textures repeat, so small numbers are enough.
+			// Textures wrap, so UVs are reduced to a small range.
 			uvs := make([][2]f32, len(piece.corners))
 			low, high := [2]f32{math.INF_F32, math.INF_F32}, [2]f32{-math.INF_F32, -math.INF_F32}
 			for t := 0; t < len(uvs); t += 3 {
@@ -364,7 +363,7 @@ _model_make :: proc(model: Source_Model, source: Gltf_Source, materials: map[int
 				away        := linalg.length(from_center)
 				normal      := c.normal / max(linalg.length(c.normal), 1e-9)
 				if leaves {
-					// Light on thousands of flat leaves is only noise. Lit like the round shape that they are a part of, they look like a tree.
+					// Per-leaf normals cause noisy shading. They are replaced by the normals of the crown's enclosing shape.
 					normal = from_center / max(away, 1e-6) + normal * 0.35 + {0, 0, 0.25}
 				}
 				if linalg.length(normal) < 1e-6 { normal = {0, 0, 1} }
@@ -372,11 +371,11 @@ _model_make :: proc(model: Source_Model, source: Gltf_Source, materials: map[int
 				vertex: Vertex
 				for n, k in (position - header.low) / header.size { vertex.position[k] = fraction(n) }
 				for n, k in (uvs[i] - low) / part.uv_size { vertex.uv[k] = fraction(n) }
-				// Little light gets to the middle of the crown. Things without leaves, such as rocks, have no inside.
+				// Precomputed ambient occlusion inside the crown. Not applied to models without foliage, such as rocks.
 				vertex.open   = fraction(math.pow(min(away, 1), 1.5) * 0.75 + 0.25) if total[1] > 0 else max(u16)
 				vertex.normal = fold_direction(normal)
 
-				// Corners that are the same become one.
+				// Deduplicates identical vertices.
 				number, found := known[vertex]
 				if !found {
 					number = u32(len(vertices))
@@ -395,7 +394,7 @@ _model_make :: proc(model: Source_Model, source: Gltf_Source, materials: map[int
 @(private="file")
 fraction :: proc(n: f32) -> u16 { return u16(clamp(n, 0, 1) * 65535 + 0.5) }
 
-// A direction as two numbers: the 8 sides of an octahedron, unfolded into a square. `unfold` in model.slang does the opposite.
+// Octahedral normal encoding. Decoded by `unfold` in model.slang.
 fold_direction :: proc(direction: [3]f32) -> [2]u16 {
 	d := direction / (abs(direction.x) + abs(direction.y) + abs(direction.z))
 	p := d.xy

@@ -1,15 +1,15 @@
-package terrain_tool
+package generator
 
-import "../../pack"
-import "../../terrain"
+import "../pack"
+import "../terrain"
 import "core:fmt"
 import "core:image/jpeg"
 import "core:os"
 import "core:time"
 
 /*
-The lights of cities, from NASA's Black Marble: photos of a whole year by the satellite Suomi NPP, without clouds, moonlight and fires. The
-version in gray only has what people turn on, so everything else is black.
+Global night lights from NASA's Black Marble: an annual composite from the Suomi NPP satellite, without clouds, moonlight and fires. The grayscale
+version only contains artificial light.
 */
 LIGHTS_FILE  :: "assets/earth/world_lights.bin"
 LIGHTS_CACHE :: "black-marble"
@@ -17,7 +17,7 @@ LIGHTS_URL   :: "https://assets.science.nasa.gov/content/dam/science/esd/eo/imag
 
 generate_world_lights :: proc() -> (ok: bool) {
 	start := time.tick_now()
-	fmt.println("Getting the satellite image, 3 MB...")
+	fmt.println("Fetching the satellite image, 3 MB...")
 	path := cached(LIGHTS_CACHE + "/2016.jpg")
 	if !download(LIGHTS_URL, path) { return }
 	file, read_err := os.read_entire_file(path, context.allocator)
