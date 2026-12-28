@@ -1,9 +1,7 @@
 package fsim
 
 import "core:math"
-import "forge:debug_ui"
 import "forge:gpu"
-import mu "vendor:microui"
 
 // What the user can change about how everything looks.
 Graphics :: struct {
@@ -79,66 +77,6 @@ LOOKS := [View]Look{
 
 graphics_default :: proc() -> Graphics {
 	return {look = LOOKS[.Eye], automatic = true, field_of_view = 60, tint = 0.5, beams = 1, corners = 1, quality = QUALITY_NORMAL}
-}
-
-graphics_panel :: proc(ui: ^debug_ui.State, g: ^Graphics) {
-	ctx := &ui.ctx
-	if mu.window(ctx, "Graphics", {900, 20, 340, 790}, {.NO_CLOSE}) {
-		if .ACTIVE in mu.header(ctx, "Camera", {.EXPANDED}) {
-			if debug_ui.dropdown(ui, "Preset", &g.view, VIEW_NAMES) { g.look = LOOKS[g.view] }
-			debug_ui.slider(ui, "Field of view", &g.field_of_view, 2, 110, "%.0f deg")
-			mu.layout_row(ctx, {-1})
-		}
-		if .ACTIVE in mu.header(ctx, "Quality", {.EXPANDED}) {
-			debug_ui.dropdown(ui, "Resolution", &g.resolution, RESOLUTION_NAMES)
-			debug_ui.slider(ui, "Terrain LOD", &g.terrain_detail, 0.5, 1.5, "%.2f x")
-			debug_ui.slider(ui, "Tree distance", &g.forests, 0, 2, "%.2f x")
-			debug_ui.slider(ui, "Building distance", &g.buildings, 0, 2, "%.2f x")
-			mu.layout_row(ctx, {-1})
-			mu.checkbox(ctx, "Terrain shadows", &g.terrain_shadows)
-			mu.checkbox(ctx, "Aircraft shadow", &g.plane_shadows)
-			mu.checkbox(ctx, "Tree and building shadows", &g.near_shadows)
-			mu.checkbox(ctx, "Anti-aliasing (TAA)",      &g.antialias)
-			mu.checkbox(ctx, "Bloom",                    &g.show_bloom)
-			mu.checkbox(ctx, "Ambient occlusion (SSAO)", &g.show_corners)
-		}
-		if .ACTIVE in mu.header(ctx, "Effects", {.EXPANDED}) {
-			if .ACTIVE in mu.treenode(ctx, "Exposure", {.EXPANDED}) {
-				debug_ui.slider(ui, "Compensation", &g.exposure, -5, 5, "%+.1f EV")
-				mu.layout_row(ctx, {-1})
-				mu.checkbox(ctx, "Auto exposure", &g.automatic)
-				if g.automatic {
-					debug_ui.slider(ui, "Strength",         &g.adaptation, 0,    1,  "%.2f")
-					debug_ui.slider(ui, "Maximum",          &g.limit,      0,    20, "%+.1f EV")
-					debug_ui.slider(ui, "Light adaptation", &g.brighter,   0.05, 5,  "%.1f s")
-					debug_ui.slider(ui, "Dark adaptation",  &g.darker,     0.05, 20, "%.1f s")
-					debug_ui.slider(ui, "Local exposure",   &g.local,      0,    1,  "%.2f")
-					debug_ui.slider(ui, "Night desat.",     &g.night,      0,    1,  "%.2f")
-				}
-				mu.layout_row(ctx, {-1})
-			}
-			if .ACTIVE in mu.treenode(ctx, "Color grading", {.EXPANDED}) {
-				debug_ui.dropdown(ui, "Tone mapper", &g.curve, CURVE_NAMES)
-				debug_ui.slider(ui, "Satellite tint", &g.tint,    0,   1, "%.2f")
-				debug_ui.slider(ui, "Contrast",    &g.contrast,   0.5, 2, "%.2f")
-				debug_ui.slider(ui, "Saturation",  &g.saturation, 0,   2, "%.2f")
-				debug_ui.slider(ui, "Temperature", &g.warmth,     -1,  1, "%+.2f")
-				mu.layout_row(ctx, {-1})
-			}
-			if .ACTIVE in mu.treenode(ctx, "Light", {.EXPANDED}) {
-				debug_ui.slider(ui, "God rays", &g.beams, 0, 20, "%.1f x")
-				if g.show_bloom { debug_ui.slider(ui, "Bloom", &g.bloom, 0, 0.5, "%.3f") }
-				if g.show_bloom && g.view == .Camera {
-					debug_ui.slider(ui, "Aperture blades", &g.blades,    3, 12, "%.0f")
-					debug_ui.slider(ui, "Blade curvature", &g.roundness, 0, 1,  "%.2f")
-				}
-				if g.show_corners { debug_ui.slider(ui, "SSAO", &g.corners, 0, 2, "%.2f") }
-				debug_ui.slider(ui, "Vignette", &g.vignette, 0, 1, "%.2f")
-				mu.layout_row(ctx, {-1})
-			}
-		}
-		if .SUBMIT in mu.button(ctx, "Reset") { g^ = graphics_default() }
-	}
 }
 
 // Explained in shaders/picture.slang.
