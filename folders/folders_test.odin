@@ -8,25 +8,53 @@ import "core:testing"
 test_data_folder :: proc(t: ^testing.T) {
 	ROOT :: "build/test_folders"
 	defer os.remove_all(ROOT)
-	Case :: struct { executable, data: string }
-	for c in ([]Case{
-		{"/bundle",       "/bundle/data"},
-		{"/source/build", "/source/data"},
-		{"/usr/bin",      "/usr/share/fsim/data"},
-	}) {
-		executable := strings.concatenate({ROOT, c.executable}, context.temp_allocator)
-		data       := strings.concatenate({ROOT, c.data}, context.temp_allocator)
-		testing.expect(t, os.make_directory_all(executable) == nil)
-		testing.expect(t, os.make_directory_all(data) == nil)
-		_, too_early := data_from(executable)
-		testing.expect(t, !too_early, "a data folder of somebody else")
-
-		testing.expect(t, os.make_directory_all(strings.concatenate({data, "/devices"}, context.temp_allocator)) == nil)
-		found, ok := data_from(executable)
-		testing.expect(t, ok, c.executable)
-		testing.expect(t, installed(found) == (c.executable == "/usr/bin"), c.executable)
-		a, a_err := os.stat(found, context.temp_allocator)
-		b, b_err := os.stat(data, context.temp_allocator)
-		testing.expect(t, a_err == nil && b_err == nil && a.fullpath == b.fullpath, c.executable)
+	roots := []string{ROOT + "/first", ROOT + "/second"}
+	make_folder :: proc(t: ^testing.T, parts: ..string) {
+		testing.expect(t, os.make_directory_all(strings.concatenate(parts, context.temp_allocator)) == nil)
 	}
+
+	make_folder(t, roots[0], "/data")
+	_, too_early := data_in(roots)
+	testing.expect(t, !too_early, "a data folder of somebody else")
+
+	make_folder(t, roots[1], "/data/devices")
+	found, ok := data_in(roots)
+	testing.expect(t, ok)
+	testing.expect_value(t, found, ROOT + "/second/data")
+
+	make_folder(t, roots[0], "/data/devices")
+	found, ok = data_in(roots)
+	testing.expect(t, ok)
+	testing.expect_value(t, found, ROOT + "/first/data")
+}
+
+// The only test that uses the variable, as tests run at the same time.
+@(test)
+test_variable :: proc(t: ^testing.T) {
+	ROOT :: "build/test_folders_variable"
+	before, was_set := os.lookup_env(VARIABLE, context.temp_allocator)
+	defer {
+		if was_set { os.set_env(VARIABLE, before) } else { os.unset_env(VARIABLE) }
+		os.remove_all(ROOT)
+	}
+	testing.expect(t, os.make_directory_all(ROOT + "/data/devices") == nil)
+	testing.expect(t, os.set_env(VARIABLE, ROOT) == nil)
+	found, ok := data()
+	testing.expect(t, ok)
+	testing.expect_value(t, found, ROOT + "/data")
+	testing.expect(t, !installed())
+	_, developing := assets()
+	testing.expect(t, !developing)
+	testing.expect(t, os.make_directory_all(ROOT + "/assets") == nil)
+	_, developing = assets()
+	testing.expect(t, developing)
+
+	// No other place, even if the game is installed.
+	testing.expect(t, os.set_env(VARIABLE, ROOT + "/wrong") == nil)
+	_, ok = data()
+	testing.expect(t, !ok)
+
+	// Empty is the same as not set.
+	testing.expect(t, os.set_env(VARIABLE, "") == nil)
+	testing.expect_value(t, installed(), ODIN_OS != .Windows)
 }

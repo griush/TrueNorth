@@ -46,7 +46,10 @@ goto next
 if not exist data\terrain mkdir data\terrain
 call :make_data data || exit /b 1
 call :build_game build/fsim-dev.exe || exit /b 1
-if defined run build\fsim-dev.exe
+if not defined run exit /b
+rem The data folder is here, and not next to the executable. Because of setlocal, this is only for the game.
+set "FSIM_DATA=%cd%"
+build\fsim-dev.exe
 exit /b
 
 :bundle

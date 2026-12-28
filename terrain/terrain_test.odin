@@ -423,3 +423,19 @@ places_outside_tiles :: proc(t: ^testing.T) {
 	next.x += 1
 	testing.expect(t, linalg.distance(tile_sample(next, place), sample - {QUADS, 0}) < 1e-6)
 }
+
+@(test)
+area_gets_full_detail :: proc(t: ^testing.T) {
+	for area in ([]Area{{27.6, -18.22, 27.9, -17.8}, {-54.9, -68.4, -54.7, -68.1}, {-0.5, 9, 0.5, 10}}) {
+		larger := area_with_blend(area)
+		// At the side closest to the equator too, where a degree is longer.
+		for latitude in ([]f64{area.south, area.north}) {
+			scale := earth.meters_per_degree(math.to_radians(latitude))
+			for margin in ([]f64{
+				(area.south - larger.south) * scale.y, (larger.north - area.north) * scale.y,
+				(area.west - larger.west) * scale.x, (larger.east - area.east) * scale.x,
+			}) { testing.expectf(t, margin >= BLEND_DISTANCE && margin < BLEND_DISTANCE * 1.1, "%v: %v m", area, margin) }
+		}
+	}
+	testing.expect_value(t, area_with_blend({-90, -180, 90, 180}), Area{-90, -180, 90, 180})
+}

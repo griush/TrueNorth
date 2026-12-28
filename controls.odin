@@ -51,7 +51,7 @@ controls_create :: proc() -> ^input.State {
 	// The devices we know come first, so that the player's own changes replace them.
 	known: int
 	if folder, ok := folders.data(); ok { known = controls_load_folder(controls, fmt.tprintf("%s/devices", folder)) }
-	if known == 0 { log.error("There are no files in data/devices, so not even the keyboard works. Is the data folder next to the game?") }
+	if known == 0 { log.error("There are no files in data/devices, so not even the keyboard works.") }
 	if folder, ok := devices_folder(); ok { controls_load_folder(controls, folder) }
 	return controls
 }

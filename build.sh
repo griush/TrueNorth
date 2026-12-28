@@ -81,7 +81,7 @@ bundle() {
 	cp README.md build/fsim/
 	build_game build/fsim/fsim -o:speed -define:BUNDLE=true
 	if [ -n "$tools" ]; then build_tools build/fsim/terrain; fi
-	echo "The bundle is in build/fsim"
+	echo "The bundle is in build/fsim. To play without installing it: FSIM_DATA=\"$PWD/build/fsim\" build/fsim/fsim"
 	for folder in build/fsim/data/*/; do
 		case "$(basename "$folder")" in
 			devices|earth|sky|packs) ;;
@@ -111,6 +111,10 @@ install_bundle() {
 	chmod 644 "$to/share/applications/fsim.desktop"
 	install -m 644 linux/fsim.svg "$to/share/icons/hicolor/scalable/apps/fsim.svg"
 	echo "Installed in $to"
+	case "$PREFIX" in
+		"$HOME/.local"|/usr/local|/usr) ;;
+		*) echo "The game doesn't look for its data in $PREFIX/share/fsim, so it only starts with FSIM_DATA=\"$PREFIX/share/fsim\"." >&2 ;;
+	esac
 	case ":$PATH:" in
 		*":$PREFIX/bin:"*) ;;
 		*) echo "$PREFIX/bin is not in your PATH. The menu of your desktop finds the game anyway." ;;
@@ -136,7 +140,7 @@ case "${1:-}" in
 		exec forge/build.sh test ;;
 	terrain)
 		mkdir -p build data/terrain
-		make_data data # the generator finds the data folder by it
+		make_data data # the generator finds the data folder by it, with FSIM_DATA
 		build_tools build/terrain
 		exit ;;
 	bundle)
@@ -177,5 +181,6 @@ make_data data
 build_game build/fsim-dev $flags
 
 if [ -n "$run" ]; then
+	export FSIM_DATA="$PWD" # our data folder, and not that of an installed game
 	exec ./build/fsim-dev
 fi

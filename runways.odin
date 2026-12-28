@@ -123,6 +123,7 @@ airports_create :: proc(a: ^Airports, ground: ^Ground) -> gpu.Error {
 	runways: [dynamic]Detailed_Runway
 	by_code: map[string]int
 	defer delete(by_code)
+	near_edge := make([dynamic]string, context.temp_allocator)
 	for region in ground.regions[1:] {
 		for tile, parts in region.tiles {
 			if parts[.Airports].size == 0 { continue }
@@ -140,7 +141,11 @@ airports_create :: proc(a: ^Airports, ground: ^Ground) -> gpu.Error {
 			}
 			for airport in parsed {
 				// Near its edge, a region changes into the coarse world, and nothing fits there.
-				if ground_edge_distance(ground, airport.location) < BLEND_DISTANCE { continue }
+				if ground_edge_distance(ground, airport.location) < terrain.BLEND_DISTANCE {
+					name := airport.code if airport.code != "" else airport.name
+					if !slice.contains(near_edge[:], name) { append(&near_edge, name) } // regions can overlap
+					continue
+				}
 				if airport.code != "" && airport.code in by_code { continue } // regions can overlap
 				if airport.code != "" { by_code[airport.code] = len(list) }
 				append(&list, airport_entry(airport, true))
@@ -159,6 +164,12 @@ airports_create :: proc(a: ^Airports, ground: ^Ground) -> gpu.Error {
 		}
 	}
 	detailed := len(list)
+	if len(near_edge) > 0 {
+		log.warnf(
+			"Without detail, as they are less than %d km from the edge of the detailed terrain: %s",
+			terrain.BLEND_DISTANCE / 1000, strings.join(near_edge[:], ", ", context.temp_allocator),
+		)
+	}
 
 	// All airports of the world, made by `build/terrain airports`.
 	world_text, _ := asset_read("earth/airports.txt", "only airports in detailed terrain are in the list")

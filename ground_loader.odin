@@ -160,7 +160,7 @@ ground_read_tile :: proc(ground: ^Ground, slot: ^Slot, out: ^Terrain_Tile, color
 			out.detail[i]    = 0
 			if slot.tile.level > terrain.WORLD_MAX_LEVEL {
 				place := terrain.tile_location(slot.tile, {f64(x), f64(y)} * QUADS_PER_CELL)
-				out.detail[i] = f32(math.smoothstep(0.0, 1.0, ground_edge_distance(ground, place) / BLEND_DISTANCE))
+				out.detail[i] = f32(math.smoothstep(0.0, 1.0, ground_edge_distance(ground, place) / terrain.BLEND_DISTANCE))
 			}
 		}
 	}
@@ -319,11 +319,9 @@ ground_read_shore :: proc(region: terrain.Region, tile: terrain.Tile, heights: ^
 
 /*
 Regions end somewhere, and the world outside of them is much coarser: without this there would be cliffs all
-around them. So over the last BLEND_DISTANCE before the edge, the region changes gradually into the world.
+around them. So over the last terrain.BLEND_DISTANCE before the edge, the region changes gradually into the world.
 Where the region has no data at all, it's only the world.
 */
-BLEND_DISTANCE :: 10_000 // m
-
 @(private="file")
 ground_blend_with_world :: proc(
 	ground: ^Ground, header: terrain.Header, tile: terrain.Tile,
@@ -334,7 +332,7 @@ ground_blend_with_world :: proc(
 	STEP :: terrain.QUADS / 8
 	for y := 0; y <= terrain.QUADS && !needed; y += STEP {
 		for x := 0; x <= terrain.QUADS && !needed; x += STEP {
-			needed = ground_edge_distance(ground, terrain.tile_location(tile, {f64(x), f64(y)})) < BLEND_DISTANCE
+			needed = ground_edge_distance(ground, terrain.tile_location(tile, {f64(x), f64(y)})) < terrain.BLEND_DISTANCE
 		}
 	}
 	if !needed { return nil }
@@ -360,7 +358,7 @@ ground_blend_with_world :: proc(
 			here   := [2]f64{f64(x), f64(y)}
 			amount := 0.0 // of the region
 			if sample^ != terrain.NO_DATA {
-				amount = math.smoothstep(0.0, 1.0, ground_edge_distance(ground, terrain.tile_location(tile, here)) / BLEND_DISTANCE)
+				amount = math.smoothstep(0.0, 1.0, ground_edge_distance(ground, terrain.tile_location(tile, here)) / terrain.BLEND_DISTANCE)
 				if amount == 1 { continue }
 			}
 
@@ -408,7 +406,7 @@ ground_edge_distance :: proc(ground: ^Ground, place: earth.Location) -> f64 {
 						further  = true
 					}
 				}
-				if !further || abs(at[axis] - here[axis]) * scale[axis] >= BLEND_DISTANCE { break }
+				if !further || abs(at[axis] - here[axis]) * scale[axis] >= terrain.BLEND_DISTANCE { break }
 			}
 			nearest = min(nearest, abs(at[axis] - here[axis]) * scale[axis])
 		}

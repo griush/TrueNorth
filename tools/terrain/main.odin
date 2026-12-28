@@ -20,9 +20,10 @@ import "core:time"
 USAGE :: `Makes terrain for fsim from Copernicus heights, ESA WorldCover ground cover and colors, and OpenStreetMap coastlines, runways, roads and buildings, which it downloads.
 
 	terrain <south> <west> <north> <east> <file> [level]
-		Makes a region file. The area is in degrees. Each level more is twice as detailed and up to 4 times as
+		Makes a region file. The area is in degrees, and all of it gets full detail: the file has 10 km more on each
+		side, where the game changes to the coarse Earth. Each level more is twice as detailed and up to 4 times as
 		large; the default is 11, with a height every 20 m. A file without a folder goes where the game finds it.
-		Catalonia: terrain 40.5 0.1 42.9 3.4 catalonia.terrain
+		Catalonia: terrain 40.5 0.15 42.9 3.35 catalonia.terrain
 
 	terrain check <file>
 		Asks OpenStreetMap if somebody changed coastlines, airports, roads or buildings in that area since the file was made.
@@ -56,9 +57,13 @@ MIN_LEVEL :: terrain.WORLD_MAX_LEVEL + 1
 cache_folder: string
 
 main :: proc() {
+	if _, found := folders.data(); !found {
+		fmt.eprintln(folders.data_problem())
+		os.exit(1)
+	}
 	folder, found := folders.cache()
 	if !found {
-		fmt.eprintln("There is no data folder next to this program. Did you move it out of the folder of the game?")
+		fmt.eprintln("There is no folder for downloads, as HOME is not set.")
 		os.exit(1)
 	}
 	cache_folder = strings.clone(folder)
@@ -96,7 +101,10 @@ run :: proc(args: []string) -> (ok, understood: bool) {
 		}
 		// Kept until the end, because making it frees everything temporary.
 		path := strings.clone(region_path(args[4]))
-		return make_folder_for(path) && generate(a, path, u8(level)), true
+		larger := terrain.area_with_blend(a)
+		fmt.printfln("With %d km more around it, where the game changes to the coarse Earth: %v to %v north, %v to %v east",
+			terrain.BLEND_DISTANCE / 1000, larger.south, larger.north, larger.west, larger.east)
+		return make_folder_for(path) && generate(larger, path, u8(level)), true
 	}
 	return
 }

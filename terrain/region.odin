@@ -7,6 +7,7 @@ import "core:mem"
 import "core:os"
 import "core:slice"
 import "core:strings"
+import "../earth"
 import "../source"
 
 /*
@@ -56,6 +57,26 @@ Height_Zero :: enum u32 {
 // In degrees.
 Area :: struct #packed {
 	south, west, north, east: f64,
+}
+
+// Regions end somewhere, and the world outside of them is much coarser. So over this distance before the edge, the game changes one into the
+// other, and has no airports.
+BLEND_DISTANCE :: 10_000 // m
+
+// With so much more around it that all of `area` has full detail in the game.
+area_with_blend :: proc(area: Area) -> Area {
+	// The furthest from the equator, where a degree of longitude is the shortest.
+	latitude := math.to_radians(min(max(abs(area.south), abs(area.north)), 89))
+	margin   := BLEND_DISTANCE / earth.meters_per_degree(latitude)
+	// Rounded, as these numbers are in the names of downloads too.
+	down :: proc(degrees: f64) -> f64 { return math.floor(degrees * 1000) / 1000 }
+	up   :: proc(degrees: f64) -> f64 { return math.ceil(degrees * 1000) / 1000 }
+	return {
+		south = max(down(area.south - margin.y), -90),
+		west  = max(down(area.west - margin.x), -180),
+		north = min(up(area.north + margin.y), 90),
+		east  = min(up(area.east + margin.x), 180),
+	}
 }
 
 // Layers are separate, so that they can be read, and later downloaded, when they are needed.

@@ -9,6 +9,7 @@ import "core:math/linalg"
 import "core:time"
 import "earth"
 import "flight"
+import "folders"
 import "weather"
 import "forge:debug_draw"
 import "forge:debug_ui"
@@ -95,6 +96,11 @@ main :: proc() {
 }
 
 run :: proc() -> (ok: bool) {
+	if _, found := folders.data(); !found {
+		log.error(folders.data_problem())
+		return false
+	}
+
 	if err := platform.init(); err != nil {
 		return false
 	}
@@ -118,12 +124,13 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		app_name   = "fsim",
 		required   = {.Compressed_Textures, .Sharp_Textures}, // the colors of the Earth, and the waves
 		validation = ODIN_DEBUG,
+		power      = .Fast,
 	}) or_return
 	defer gpu.device_destroy(device)
 	log.info("Using", device.name)
 
 	swapchain := gpu.swapchain_create(device, {
-		window = gpu_window(window),
+		window = platform.native_window(window),
 		size   = window.size,
 		vsync  = true,
 	}) or_return
@@ -350,12 +357,3 @@ instruments :: proc(sim: ^Simulation, ground: ^Ground) -> string {
 	)
 }
 
-// The one place where platform and gpu meet.
-gpu_window :: proc(window: ^platform.Window) -> gpu.Native_Window {
-	switch w in platform.native_window(window) {
-	case platform.Wayland_Window: return gpu.Wayland_Window{w.display, w.surface}
-	case platform.Xlib_Window:    return gpu.Xlib_Window{w.display, w.window}
-	case platform.Win32_Window:   return gpu.Win32_Window{w.instance, w.window}
-	}
-	fmt.panicf("unsupported windowing system")
-}

@@ -12,25 +12,43 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 
-// From the folder of the executable. The first one that exists is used.
-@(private, rodata)
-PLACES := [?]string{
-	"data",               // a bundle, which can be anywhere
-	"../data",            // while developing, as the executable is in build/
-	"../share/fsim/data", // installed on Linux, with the executable in bin/
-}
+// The folder that has data/ in it. If it's set, we look nowhere else, so that a mistake in it doesn't go unnoticed.
+VARIABLE :: "FSIM_DATA"
 
 data :: proc() -> (folder: string, ok: bool) {
-	// Links are already followed here, so a link to the executable works too.
-	executable, err := os.get_executable_directory(context.temp_allocator)
-	if err != nil { return }
-	return data_from(executable)
+	if root := variable(); root != "" { return data_in({root}) }
+	return data_in(places())
+}
+
+// Where we look without the variable, in this order. Each has data/ in it.
+places :: proc() -> []string {
+	found := make([dynamic]string, context.temp_allocator)
+	when ODIN_OS == .Windows {
+		// A bundle, which can be anywhere.
+		if folder, err := os.get_executable_directory(context.temp_allocator); err == nil { append(&found, folder) }
+	} else {
+		// Where `build.sh install` puts it, for each PREFIX that we know.
+		if home, err := os.user_home_dir(context.temp_allocator); err == nil { append(&found, fmt.tprintf("%s/.local/share/fsim", home)) }
+		append(&found, "/usr/local/share/fsim", "/usr/share/fsim")
+	}
+	return found[:]
+}
+
+// For when there is no data folder: where it should have been.
+data_problem :: proc() -> string {
+	if root := variable(); root != "" { return fmt.tprintf("%s is %s, but there is no data folder of fsim in it", VARIABLE, root) }
+	return fmt.tprintf("There is no data folder of fsim in %s. If it's somewhere else, set %s to the folder that it is in", strings.join(places(), ", ", context.temp_allocator), VARIABLE)
 }
 
 @(private)
-data_from :: proc(executable: string) -> (folder: string, ok: bool) {
-	for place in PLACES {
-		folder = fmt.tprintf("%s/%s", executable, place)
+variable :: proc() -> string {
+	return os.get_env(VARIABLE, context.temp_allocator)
+}
+
+@(private)
+data_in :: proc(roots: []string) -> (folder: string, ok: bool) {
+	for root in roots {
+		folder = fmt.tprintf("%s/data", root)
 		// Others may have a folder called data too, but not with this in it.
 		if os.is_directory(fmt.tprintf("%s/devices", folder)) { return folder, true }
 	}
@@ -52,7 +70,7 @@ settings :: proc() -> (folder: string, ok: bool) {
 terrain_new :: proc() -> (folder: string, ok: bool) {
 	folder = data() or_return
 	when ODIN_OS != .Windows {
-		if installed(folder) {
+		if installed() {
 			user, err := os.user_data_dir(context.temp_allocator)
 			return fmt.tprintf("%s/fsim/terrain", user), err == nil
 		}
@@ -64,7 +82,7 @@ terrain_new :: proc() -> (folder: string, ok: bool) {
 cache :: proc() -> (folder: string, ok: bool) {
 	folder = data() or_return
 	when ODIN_OS != .Windows {
-		if installed(folder) {
+		if installed() {
 			user, err := os.user_cache_dir(context.temp_allocator)
 			return fmt.tprintf("%s/fsim", user), err == nil
 		}
@@ -72,18 +90,19 @@ cache :: proc() -> (folder: string, ok: bool) {
 	return fmt.tprintf("%s/cache", folder), true
 }
 
-// The assets repository, while developing. The build copies it to the data folder, so what changes there must change here too.
+// The assets repository, while developing: then the variable is the folder of the source code. The build copies it to the data folder, so what
+// changes there must change here too.
 assets :: proc() -> (folder: string, ok: bool) {
-	folder = data() or_return
-	if !strings.has_suffix(folder, PLACES[1]) { return "", false }
-	folder = fmt.tprintf("%s/../assets", folder)
+	root := variable()
+	if root == "" { return "", false }
+	folder = fmt.tprintf("%s/assets", root)
 	return folder, os.is_directory(folder)
 }
 
 // Then the data folder may belong to the system, so we don't write in it.
 @(private)
-installed :: proc(data: string) -> bool {
-	return strings.has_suffix(data, PLACES[2])
+installed :: proc() -> bool {
+	return ODIN_OS != .Windows && variable() == ""
 }
 
 // Everywhere that may have terrain. Not all of them have to exist.
