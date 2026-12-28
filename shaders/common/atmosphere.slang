@@ -172,6 +172,7 @@ position and height. `slope` is the sine of the solar elevation there.
 Sampled from the global night lights map. The contributing area increases with height, so a coarser mip level is used.
 */
 public static const float CITY_LIGHT = 1.9 * CANDELA; // lux, above the center of a large city
+public static const float STREET_LIGHT = 0.75 * CANDELA; // lux, the part of it from street lamps, consistent with their intensity in lights.odin
 
 public float city_light(Frame_Constants *f, float3 relative, float height, float slope) {
 	float on = smoothstep(0.02, -0.035, slope); // as in `lamps_on`

@@ -322,7 +322,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 		dark *= lerp(1, lamps_end(f, length(input.relative)), input.detail); // inside a region, only beyond the range of individual lamps
 		dark *= smoothstep(0.2, 0.08, slope); // at a resolution of 3 km, valley lights extend to the surrounding slopes
 		if (dark > 0) {
-			float3 cities = made_up_lamps(on, point.size, satellite_lights(f, point)) * (CITY_LIGHT / PI) * dark;
+			float3 cities = made_up_lamps(on, point.size, satellite_lights(f, point)) * (STREET_LIGHT / PI) * dark;
 			light.a   *= dot(light.rgb, 1) / max(dot(light.rgb + cities, 1), 1e-20);
 			light.rgb += cities;
 		}

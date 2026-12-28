@@ -26,8 +26,19 @@ public float lamps_end(Frame_Constants *f, float distance) { return smoothstep(0
 
 public static const float LAMP_HEIGHTS = 0.01;
 
-// The two types of street lamps: LED and high-pressure sodium, with equal luminance.
-public static const float3 WHITE_LAMP  = float3(1.35, 0.95, 0.5);
+/*
+Color of a black body in linear sRGB with a luminance of 1, relative to the white balance of the eye under artificial light. The ratios of red and blue
+to green are power laws of the temperature in K, within a few percent from 2700 to 6500 K.
+*/
+public float3 black_body(float temperature) {
+	const float WHITE = 3500; // K
+	float  ratio = temperature / WHITE;
+	float3 color = float3(1 / ratio, 1, pow(ratio, 1.63));
+	return color / dot(color, float3(0.2126, 0.7152, 0.0722));
+}
+
+// The two types of street lamps: LED, as `black_body(2700)`, and high-pressure sodium, with equal luminance.
+public static const float3 WHITE_LAMP  = float3(1.25, 0.96, 0.63);
 public static const float3 ORANGE_LAMP = float3(2.1, 0.76, 0.06);
 
 // Average mix, for the color of distant cities.

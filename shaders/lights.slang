@@ -45,7 +45,7 @@ float3 tower_light(Frame_Constants *f, float random) {
 	return float3(1, 0.045, 0.02) * 900 * blink; // cd
 }
 
-float candela(Light_Point p)   { return (p.kind >> 16 & 0x3FFF) * 100.0; } // towards the nadir
+float candela(Light_Point p)   { return (p.kind >> 16 & 0x3FFF) * 10.0; } // towards the nadir
 bool  is_orange(Light_Point p) { return (p.kind >> 30 & 1) != 0; }
 float lamp_height(Light_Point p) { return (p.kind & 0x3F) == FLOOD ? 22 : p.kind >> 31 != 0 ? 11 : 7; } // m AGL
 

@@ -110,6 +110,7 @@ float blur_fragment(Screen_Varyings input) : SV_Target {
 
 [shader("fragment")]
 float adapt_fragment(Screen_Varyings input) : SV_Target {
+	float before = used_to();
 	float sum = 0, weights = 0;
 	for (int y = 0; y < METER_SIZE.y; y++) {
 		for (int x = 0; x < METER_SIZE.x; x++) {
@@ -117,14 +118,14 @@ float adapt_fragment(Screen_Varyings input) : SV_Target {
 			float2 from   = uv * 2 - 1;
 			float  weight = exp(-1.5 * dot(from, from)); // center-weighted
 			float  cell   = sample_texture_mipmap(constants.meter, Sampler.Nearest_Clamp, uv, 0).x;
-			// Also weighted by luminance, so that a black background in space doesn't dominate.
-			weight  *= exp2(0.5 * cell);
+			// Also weighted by luminance, as the eye adapts to the lit areas in view. Dark surroundings of a town at night or of the Earth in space must
+			// not dominate. No effect on uniform scenes.
+			weight  *= exp2(cell);
 			sum     += weight * cell;
 			weights += weight;
 		}
 	}
-	float now    = sum / weights;
-	float before = used_to();
+	float now = sum / weights;
 	if (!isfinite(now)) return before; // a NaN would persist in the history
 	return lerp(before, now, now > before ? constants.brighter : constants.darker);
 }

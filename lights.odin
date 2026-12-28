@@ -50,7 +50,7 @@ Lamps :: struct {
 Light_Point :: struct {
 	at:     [2]f32, // tile coordinates, in quads
 	height: f32,    // m MSL
-	kind:   u32,    // Light_Kind: 6 bits, number of coarser levels that retain it: 2, random: 8. For lamps: intensity in units of 100 candela: 14, sodium: 1, high: 1. For airports, see airport_lights.odin.
+	kind:   u32,    // Light_Kind: 6 bits, number of coarser levels that retain it: 2, random: 8. For lamps: intensity in units of 10 candela: 14, sodium: 1, high: 1. For airports, see airport_lights.odin.
 }
 Light_Kind :: enum u32 { Tower, Lamp, Taxi_Edge, Taxi_Center, Guard, Beacon, Flood, Approach, Approach_Red, Flash }
 
@@ -71,16 +71,17 @@ Light_Constants :: struct {
 	map_:   u32,
 }
 
-// Fraction of lit windows at night, by local hour.
+// Fraction of windows with visible light at night, by local hour. Lower than the fraction of occupied rooms, due to shutters and curtains: counts from the
+// street are between 0.15 and 0.2 in the evening.
 @(private="file", rodata)
 HOMES_LIT := [24]f64{
-	0.20, 0.11, 0.07, 0.05, 0.05, 0.08, 0.18, 0.28, 0.25, 0.18, 0.15, 0.15,
-	0.15, 0.15, 0.15, 0.17, 0.21, 0.30, 0.42, 0.52, 0.58, 0.58, 0.48, 0.33,
+	0.08, 0.04, 0.025, 0.02, 0.02, 0.03, 0.07, 0.11, 0.10, 0.07, 0.06, 0.06,
+	0.06, 0.06, 0.06, 0.07, 0.08, 0.12, 0.16, 0.19, 0.21, 0.21, 0.18, 0.13,
 }
 @(private="file", rodata)
 OFFICES_LIT := [24]f64{
-	0.12, 0.10, 0.08, 0.08, 0.08, 0.10, 0.20, 0.42, 0.70, 0.85, 0.85, 0.85,
-	0.85, 0.85, 0.85, 0.85, 0.85, 0.75, 0.56, 0.42, 0.32, 0.25, 0.19, 0.15,
+	0.08, 0.07, 0.06, 0.06, 0.06, 0.07, 0.14, 0.32, 0.55, 0.70, 0.70, 0.70,
+	0.70, 0.70, 0.70, 0.70, 0.70, 0.60, 0.42, 0.29, 0.21, 0.16, 0.12, 0.10,
 }
 
 // `hour` is 0 to 24.
@@ -203,6 +204,22 @@ lights_draw :: proc(l: ^Light_Renderer, ground: ^Ground, cmd: ^gpu.Command_Buffe
 }
 @(private="file") HIGHEST_LIGHT :: 900.0 // m
 
+// Mean illuminance of roads, typical of the lighting classes in EN 13201-2: C3 or M3 for main roads, and P3 to P4 for residential streets.
+@(private="file") MAIN_ROAD_LUX :: 15.0
+@(private="file") STREET_LUX    :: 6.0
+
+/*
+Intensity towards the nadir, in cd, that results in this mean illuminance on a road of this width, in m. `spacing` is the road length per lamp.
+
+The luminous flux per candela is the integral of the distribution in `map_fragment`, lights.slang. A part of it falls beside the road.
+*/
+@(private="file")
+lamp_candela :: proc(lux, spacing, width: f64) -> f64 {
+	LUMENS_PER_CANDELA :: 3.76
+	ON_ROAD            :: 0.4  // utilization factor
+	return lux * spacing * max(width, 4) / (LUMENS_PER_CANDELA * ON_ROAD)
+}
+
 /*
 Places the street lamps of a tile, on the loader threads. Lighting is rarely tagged in OpenStreetMap. Without a tag it is inferred: motorways
 and streets are lit, and other roads only in urban areas.
@@ -278,8 +295,8 @@ street_lamps_add :: proc(
 		width   := f64(road.width) / 4
 		large   := road.class <= .Secondary
 		both    := width > 11
-		candela := 9000.0 if large else 4000.0
 		spacing := 40.0 if large else 30.0 // m
+		candela := lamp_candela(MAIN_ROAD_LUX if large else STREET_LUX, spacing / (2 if both else 1), width)
 		along   := f64(road.start)
 		for p, i in road.points[:max(len(road.points) - 1, 0)] {
 			arc    := roads.Arc{axes * linalg.array_cast(p.at, f64), axes * linalg.array_cast(road.points[i + 1].at, f64), f64(p.bend) / terrain.ROAD_BENDS}
@@ -314,7 +331,7 @@ street_lamps_add :: proc(
 						{
 							at     = linalg.array_cast(here, f32),
 							height = f32(height),
-							kind   = u32(Light_Kind.Lamp) | u32(until) << 6 | dice >> 24 << 8 | u32(candela / 100) << 16 | u32(orange) << 30 | u32(large) << 31,
+							kind   = u32(Light_Kind.Lamp) | u32(until) << 6 | dice >> 24 << 8 | u32(candela / 10) << 16 | u32(orange) << 30 | u32(large) << 31,
 						},
 						block_at(here),
 					})

@@ -279,7 +279,7 @@ airport_lights_in_tile :: proc(pavements: []Pavement, tile: terrain.Tile, header
 			random := dice >> 24
 			value  := u32(math.round(l.heading / math.TAU * 16384)) & 0x3FFF
 			#partial switch l.kind {
-			case .Flood:                  value  = u32(l.candela / 100)
+			case .Flood:                  value  = u32(l.candela / 10)
 			case .Guard, .Beacon, .Flash: random = u32(l.phase * 255)
 			}
 			append(&list, Block_Light{

@@ -104,22 +104,42 @@ float4 random4(uint3 v) {
 	return (r >> 8) / 16777216.0;
 }
 
-// From 0, incandescent, to 1, cool white fluorescent.
-float3 lamp_color(float cold) { return lerp(float3(1.35, 0.83, 0.36), float3(0.95, 1, 1.05), cold); }
-
-// Emitted luminance of a window in cd/m², or the mean of a group of 2^`group` windows.
-float3 window_light(uint number, float2 at, int2 group, float share, bool office) {
+/*
+Emitted luminance of a window in cd/m², or the mean of a group of 2^`group` windows. `part` is the window size relative to the spacing, and `size` the
+pixel footprint, in units of the spacing. `share` is the fraction of windows with visible light.
+*/
+float3 window_light(uint number, float2 at, float2 size, float2 part, int2 group, float share, bool office) {
 	int2   window = int2(floor(at / exp2(float2(group)))) + 4096;
 	uint   seed   = number * 64 + group.x * 8 + group.y;
 	float4 dice   = random4(uint3(seed, window));
-	float3 light  = lamp_color(office ? 0.25 + 0.6 * dice.z : 0.7 * dice.z * dice.z) * (office ? 55 : 26); // attenuation by curtains
-	if (all(group == 0)) {
-		// Lit windows are spatially correlated in offices.
-		if (office && dice.w < 0.7) dice.x = random4(uint3(seed, window.x / 5, window.y)).x;
-		// Gradient from the ceiling lamps, with variation per window.
-		return dice.x < share ? light * lerp(0.2, 1.8, dice.y) * lerp(0.7, 1.4, frac(at.y) * 2) : 0;
+	float4 more   = random4(uint3(seed + 0x5BD1E995u, window));
+	// Lit windows are spatially correlated in offices.
+	if (all(group == 0) && office && dice.w < 0.7) dice.x = random4(uint3(seed, window.x / 5, window.y)).x;
+
+	// A group is lit if any of its windows is, so that distant facades remain sparse, with an unchanged mean.
+	float count = exp2(float(group.x + group.y));
+	float lit   = 1 - pow(1 - min(share, 0.99), count);
+	if (dice.x >= lit) return 0;
+
+	// Mostly warm, with a tail towards daylight lamps and screens. The variation averages out in large groups.
+	float  cold = lerp(dice.z, 0.6, saturate(log2(max(share * count, 1)) / 4));
+	float3 tint = black_body(office ? lerp(3000, 6000, cold * cold * cold) : lerp(2600, 6000, pow(cold, 5)));
+
+	// Attenuated by curtains: most windows are dim, and a few are bright.
+	float3 light = tint * (office ? 24 : 9) * lerp(0.15, 2.7, dice.y * dice.y);
+	// Curtains drawn from one side (x), and roller shutters or blinds lowered to a random height (y): fraction of the windows that have them partly
+	// closed, and their minimum opening.
+	float2 used = office ? float2(0.1, 0.5) : float2(0.5, 1), least = 0.2;
+	if (any(group > 0)) {
+		float2 mean = 1 - used * (1 - least) / 2;
+		return light * (share / lit) * mean.x * mean.y;
 	}
-	return light * share * 3 * dice.x * dice.x;
+	float2 open = lerp(least, 1, saturate(more.xy / used)); // uniform among those in use, and 1 for the others
+	float2 here = frac(at) / part, pixel = size / part;
+	if (more.z > 0.5) here.x = 1 - here.x;
+	float2 seen = saturate((open - here) / pixel + 0.5);
+	// Gradient from the ceiling lamps.
+	return light * seen.x * seen.y * lerp(0.75, 1.25, saturate(here.y));
 }
 
 /*
@@ -152,8 +172,8 @@ float windows(Frame_Constants *f, Building building, uint number, float3 from, f
 	// When windows become subpixel, they are merged into groups of 2, 4, 8 and so on, to prevent flicker, with blending between group sizes.
 	float2 larger = log2(max(size * 1.5, 1));
 	int2   whole  = int2(floor(larger));
-	float3 a = window_light(number, at, whole, share, office);
-	float3 b = window_light(number, at, whole + int2(larger > 0), share, office);
+	float3 a = window_light(number, at, size, part, whole, share, office);
+	float3 b = window_light(number, at, size, part, whole + int2(larger > 0), share, office);
 	light = lerp(a, b, max(frac(larger.x), frac(larger.y))) * covered * CANDELA;
 	return covered;
 }
