@@ -1,7 +1,9 @@
 /*
-GPU-driven forests. The land cover has a resolution of 10 m, so individual trees are procedural: for each terrain block near the camera, a compute shader
+GPU-driven vegetation. The land cover has a resolution of 10 m, so individual plants are procedural: for each terrain block near the camera, a compute shader
 evaluates all candidate positions, and determines presence, model, size and LOD. The random sequence is seeded by geographic position, so the result is
 deterministic and requires no storage.
+
+Trees, shrubs and herbs are separate layers with the same shader, see `Layer_Options` in forests.odin.
 
 The output is one instance list per model LOD, and one for impostors. Their lengths are written to indirect draw commands, without readback to the CPU.
 */
@@ -20,8 +22,6 @@ import numbers;
 import road_surface;
 
 static const int BLOCK_QUADS = 32; // as in ground.odin
-static const int PER_QUAD    = 3;  // candidates per quad and axis: one every 6.4 m
-static const int PLACES      = BLOCK_QUADS * PER_QUAD;
 static const int PERIOD      = 4096; // UNIT_PERIOD in ground.odin
 static const int VERSIONS    = 3;
 static const int MAX_MODELS  = 16;
@@ -41,6 +41,9 @@ struct Forest_Block {
 	int2          drawn_corner; // its offset in this tile, in quads of `drawn`
 	Road_Tile    *roads;        // or null
 	uint         *covered;      // building footprint mask, or null. See building_tiles.odin.
+	int2          first;        // group of 8 x 8 candidates
+	float3        base, step_x, step_y, up; // linear approximation of the block at sea level: camera-relative origin, and steps per quad
+	uint          shadows;      // bit mask of the shadow cascades to update that it affects
 };
 
 struct Forest_Runway {
@@ -59,10 +62,18 @@ struct Draw_Command {
 // Vegetation zone, see assets/earth/plants.txt. Only zones that contain the camera.
 struct Forest_Area {
 	float low, high; // m MSL, elevation range
-	uint  town;      // applies to urban trees instead of forests
+	uint  ground;
 	float chances[MAX_MODELS];
 };
 static const int MAX_AREAS = 24;
+
+// As in vegetation.odin.
+static const uint FOREST = 0, STREETS = 1, SHRUBLAND = 2, GRASSLAND = 3, BARREN = 4, GROUNDS = 5;
+
+// By land cover class, see terrain/cover.odin.
+static const uint GROUND_BY_COVER[12] = {
+	GROUNDS, FOREST, SHRUBLAND, GRASSLAND, GROUNDS, STREETS, BARREN, GROUNDS, GROUNDS, GRASSLAND, FOREST, GRASSLAND,
+};
 
 struct Forest_Data {
 	Frame_Constants *frame;
@@ -79,9 +90,16 @@ struct Forest_Data {
 	float            versions[VERSIONS]; // m, maximum distance per LOD
 	float            reach;    // m, draw distance
 	float            all;      // m, range with full density. Beyond it the density decreases, compensated by wider trees.
-	uint             new_shadows; // bit mask of the shadow cascades to update
 	uint             model_count, area_count;
 	uint             ready;    // bit mask of loaded models
+	uint             per_quad; // candidates per quad and axis
+	uint             across;   // groups of candidates per block and axis
+	uint             fallback; // whether forests without an eligible species use all models
+	float            tallest;  // m, margin for culling
+	float            patches;  // m, size of density variations, or 0
+	float            road;     // m, clearance
+	float            density[GROUNDS]; // fraction of candidates to evaluate
+	float            weight[GROUNDS];  // converts the sum of the weights of all zones to the fraction that remains
 	Forest_Area      areas[MAX_AREAS];
 	Forest_List      lists[LISTS];
 };
@@ -125,32 +143,81 @@ void add_seen(Forest_Data *d, uint list, Tree tree, Tree_Light light) {
 	if (number >= 0) d->lights[number] = light;
 }
 
+bool in_view(Frame_Constants *f, float3 middle, float around) {
+	float z = dot(middle, f->forward);
+	float x = abs(dot(middle, f->right)) / length(f->right), y = abs(dot(middle, f->up)) / length(f->up);
+	return x < z * length(f->right) + around * sqrt(1 + dot(f->right, f->right)) && y < z * length(f->up) + around * sqrt(1 + dot(f->up, f->up));
+}
+
+bool in_shadow_map(Frame_Constants *f, uint index, float3 middle, float around) {
+	Near_Shadow map  = f->near_shadows->maps[index];
+	float3      from = middle - map.center;
+	return abs(dot(from, f->near_shadows->right)) <= map.half_size + around && abs(dot(from, f->near_shadows->up)) <= map.half_size + around &&
+	       abs(dot(from, f->sun_direction)) < TREE_SHADOW_DEPTH - around;
+}
+
 [shader("compute")] [numthreads(8, 8, 1)]
 void place_main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
 	Forest_Data     *d = constants.data;
 	Frame_Constants *f = d->frame;
 	Forest_Block    *block = &d->blocks[group.y];
-	const int GROUPS   = PLACES / 8;
-	int2 place = int2(group.x % GROUPS, group.x / GROUPS) * 8 + int2(thread.xy);
+	int  per_quad = d->per_quad;
+	int2 place    = (block->first + int2(group.x % d->across, group.x / d->across)) * 8 + int2(thread.xy);
 
-	int2   global = (((block->origin + block->corner) & (PERIOD - 1)) * PER_QUAD + place);
+	int2   global = (((block->origin + block->corner) & (PERIOD - 1)) * per_quad + place);
 	uint   random = hash(uint2(global));
-	float2 at     = block->corner + (place + 0.5 + float2(next(random) - 0.5, next(random) - 0.5) * 0.9) / PER_QUAD;
+	float2 at     = block->corner + (place + 0.5 + float2(next(random) - 0.5, next(random) - 0.5) * 0.9) / per_quad;
+
+	// Culling, in order of increasing cost. The distance thins out the plants in a stable order.
+	float  order = hash(uint2(global) + 0x5bd1e995u) / 4294967296.0;
+	float3 rough = block->base + block->step_x * (at.x - block->corner.x) + block->step_y * (at.y - block->corner.y);
+	float  nearest = max(length(rough - block->up * dot(rough, block->up)) - d->tallest, 1);
+	if (block->shadows == 0 && (nearest > d->reach || order > d->all / nearest)) return;
 
 	Terrain_Tile *tile = block->tile;
-	uint cover = cover_type(tile, int2(round(at * 2)));
-	bool town  = cover == TOWN;
-	if (cover != TREES && cover != MANGROVES && !(town && next(random) < 0.02)) return;
+	uint type  = GROUND_BY_COVER[min(cover_type(tile, int2(round(at * 2))), 11)];
+	if (type == GROUNDS || (d->density[type] < 1 && next(random) >= d->density[type])) return;
 
 	int2 quad = int2(at);
+	float height_near = height_or(tile, quad, 0);
+	rough += block->up * height_near;
+	float margin = d->tallest + 2 * tile->spacing;
+	nearest = max(length(rough) - margin, 1);
+	bool needed = nearest < d->reach && order < d->all / nearest && in_view(f, rough, margin);
+	for (uint s = 0; s < 2; s++) needed = needed || ((block->shadows & (1u << s)) != 0 && (s == 0 || order < 1.0 / 3) && in_shadow_map(f, s, rough, margin));
+	if (!needed) return;
+
+	// Weighted reservoir sampling: each model replaces the current selection with a probability of its weight relative to the running sum.
+	uint  model = 0;
+	float total = 0, forest_height = height_near + (next(random) - 0.5) * 100;
+	for (uint m = 0; m < d->model_count; m++) {
+		float chance = 0;
+		for (uint a = 0; a < d->area_count; a++) {
+			if (d->areas[a].ground != type) continue;
+			const float EDGE = 200; // as in vegetation.odin
+			chance += d->areas[a].chances[m] * saturate((forest_height - d->areas[a].low) / EDGE + 0.5) * saturate((d->areas[a].high - forest_height) / EDGE + 0.5);
+		}
+		total += chance;
+		if (next(random) * total < chance) model = m;
+	}
+	if (type != FOREST || d->fallback == 0) {
+		if (d->patches > 0) total *= 1 + ground_waves(f, rough, int(d->patches));
+		if (next(random) >= total * d->weight[type]) return;
+	}
+	if (total == 0) model = min(uint(next(random) * d->model_count), d->model_count - 1);
+	if ((d->ready >> model & 1) == 0) return; // model is still loading
+
 	if (shore_at(tile, int2(round(at))) < 8) return;
 	float4 heights = float4(height_or(tile, quad, -1e9), height_or(tile, quad + int2(1, 0), -1e9), height_or(tile, quad + int2(0, 1), -1e9), height_or(tile, quad + 1, -1e9));
 	if (any(heights < -1e8)) return;
+	Tile_Place ground = tile_place(tile, at);
+	if (ground.detail < 0.5) return;
+
 	float2 slope = float2(heights.y - heights.x + heights.w - heights.z, heights.z - heights.x + heights.w - heights.y) / (2 * tile->spacing);
 	float  steep = length(slope);
 	if (steep > 0.75 + 0.3 * next(random)) return; // exposed rock
 
-	// On the rendered triangles of the terrain, slightly embedded.
+	// On the rendered triangles of the terrain.
 	float2 on     = clamp(at * block->drawn_scale - block->drawn_corner, 0, QUADS - 0.001);
 	uint   bit    = uint(on.y) / BLOCK_QUADS * (QUADS / BLOCK_QUADS) + uint(on.x) / BLOCK_QUADS;
 	Terrain_Tile *drawn = block->drawn;
@@ -160,18 +227,16 @@ void place_main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
 	float4 ground_at = float4(height_or(drawn, low, 0), height_or(drawn, low + int2(1, 0), 0), height_or(drawn, low + int2(0, 1), 0), height_or(drawn, low + 1, 0));
 	float  height = t.x + t.y < 1 ? ground_at.x + t.x * (ground_at.y - ground_at.x) + t.y * (ground_at.z - ground_at.x)
 	                              : ground_at.w + (1 - t.x) * (ground_at.z - ground_at.w) + (1 - t.y) * (ground_at.y - ground_at.w);
-	Tile_Place ground = tile_place(tile, at);
-	if (ground.detail < 0.5) return;
 	if (block->covered != nullptr) {
 		const int SIDE = 1024; // cells per side of the mask
 		int2 square = clamp(int2(at * (SIDE / QUADS)), 0, SIDE - 1);
 		int  bit    = square.y * SIDE + square.x;
 		if ((block->covered[bit / 32] >> (bit % 32) & 1) != 0) return;
 	}
-	if (block->roads != nullptr && is_on_road(block->roads, at, 2.5)) return;
+	if (block->roads != nullptr && is_on_pavement(block->roads, at, d->road)) return;
 
 	Tree tree;
-	tree.position = block->center + ground.position + ground.up * (height - 0.1 - steep * 0.3);
+	tree.position = block->center + ground.position + ground.up * height;
 
 	for (uint i = 0; i < d->runway_count; i++) {
 		Forest_Runway r = d->runways[i];
@@ -179,43 +244,25 @@ void place_main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
 		if (abs(dot(from, r.along)) < r.half_size.x && abs(dot(from, r.across)) < r.half_size.y) return;
 	}
 
-	// Weighted reservoir sampling: each model replaces the current selection with a probability of its weight relative to the running sum.
-	uint  model = 0;
-	float total = 0, forest_height = height + (next(random) - 0.5) * 100;
-	for (uint m = 0; m < d->model_count; m++) {
-		float chance = 0;
-		for (uint a = 0; a < d->area_count; a++) {
-			if ((d->areas[a].town != 0) != town) continue;
-			const float EDGE = 200; // as in vegetation.odin
-			chance += d->areas[a].chances[m] * saturate((forest_height - d->areas[a].low) / EDGE + 0.5) * saturate((d->areas[a].high - forest_height) / EDGE + 0.5);
-		}
-		total += chance;
-		if (next(random) * total < chance) model = m;
-	}
-	if (town && next(random) >= total / d->model_count * 2) return;
-	if (total == 0) model = min(uint(next(random) * d->model_count), d->model_count - 1);
-	if ((d->ready >> model & 1) == 0) return; // model is still loading
+	Tree_Shape shape = d->shapes[model];
+	tree.position -= ground.up * min(0.1 + steep * 0.3, shape.half_height * (0.05 + steep * 0.5)); // slightly embedded
 
 	tree.turned = next(random) * 2 * PI;
 	tree.height = lerp(0.7, 1.15, next(random));
 	tree.width  = tree.height * lerp(0.95, 1.25, next(random));
 	float3 normal = normalize(ground.up - (ground.step_x * slope.x + ground.step_y * slope.y) / tile->spacing);
 	float  snow   = 0.6 * snow_amount_at(snow_line(f, map_offset(f, tree.position)), height, shade_at(normal, ground.up), ground.up.z, ground_noise(f, tree.position, 1024));
+	if (shape.half_height * tree.height < snow * 0.4) return; // buried
 	float shade = lerp(0.75, 1.2, next(random));
 	tree.kind   = model | uint(snow * 255) << 8 | uint(shade * 128) << 16;
 
 	// Density decreases with distance, in a stable order, and the remaining trees are widened.
-	Tree_Shape shape = d->shapes[model];
 	float3 middle    = tree.position + f->local_up * shape.center.z * tree.height;
 	float  away      = length(middle);
-	float  order     = next(random);
 	float  share     = min(d->all / away, 1) * smoothstep(d->reach, d->reach * 0.8, away);
 	float  around    = max(shape.half_height * tree.height, shape.radius * tree.width) * 1.5;
 
-	// Frustum culling.
-	float z = dot(middle, f->forward);
-	float x = abs(dot(middle, f->right)) / length(f->right), y = abs(dot(middle, f->up)) / length(f->up);
-	bool  seen = x < z * length(f->right) + around * sqrt(1 + dot(f->right, f->right)) && y < z * length(f->up) + around * sqrt(1 + dot(f->up, f->up));
+	bool seen = in_view(f, middle, around);
 	if (seen && order < share) {
 		tree.fade    = saturate((share - order) / 0.08);
 		float normal_width = tree.width;
@@ -244,15 +291,12 @@ void place_main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
 	// Shadow cascades. The larger one contains a third of the trees, widened.
 	tree.fade = 1;
 	for (uint s = 0; s < 2; s++) {
-		if ((d->new_shadows & (1u << s)) == 0) continue;
+		if ((block->shadows & (1u << s)) == 0) continue;
 		if (s == 1) {
 			if (order > 1.0 / 3) break;
 			tree.width *= 1.7;
 		}
-		Near_Shadow map  = f->near_shadows->maps[s];
-		float3      from = middle - map.center;
-		if (abs(dot(from, f->near_shadows->right)) > map.half_size + around || abs(dot(from, f->near_shadows->up)) > map.half_size + around) continue;
-		if (abs(dot(from, f->sun_direction)) < TREE_SHADOW_DEPTH - around) add(d, SHADOWS + s, tree);
+		if (in_shadow_map(f, s, middle, around)) add(d, SHADOWS + s, tree);
 	}
 }
 
@@ -303,7 +347,10 @@ Impostor_Varyings impostor_vertex(uint index, uint instance, bool from_sun) {
 	output.eye      = eye;
 	output.tree     = number;
 	if (from_sun) {
-		output.position = near_shadow_position(f, constants.shadow, output.relative);
+		// Moved away from the Sun by a few texels, up to a fraction of its size, as small plants would otherwise shadow themselves.
+		float texel  = 2 * f->near_shadows->maps[constants.shadow].half_size / 2048; // as in shadow.slang
+		float behind = min(3 * texel, 0.35 * shape.radius * tree.width);
+		output.position = near_shadow_position(f, constants.shadow, output.relative - f->sun_direction * behind);
 	} else {
 		output.position = mul(f->camera, float4(output.relative, 1));
 	}

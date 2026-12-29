@@ -1,5 +1,5 @@
 /*
-Painted markings on taxiways and aprons: centerlines, holding positions and stand numbers. As for roads, a uniform grid contains the markings near each
+Painted markings on taxiways, aprons and parking lots: centerlines, holding positions, stand numbers and parking spaces. As for roads, a uniform grid contains the markings near each
 cell, so only a few are tested per pixel. See markings.odin.
 */
 module markings;
@@ -10,13 +10,13 @@ import paint;
 // Must match markings.odin.
 static const int  GRID = 128;
 static const int  QUADS_PER_SQUARE = 2;
-static const uint LINE = 0, HOLD_RUNWAY = 1, HOLD_ILS = 2, HOLD_INTERMEDIATE = 3, STOP = 4, TEXT = 5;
+static const uint LINE = 0, HOLD_RUNWAY = 1, HOLD_ILS = 2, HOLD_INTERMEDIATE = 3, STOP = 4, TEXT = 5, SPACES = 6;
 
 struct Marking {
 	float4 ends; // m. End points of an arc for lines. For other types, left and right end as seen from the approach direction.
 	float  bend;
 	uint   kind;
-	uint2  text; // 8 characters
+	uint2  text; // 8 characters. For spaces, see `spaces_at`.
 };
 
 public struct Markings_Grid {
@@ -25,18 +25,57 @@ public struct Markings_Grid {
 	uint     starts[GRID * GRID + 1];
 };
 
+// Wheelchair symbol, within -1 to 1.
+float wheelchair(float2 p, float size) {
+	const float THICK = 0.11;
+	float wheel = p.x > -0.1 && p.y > 0.02 ? 1 : abs(length(p - float2(-0.1, -0.35)) - 0.45); // open towards the seat
+	float frame = min(line_distance(p, float2(-0.15, 0.4), float2(-0.1, -0.1)), min(line_distance(p, float2(-0.1, -0.1), float2(0.35, -0.12)), line_distance(p, float2(0.35, -0.12), float2(0.6, -0.7))));
+	float away  = min(min(wheel, frame) - THICK, length(p - float2(-0.18, 0.72)) - 0.16);
+	return saturate(0.5 - away / size);
+}
+
 /*
-x is the paint coverage, and y the coverage of the black outline, which improves contrast on concrete. `at` is in quads, `p` in meters, and the
+A row of parking spaces, separated by lines. `bend` is its depth, text.x the offset of the back along the row, and text.y the number of spaces, with their
+use in the upper half. Accessible ones have a blue square with a symbol. Returns the coverage of white and blue paint.
+*/
+float2 spaces_at(Marking m, float2 p, float2 step_x, float2 step_y) {
+	const float LINE_WIDTH = 0.1, SQUARE = 0.75; // m, the latter is half the size
+	float2 along   = m.ends.zw - m.ends.xy;
+	float  wide    = max(length(along), 0.01);
+	along         /= wide;
+	float2 forward = float2(-along.y, along.x);
+	float2 q       = float2(dot(p - m.ends.xy, along), dot(p - m.ends.xy, forward));
+	float2 size    = max(float2(abs(dot(along, step_x)) + abs(dot(along, step_y)), abs(dot(forward, step_x)) + abs(dot(forward, step_y))), 0.01);
+	float  lean    = asfloat(m.text.x) / m.bend;
+	float  x       = q.x - lean * q.y;
+	if (q.y < -size.y || q.y > m.bend + size.y || x < -size.x - LINE_WIDTH || x > wide + size.x + LINE_WIDTH) return 0;
+	float  pitch   = wide / max(m.text.y & 0xFFFF, 1);
+	float  width   = LINE_WIDTH * sqrt(1 + lean * lean), across = size.x + abs(lean) * size.y;
+	float2 paint   = 0;
+	paint.x = stripes(x + width / 2, across, width, pitch) * between(q.y, size.y, 0, m.bend) * between(x, across, -width, wide + width);
+	if ((m.text.y >> 16) == 1) {
+		// Towards the aisle, upright as seen from there.
+		float2 middle = float2(x - (floor(x / pitch) + 0.5) * pitch, q.y - m.bend * 0.45);
+		paint.y  = box(middle, size, -SQUARE, SQUARE);
+		paint.x  = max(paint.x, wheelchair(middle / (SQUARE * 0.85), max(size.x, size.y) / (SQUARE * 0.85)) * paint.y);
+		paint.y -= min(paint.x, paint.y);
+	}
+	return paint;
+}
+
+/*
+x is the yellow paint coverage, y the coverage of the black outline, which improves contrast on concrete, and z and w are white and blue paint. `at` is in quads, `p` in meters, and the
 steps are the pixel footprint in meters.
 */
-public float2 markings_at(Markings_Grid *grid, float2 at, float2 p, float2 step_x, float2 step_y) {
+public float4 markings_at(Markings_Grid *grid, float2 at, float2 p, float2 step_x, float2 step_y) {
 	const float FURTHEST = 1.5; // m per pixel. Lines have a width of 15 cm, and are not visible beyond this.
 	float pixel = min(length(step_x), length(step_y));
 	int2  square = int2(floor(at / QUADS_PER_SQUARE));
 	if (pixel > FURTHEST || any(square < 0) || any(square >= GRID)) return 0;
 	uint first = grid->starts[square.y * GRID + square.x], end = grid->starts[square.y * GRID + square.x + 1];
 
-	float paint = 0, dark = 0;
+	float  paint = 0, dark = 0;
+	float2 spaces = 0;
 	for (uint i = first; i < end; i++) {
 		Marking m = grid->markings[grid->lists[i / 2] >> (i % 2 * 16) & 0xFFFF];
 		if (m.kind == LINE) {
@@ -45,6 +84,10 @@ public float2 markings_at(Markings_Grid *grid, float2 at, float2 p, float2 step_
 			float   size = max(abs(dot(on.outward, step_x)) + abs(dot(on.outward, step_y)), 0.01);
 			paint = max(paint, between(on.across, size, -HALF, HALF));
 			dark  = max(dark, between(on.across, size, -3 * HALF, 3 * HALF));
+			continue;
+		}
+		if (m.kind == SPACES) {
+			spaces = max(spaces, spaces_at(m, p, step_x, step_y));
 			continue;
 		}
 		float2 along   = m.ends.zw - m.ends.xy;
@@ -88,5 +131,5 @@ public float2 markings_at(Markings_Grid *grid, float2 at, float2 p, float2 step_
 		dark  = max(dark, max(around, here));
 	}
 	float seen = saturate(3 - pixel * 3 / FURTHEST);
-	return saturate(float2(paint, dark)) * seen;
+	return saturate(float4(paint, dark, spaces)) * seen;
 }

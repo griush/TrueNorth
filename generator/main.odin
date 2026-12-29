@@ -21,7 +21,7 @@ import "core:thread"
 import "core:time"
 
 USAGE :: `Generates terrain regions from Copernicus elevation data, ESA WorldCover land cover and Sentinel-2 imagery, and OpenStreetMap coastlines, runways,
-roads and buildings. The source data is downloaded and cached.
+roads, buildings and parking lots. The source data is downloaded and cached.
 
 	fsim terrain <south> <west> <north> <east> <file> [level]
 		Generates a region file. The area is in degrees, and is covered entirely at full detail: an additional margin of 10 km is used for the
@@ -46,6 +46,10 @@ roads and buildings. The source data is downloaded and cached.
 
 	fsim terrain materials
 		Regenerates the ground materials in assets/packs/default.pack, and preserves its other entries. Requires the source directory.
+
+	fsim terrain plants
+	fsim terrain props
+		Likewise for the models of shrubs and herbs, and for those of roof equipment.
 
 	fsim terrain info <file> [<latitude> <longitude>]
 		Prints the contents of a region file, and optionally elevation and land cover at a location.
@@ -94,6 +98,10 @@ run :: proc(args: []string) -> (ok, understood: bool) {
 		return generate_world_lights(), true
 	case len(args) == 1 && args[0] == "materials":
 		return generate_materials(), true
+	case len(args) == 1 && args[0] == "plants":
+		return generate_plants(), true
+	case len(args) == 1 && args[0] == "props":
+		return generate_props(), true
 	case len(args) == 1 && args[0] == "airports":
 		return generate_world_airports(), true
 	case len(args) == 5 || len(args) == 6:
@@ -176,15 +184,18 @@ generate :: proc(area: terrain.Area, path: string, level: u8) -> (ok: bool) {
 	source.areas, beacons = airports_details(list, area, files) or_return
 	airports_find_grass(source.areas, source.satellite, source.cover)
 	taxiways: []Taxi_Line
-	source.roads, taxiways = roads_load(area, files, source.areas, level) or_return
+	ways: Road_Ways
+	source.roads, taxiways, ways = roads_load(area, files, source.areas, level) or_return
 	airports_add_taxiways(list, source.areas, taxiways)
 	marks := airport_marks_load(files) or_return
 	airports_connect_aprons(list, source.areas, marks.leads)
+	source.rocks = rocks_load(area, files, source.satellite, source.cover, source.heights) or_return
 	outlines := outlines_load(area, files) or_return
+	source.parking = parking_load(area, files, ways, outlines, level) or_return
 	for &file in files { osm_close(&file) }
 	bare_ground(source.heights, outlines)
 	airports_smooth_ground(source.areas, source.heights)
-	airports_remove_buildings(source.areas, outlines) // after `bare_ground`, which requires them
+	airports_sort_buildings(list, source.areas, outlines) // after `bare_ground`, which requires them
 	airports_add_marks(list, source.areas, marks, outlines)
 	source.runways   = runways_fit(source.heights, list)
 	source.buildings = buildings_load(outlines, source.satellite, level)
@@ -239,8 +250,10 @@ Region_Source :: struct {
 	runways:   []airports.Shape,
 	areas:     []Airport_Area,
 	coast:     Coast,
+	rocks:     Rocks,
 	roads:     Roads,
 	buildings: Buildings,
+	parking:   Parking,
 }
 
 Tile_Layers :: struct {
@@ -253,6 +266,7 @@ Tile_Layers :: struct {
 	has_colors: bool,
 	roads:      []terrain.Road,
 	buildings:  []terrain.Building,
+	parking:    []terrain.Parking_Lot,
 }
 
 region_tile :: proc(source: ^Region_Source, header: terrain.Header, tile: terrain.Tile, out: ^Tile_Layers) -> (has_data: bool) {
@@ -263,8 +277,10 @@ region_tile :: proc(source: ^Region_Source, header: terrain.Header, tile: terrai
 	roads_into_ground(source, header, tile, out)
 	airports_into_tile(source.areas, header, tile, out)
 	runways_into_tile(source.runways, header, tile, out)
-	if tile in source.roads { out.roads = roads_sorted(source.roads[tile][:]) }
+	rocks_into_tile(source.rocks, tile, out)
+	if tile in source.roads { out.roads = source.roads[tile][:] }
 	if tile in source.buildings { out.buildings = buildings_sorted(source.buildings[tile][:]) }
+	if tile in source.parking { out.parking = source.parking[tile][:] }
 	// Runway on a pier.
 	sea := terrain.height_to_sample(header, 0)
 	for &s, i in out.shore { if out.heights[i] != sea { s = max(s, 0) } }
@@ -279,6 +295,7 @@ layers_compress :: proc(layers: ^Tile_Layers) -> (compressed: [terrain.Layer][]u
 	if layers.has_shore { compressed[.Shore] = terrain.shore_compress(&layers.shore, context.temp_allocator) or_return }
 	if len(layers.roads) > 0 { compressed[.Roads] = terrain.roads_compress(layers.roads, context.temp_allocator) or_return }
 	if len(layers.buildings) > 0 { compressed[.Buildings] = terrain.buildings_compress(layers.buildings, context.temp_allocator) or_return }
+	if len(layers.parking) > 0 { compressed[.Parking] = terrain.parking_compress(layers.parking, context.temp_allocator) or_return }
 	if layers.has_colors { compressed[.Colors] = terrain.tile_colors_compress(&layers.colors, context.temp_allocator) or_return }
 	return
 }
@@ -485,7 +502,7 @@ info :: proc(path: string, place: []string) -> (ok: bool) {
 		if terrain.region_read_tile(region, tile, heights) != nil { continue }
 		type: terrain.Cover
 		if terrain.region_read_cover(region, tile, cover) == nil {
-			type = cover[terrain.cover_index(int(math.round(sample.x * 2)), int(math.round(sample.y * 2)))]
+			type = cover[terrain.cover_index(int(math.round(sample.x * 2)), int(math.round(sample.y * 2)))].type
 		}
 		fmt.printf("Level %2d: %.1f m, %v", level, terrain.height_in_tile(h, heights, sample), type)
 		if terrain.region_read_shore(region, tile, shore) == nil {

@@ -20,7 +20,7 @@ without a width. Segments are merged, and missing attributes are completed from 
 @(rodata)
 OVERPASS := [?]string{"https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter"} // public instances
 OSM_CACHE  :: "openstreetmap"
-OSM_NOTICE :: `Coastlines, airports, roads and buildings: © OpenStreetMap contributors, available under the Open Database License. See openstreetmap.org/copyright.`
+OSM_NOTICE :: `Coastlines, airports, roads, buildings and parking lots: © OpenStreetMap contributors, available under the Open Database License. See openstreetmap.org/copyright.`
 
 SHORTEST_RUNWAY :: 250 // m. Shorter ones are for model aircraft.
 
@@ -208,6 +208,7 @@ osm_airports :: proc(area: terrain.Area) -> (list: []airports.Airport, ok: bool)
 			}
 			if near != nil && (airport.code == "" || airport.code == near.code) {
 				airport.code = near.code
+				airport.size = near.size
 				if airport.name == "" { airport.name = near.name }
 			}
 			// Aerodromes with identical codes are merged.

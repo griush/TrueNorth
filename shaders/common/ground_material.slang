@@ -14,6 +14,8 @@ pixel footprint, which provides constant detail in screen space. This relies on 
 // As in materials.odin.
 public static const uint GRASSES = 0, SHRUBS = 1, ROCKS = 2, SOIL = 3, STONES = 4, SAND = 5, SNOWY = 6, ASPHALTS = 7;
 public static const uint ASPHALT_NEW = 8; // followed by worn and old, see asphalt.slang
+public static const uint ROCKS_VOLCANIC = 11, SAND_DESERT = 12;
+public static const uint ROOF_TILES = 13, ROOF_SLATE = 14, ROOF_BITUMEN = 15, WALL_BRICK = 16, WALL_PLASTER = 17, WALL_CONCRETE = 18, WALL_METAL = 19;
 
 public struct Ground_Sample {
 	public float3 color;  // relative to the mean, 1 is neutral
@@ -22,21 +24,64 @@ public struct Ground_Sample {
 };
 
 /*
-	origin: tile origin, in whole quads of 19 m
-	at:     position in the tile, in the same quads
-	dx, dy: its screen-space derivatives
+Tiling is hidden by dividing the ground into irregular patches, each with a different offset of the texture. The patches are the contour bands of a
+value noise, so only two can meet at any point, and a second sample is only required in a narrow transition.
 */
-Ground_Sample sample_size(Frame_Constants *f, Material m, int2 origin, float2 at, float2 dx, float2 dy, float larger) {
-	const float PIXELS = 1024;
-	float  repeats = m.repeats * exp2(-2 * larger);
-	float2 uv      = frac(float2(origin) * repeats) + at * repeats;
-	float4 color   = sample_texture_gradient(m.color,  Sampler.Sharp_Repeat, uv, dx * repeats, dy * repeats);
-	float2 normal  = sample_texture_gradient(m.normal, Sampler.Sharp_Repeat, uv, dx * repeats, dy * repeats).xy * 2 - 1;
+static const float PATCH_CELL  = 2;   // texture repeats per noise cell
+static const float PATCH_BANDS = 6;   // contour bands over the range of the noise
+static const float PATCH_BLEND = 0.2; // width of the transition, as a fraction of a band
+static const int   NOISE_SIZE  = 128; // as in noise.slang
+// Asphalt aggregate has no discernible features, and is not worth the cost.
+static const uint  UNIFORM = 7u << ASPHALT_NEW;
+
+Ground_Sample sample_offset(Material m, float2 uv, float2 dx, float2 dy, float2 offset) {
+	float4 color  = sample_texture_gradient(m.color,  Sampler.Sharp_Repeat, uv + offset, dx, dy);
+	float2 normal = sample_texture_gradient(m.normal, Sampler.Sharp_Repeat, uv + offset, dx, dy).xy * 2 - 1;
 
 	Ground_Sample s;
 	s.color  = color.rgb / m.average;
 	s.slope  = normal / max(sqrt(saturate(1 - dot(normal, normal))), 0.35) * float2(1, -1); // texture rows run downwards, while the normal map uses y up
 	s.height = color.a;
+	return s;
+}
+
+// Without hiding the repetition, for materials with a regular structure. `at` is in meters.
+public Ground_Sample sample_regular(Frame_Constants *f, uint material, float2 at, float2 dx, float2 dy) {
+	Material m = f->materials[material];
+	float scale = m.repeats / 19.1;
+	return sample_offset(m, at * scale, dx * scale, dy * scale, 0);
+}
+
+// Low-discrepancy sequence, so that consecutive bands have very different offsets.
+float2 band_offset(float band) { return frac(band * float2(0.7548777, 0.5698403)); }
+
+/*
+	origin: tile origin, in whole quads of 19 m
+	at:     position in the tile, in the same quads
+	dx, dy: its screen-space derivatives
+*/
+Ground_Sample sample_size(Frame_Constants *f, Material m, uint material, int2 origin, float2 at, float2 dx, float2 dy, float larger) {
+	float  repeats = m.repeats * exp2(-2 * larger);
+	float2 uv      = frac(float2(origin) * repeats) + at * repeats;
+	dx *= repeats;
+	dy *= repeats;
+	if ((UNIFORM >> material & 1) != 0) return sample_offset(m, uv, dx, dy, 0);
+
+	float  cells = repeats / PATCH_CELL;
+	float2 p     = frac(float2(origin) * cells / NOISE_SIZE) + at * cells / NOISE_SIZE;
+	float  bands = sample_volume(f->noise, Sampler.Linear_Repeat, float3(p, (material * 5 + larger + 0.5) / NOISE_SIZE), 0).x * PATCH_BANDS;
+	float  band  = floor(bands);
+	float  part  = saturate((bands - band - 0.5) / PATCH_BLEND + 0.5); // weight of the next band
+	Ground_Sample s = sample_offset(m, uv, dx, dy, band_offset(part >= 1 ? band + 1 : band));
+	if (part > 0 && part < 1) {
+		// Height-based blending, for a transition along the features of the material.
+		Ground_Sample t = sample_offset(m, uv, dx, dy, band_offset(band + 1));
+		float a = (1 - part) * (0.05 + s.height * s.height), b = part * (0.05 + t.height * t.height);
+		part = b / (a + b);
+		s.color  = lerp(s.color,  t.color,  part);
+		s.slope  = lerp(s.slope,  t.slope,  part);
+		s.height = lerp(s.height, t.height, part);
+	}
 	return s;
 }
 
@@ -49,9 +94,9 @@ public Ground_Sample sample_material(Frame_Constants *f, uint material, int2 ori
 	float    small = floor(size);
 	float    next  = smoothstep(0.6, 1, size - small);
 
-	Ground_Sample s = sample_size(f, m, origin, at, dx, dy, small);
+	Ground_Sample s = sample_size(f, m, material, origin, at, dx, dy, small);
 	if (next > 0) {
-		Ground_Sample l = sample_size(f, m, origin, at, dx, dy, small + 1);
+		Ground_Sample l = sample_size(f, m, material, origin, at, dx, dy, small + 1);
 		s.color  = lerp(s.color,  l.color,  next);
 		s.slope  = lerp(s.slope,  l.slope,  next);
 		s.height = lerp(s.height, l.height, next);

@@ -116,6 +116,7 @@ Corner :: struct {
 	point:  u32,
 	normal: [3]f32,
 	uv:     [2]f32,
+	material: int, // only set in clusters.odin, where pieces are combined
 }
 
 @(private)
@@ -416,6 +417,12 @@ _gltf_image :: proc(source: Gltf_Source, texture: Gltf_Texture) -> (result: Imag
 		bytes = _gltf_file(source, from.uri) or_return
 	}
 
+	return _image_decode(bytes, from.uri)
+}
+
+// `name` is for messages.
+@(private)
+_image_decode :: proc(bytes: []u8, name: string) -> (result: Image, problem: Problem) {
 	loaded: ^image.Image
 	err: image.Error
 	switch {
@@ -423,8 +430,8 @@ _gltf_image :: proc(source: Gltf_Source, texture: Gltf_Texture) -> (result: Imag
 	case strings.has_prefix(string(bytes), "\xFF\xD8\xFF"): loaded, err = jpeg.load_from_bytes(bytes)
 	case: return result, "unsupported image format: only PNG and JPEG are supported"
 	}
-	if err != nil { return result, fmt.aprintf("cannot read the image %s: %v", from.uri, err) }
-	if loaded.width > MAX_TEXTURE || loaded.height > MAX_TEXTURE { return result, fmt.aprintf("the image %s exceeds %d pixels", from.uri, MAX_TEXTURE) }
+	if err != nil { return result, fmt.aprintf("cannot read the image %s: %v", name, err) }
+	if loaded.width > MAX_TEXTURE || loaded.height > MAX_TEXTURE { return result, fmt.aprintf("the image %s exceeds %d pixels", name, MAX_TEXTURE) }
 
 	result.size   = {loaded.width, loaded.height}
 	result.pixels = make([][4]f32, loaded.width * loaded.height)

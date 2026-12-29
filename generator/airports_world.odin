@@ -90,7 +90,12 @@ our_airports :: proc(with_lights := false) -> (list: []airports.Airport, ok: boo
 		latitude  := strconv.parse_f64(row[place_columns["latitude_deg"]])  or_continue
 		longitude := strconv.parse_f64(row[place_columns["longitude_deg"]]) or_continue
 		name, _ := strings.replace_all(strings.trim_space(row[place_columns["name"]]), "\t", " ")
-		append(&found, airports.Airport{code = code, name = name, location = earth.location_degrees(latitude, longitude, 0), runways = own[:]})
+		size := airports.Airport_Size.Small
+		switch row[place_columns["type"]] {
+		case "medium_airport": size = .Medium
+		case "large_airport":  size = .Large
+		}
+		append(&found, airports.Airport{size = size, code = code, name = name, location = earth.location_degrees(latitude, longitude, 0), runways = own[:]})
 	}
 	return found[:], len(found) > 0
 }

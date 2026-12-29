@@ -226,7 +226,6 @@ spread :: proc(grid: Grid, values, spare: []f32, sign: f32) {
 }
 
 // Step 3. `trust` is the confidence from 0 to 1.
-@(private="file")
 fill :: proc(values, trust: []f32, size: [2]int) {
 	if size.x <= 1 && size.y <= 1 { return }
 	half := (size + 1) / 2

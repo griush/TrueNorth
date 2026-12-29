@@ -98,7 +98,7 @@ write_and_read_region :: proc(t: ^testing.T) {
 	test_heights(before)
 	compressed, _ := heights_compress(before, context.temp_allocator)
 	cover_before, cover_after := new(Cover_Map, context.temp_allocator), new(Cover_Map, context.temp_allocator)
-	for &type, i in cover_before { type = Cover((i / 700 + i % COVER_STRIDE / 9) % len(Cover)) }
+	for &cell, i in cover_before { cell = {type = Cover((i / 700 + i % COVER_STRIDE / 9) % len(Cover)), rock = Rock(i / 900 % len(Rock))} }
 	cover_compressed, _ := cover_compress(cover_before, context.temp_allocator)
 
 	colors_before, colors_after := new(Tile_Colors, context.temp_allocator), new(Tile_Colors, context.temp_allocator)
@@ -295,10 +295,10 @@ refine_example :: proc(tile: Tile, heights: ^Heights, shore: ^[STRIDE * STRIDE]f
 			from.shore[i]   = shore_from_meters(meters, level_spacing(11))
 		}
 	}
-	from.cover = .Grass
+	for &cell in from.cover { cell = {type = .Grass, rock = .Volcanic} }
 	cover := new(Cover_Map, context.temp_allocator)
 	fine := refine(header, from, {.Positive_X, 11, 0, 0}, tile, heights, shore, cover)
-	for type in cover { if type != .Grass { return {} } }
+	for cell in cover { if cell.type != .Grass || cell.rock != .Volcanic { return {} } }
 	return fine
 }
 
@@ -340,13 +340,44 @@ refined_neighbors_fit :: proc(t: ^testing.T) {
 }
 
 @(test)
+parking_stays_the_same :: proc(t: ^testing.T) {
+	ring := [][2]i32{{-300, 70000}, {100, 65000}, {5000, 0}}
+	hole := [][2]i32{{10, 20}, {30, 40}, {50, 65}, {0, 0}}
+	lots := []Parking_Lot{
+		{.Gravel, {ring}, nil},
+		{.Asphalt, {ring, hole}, {{{5, -6}, {700, 20}, {-3, 71}, 12, .Any}, {{705, 14}, {58, 2}, {-3, 71}, 1, .Disabled}}},
+	}
+	compressed, err := parking_compress(lots)
+	defer delete(compressed)
+	testing.expect(t, err == nil)
+	again, again_err := parking_decompress(compressed)
+	defer parking_delete(again)
+	testing.expect(t, again_err == nil && len(again) == len(lots))
+	for lot, i in lots {
+		testing.expect(t, again[i].surface == lot.surface && slice.equal(again[i].rows, lot.rows) && len(again[i].rings) == len(lot.rings))
+		for r, j in lot.rings { testing.expect(t, slice.equal(again[i].rings[j], r)) }
+	}
+	// Corrupt input must fail without a crash.
+	broken := slice.clone(compressed, context.temp_allocator)
+	for &b in broken {
+		before := b
+		for bit in uint(0)..<8 {
+			b = before ~ 1 << bit
+			if l, e := parking_decompress(broken); e == nil { parking_delete(l) }
+		}
+		b = before
+	}
+	for size in 0..<len(compressed) { if l, e := parking_decompress(compressed[:size]); e == nil { parking_delete(l) } }
+}
+
+@(test)
 roads_stay_the_same :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	a := []Road_Point{{{-300, 70000}, 0, false}, {{100, 65000}, 12000, true}, {{5000, 0}, -32767, false}, {{5001, -1}, 0, true}}
 	b := []Road_Point{{{65536, 65536}, 1, true}, {{0, 0}, 0, false}}
 	roads := []Road{
-		{kind = {.Motorway, .Asphalt, 3, 50, {.One_Way, .Lit, .Bridge}, 1}, start = 123_456, points = a},
-		{kind = {.Track, .Dirt, 1, 10, {}, -1}, points = b},
+		{kind = {.Motorway, .Asphalt, {lanes = 3, condition = .Good}, 50, {.One_Way, .Lit, .Bridge}, 1}, start = 123_456, points = a},
+		{kind = {.Track, .Dirt, {lanes = 1}, 10, {}, -1}, points = b},
 	}
 	compressed, err := roads_compress(roads)
 	defer delete(compressed)

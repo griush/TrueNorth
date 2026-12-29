@@ -57,7 +57,7 @@ The development executable is `build/fsim-dev`.
 Contents:
 
 - `data/devices`: input bindings for keyboard, joysticks and gamepads, copied from `devices/` by the build. Bindings saved in the simulator are written to `~/.config/fsim/devices` (`data/settings/devices` on Windows), and take precedence.
-- `data/packs`: ground materials and 3D models with their textures. All `.pack` files are loaded. `default.pack` is copied from `assets/packs` and overwritten by updates, so custom models should use a separate pack. Packs can be inspected and edited with F7, including glTF import. In development builds, changes are also written to `assets/packs`.
+- `data/packs`: ground materials and 3D models with their textures. All `.pack` files are loaded. `default.pack` is copied from `assets/packs` and overwritten by updates, so custom models should use a separate pack. Packs can be inspected and edited with F7, including glTF import. Imported models without foliage get continuous LOD, computed on import. In development builds, changes are also written to `assets/packs`.
 - `data/earth` and `data/sky`: global terrain, airport database, vegetation zones, star catalogue and lunar map, copied from `assets/`.
 - `data/index.txt`: installed asset versions, used by the Asset Manager.
 - `data/terrain`: detailed terrain regions, see below. On Linux, `~/.local/share/fsim/terrain` is also searched, and is the output directory of installed builds.
@@ -92,7 +92,7 @@ fsim terrain update catalonia.terrain   # regenerate if there are changes, or if
 
 The requested area is covered entirely at full detail. An additional margin of 10 km on each side is used for the transition to the global terrain. Airports within the margin are not detailed, and are listed in the log. Files generated before the margin was introduced don't include it, and `update` preserves their extent, so they must be generated again with the first command.
 
-Generating Catalonia requires about 3 GB of downloads, of which 1.2 GB are satellite imagery and 1.2 GB road and building data, and 12 GB of memory.
+Generating Catalonia requires about 3 GB of downloads, of which 1.2 GB are satellite imagery and 1.2 GB road, building and parking data, and 12 GB of memory.
 
 ### Data sources
 
@@ -101,16 +101,20 @@ Generating Catalonia requires about 3 GB of downloads, of which 1.2 GB are satel
 | Elevation | [Copernicus GLO-30](https://registry.opendata.aws/copernicus-dem/), with buildings removed by the generator |
 | Land cover | [ESA WorldCover](https://esa-worldcover.org) |
 | Surface albedo | [Sentinel-2 composites](https://registry.opendata.aws/esa-worldcover-vito-composites/) |
-| Coastlines, runways, roads, buildings | [OpenStreetMap](https://www.openstreetmap.org/copyright), roads and buildings through [Geofabrik](https://download.geofabrik.de) |
+| Coastlines, runways, roads, buildings, parking lots | [OpenStreetMap](https://www.openstreetmap.org/copyright), roads, buildings and parking lots through [Geofabrik](https://download.geofabrik.de) |
 | Global elevation | [ETOPO 2022](https://www.ncei.noaa.gov/products/etopo-global-relief-model) by NOAA, with coastlines from [Natural Earth](https://www.naturalearthdata.com) |
 | Global albedo | [NASA Blue Marble](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/) |
 | Global night lights | [NASA Black Marble](https://science.nasa.gov/earth/earth-observatory/earth-at-night/maps) |
 | Airport database | [OurAirports](https://ourairports.com/data/) |
 | Lunar map | [NASA CGI Moon Kit](https://svs.gsfc.nasa.gov/4720), by NASA's Scientific Visualization Studio |
 
-OpenStreetMap data is © OpenStreetMap contributors, under the Open Database License. The license also applies to the coastlines, airports, roads and buildings in distributed `.terrain` files.
+OpenStreetMap data is © OpenStreetMap contributors, under the Open Database License. The license also applies to the coastlines, airports, roads, buildings and parking lots in distributed `.terrain` files.
 
-The global data sets are included in the assets. They are regenerated with `fsim terrain world` (requires `unzip`), `lights` and `airports`, and the ground materials in `default.pack` with `fsim terrain materials`.
+The global data sets are included in the assets. They are regenerated with `fsim terrain world` (requires `unzip`), `lights` and `airports`, and the ground materials, low vegetation and roof equipment in `default.pack` with `fsim terrain materials`, `plants` and `props`.
+
+### Buildings
+
+Buildings are from OpenStreetMap, with these tags: `building` (including `greenhouse`, `barn`, `silo`, `storage_tank` and `ruins`), `building:part`, `height`, `min_height`, `building:levels`, `building:min_level`, `roof:levels`, `building:material`, `building:colour`, `roof:shape`, `roof:orientation`, `roof:direction`, `roof:material` and `roof:colour`. `building=residential` with up to two levels is a house. Houses without `roof:shape` get the proportion of pitched roofs of the tagged houses nearby, and their entrance faces the nearest street. Without tags, the roof material and all colors are derived from the satellite imagery, and the type of the walls from the size and use of the building. Terminals depend on the size class of the airport in OurAirports. Roof equipment is procedural. Reflections in windows are screen-space, and require anti-aliasing.
 
 ### Vegetation
 

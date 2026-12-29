@@ -196,17 +196,17 @@ coast_into_tile :: proc(coast: ^Coast, header: terrain.Header, tile: terrain.Til
 	before^ = out.cover
 	for y in 0..=terrain.COVER_QUADS {
 		for x in 0..=terrain.COVER_QUADS {
-			type := &out.cover[terrain.cover_index(x, y)]
-			if type^ != .Water && type^ != .Unknown { continue }
+			cell := &out.cover[terrain.cover_index(x, y)]
+			if cell.type != .Water && cell.type != .Unknown { continue }
 			i := terrain.sample_index(x / 2, y / 2)
 			if out.shore[i] < -terrain.SHORE_STEPS * 2 { continue }
 			if terrain.shore_to_meters(out.shore[i], spacing) > STRIP { continue }
 			// Water that continues inland is a river or a lagoon.
 			inland := [2]f64{f64(out.shore[i + 1]) - f64(out.shore[i - 1]), f64(out.shore[i + terrain.STRIDE]) - f64(out.shore[i - terrain.STRIDE])}
 			further := linalg.normalize0(inland) * (STRIP * 2 / spacing * 2)
-			other   := before[terrain.cover_index(clamp(x + int(further.x), 0, terrain.COVER_QUADS), clamp(y + int(further.y), 0, terrain.COVER_QUADS))]
-			if other == .Water && type^ == .Water { continue }
-			type^ = .Town if other == .Town else .Bare
+			other   := before[terrain.cover_index(clamp(x + int(further.x), 0, terrain.COVER_QUADS), clamp(y + int(further.y), 0, terrain.COVER_QUADS))].type
+			if other == .Water && cell.type == .Water { continue }
+			cell.type = .Town if other == .Town else .Bare
 		}
 	}
 }

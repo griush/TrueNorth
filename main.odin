@@ -186,6 +186,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 	}
 	ground_create(&ground, device, &loader) or_return
 	windsocks_create(&scene.windsocks, device, &ground.airports) or_return
+	ground.props = &models.props
 	loader_start(&loader)
 	defer loader_stop(&loader)
 

@@ -155,7 +155,7 @@ Varyings terrain_vertex(uint index, bool below_water) {
 [shader("vertex")]
 Varyings vertex_main(uint index : SV_VulkanVertexID) { return terrain_vertex(index, true); }
 
-uint cover_type(int2 at) { return cover_type(constants.tile, at); }
+uint cover_cell(int2 at) { return cover_cell(constants.tile, at); }
 
 // Satellite albedo from the tile atlas. See Tile_Colors in terrain/colors.odin.
 float3 tile_color(Frame_Constants *f, float2 at) {
@@ -199,13 +199,17 @@ Ground_Cover cover_at(Frame_Constants *f, Varyings input, float2 dx, float2 dy) 
 	Ground_Cover cover;
 	cover.detail = input.detail;
 	if (size > 1) {
-		cover.types   = uint4(
-			cover_type(int2(round(p + dx * 0.375 + dy * 0.125))), cover_type(int2(round(p - dx * 0.125 + dy * 0.375))),
-			cover_type(int2(round(p - dx * 0.375 - dy * 0.125))), cover_type(int2(round(p + dx * 0.125 - dy * 0.375))));
+		uint4 cells   = uint4(
+			cover_cell(int2(round(p + dx * 0.375 + dy * 0.125))), cover_cell(int2(round(p - dx * 0.125 + dy * 0.375))),
+			cover_cell(int2(round(p - dx * 0.375 - dy * 0.125))), cover_cell(int2(round(p + dx * 0.125 - dy * 0.375))));
+		cover.types   = cells & 0xF;
+		cover.rocks   = cells >> 4;
 		cover.amounts = 0.25;
 		return cover;
 	}
-	cover.types   = uint4(cover_type(a), cover_type(a + int2(1, 0)), cover_type(a + int2(0, 1)), cover_type(a + int2(1, 1)));
+	uint4 cells   = uint4(cover_cell(a), cover_cell(a + int2(1, 0)), cover_cell(a + int2(0, 1)), cover_cell(a + int2(1, 1)));
+	cover.types   = cells & 0xF;
+	cover.rocks   = cells >> 4;
 	cover.amounts = float4((1 - t.x) * (1 - t.y), t.x * (1 - t.y), (1 - t.x) * t.y, t.x * t.y);
 
 	// Increases the weight of the dominant class, for transitions of a few meters.

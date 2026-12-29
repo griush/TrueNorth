@@ -16,7 +16,8 @@ Area :: struct {
 	tags:                     string, // space-separated
 }
 
-Ground :: enum { Forest, Town }
+// Must match forest.slang.
+Ground :: enum { Forest, Town, Shrubs, Grass, Bare }
 
 EDGE        :: 1.0   // degrees, width of the transition between areas
 EDGE_HEIGHT :: 200.0 // m
@@ -44,6 +45,9 @@ parse :: proc(text: string, allocator := context.allocator) -> (areas: []Area, w
 		switch word(&rest) {
 		case "forest": area.ground = .Forest
 		case "town":   area.ground = .Town
+		case "shrubs": area.ground = .Shrubs
+		case "grass":  area.ground = .Grass
+		case "bare":   area.ground = .Bare
 		case:          return nil, number
 		}
 		for n in ([]^f64{&area.south, &area.north, &area.west, &area.east, &area.low, &area.high, &area.chance}) {

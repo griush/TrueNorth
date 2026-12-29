@@ -11,7 +11,7 @@ import "roads"
 import "terrain"
 
 /*
-GPU data for taxiways and aprons. Taxiways are rendered like roads, see road_tiles.odin. Aprons are polygons: each grid cell stores the nearby
+GPU data for taxiways and aprons. Taxiways are rendered like roads, see road_tiles.odin. Aprons and parking lots are polygons: each grid cell stores the nearby
 edges, and whether its center is inside. The shader determines containment by counting the edges crossed between the pixel and the cell center.
 */
 Pavement :: struct { // per airport
@@ -24,8 +24,8 @@ Pavement :: struct { // per airport
 }
 
 Apron_Borders :: struct {
-	concrete: bool,
-	longest:  [2]earth.Location, // the longest edge. Concrete slabs are aligned to it.
+	surface:  terrain.Road_Surface,
+	longest:  [2]earth.Location, // parallel to the longest edge. Concrete slabs are aligned to it.
 	borders:  []Apron_Border,    // counterclockwise: the interior is on the left
 }
 
@@ -36,7 +36,8 @@ Apron_Border :: struct {
 
 // In the 2D projection, in meters.
 Apron_Outline :: struct {
-	concrete: bool,
+	surface:  terrain.Road_Surface,
+	is_lot:   bool, // a parking lot, see parking.odin
 	angle:    f64, // radians, heading of the longest edge
 	borders:  []Flat_Border,
 }
@@ -51,12 +52,12 @@ Apron_Grid :: struct {
 	borders: gpu.Address,
 	lists:   gpu.Address,
 	starts:  [ROAD_GRID * ROAD_GRID + 1]u32,
-	middles: [ROAD_GRID * ROAD_GRID]u32, // number of asphalt aprons that contain the cell center: 8 bits, likewise for concrete, and the slab heading in 256 steps
+	middles: [ROAD_GRID * ROAD_GRID]u32, // see pavement.slang
 }
 
 Gpu_Border :: struct {
 	from, to: [2]f32,
-	kind:     u32, // 1 is concrete, 2 is an inner edge
+	kind:     u32, // class: 2 bits, see `apron_class`, inner edge: 1, parking lot: 1, surface: 3
 }
 
 pavement_make :: proc(airport: airports.Airport) -> (p: Pavement) {
@@ -66,86 +67,33 @@ pavement_make :: proc(airport: airports.Airport) -> (p: Pavement) {
 	for t in airport.taxiways { for point in t.points { p.radius = max(p.radius, linalg.distance(p.center, earth.position(point.location))) } }
 
 	// In a 2D projection around the airport.
-	Outline :: struct {
-		using flat: Apron_Outline,
-		low, high:  [2]f64,
-	}
 	axes     := earth.axes(p.center)
 	outlines := make([]Outline, len(airport.aprons), context.temp_allocator)
 	for apron, i in airport.aprons {
-		o := &outlines[i]
-		o.low, o.high = math.inf_f64(1), math.inf_f64(-1)
-		o.concrete = apron.surface == .Concrete
-		all := make([dynamic]Flat_Border, context.temp_allocator)
+		rings := make([][][2]f64, len(apron.rings), context.temp_allocator)
 		for ring, r in apron.rings {
-			points := make([][2]f64, len(ring), context.temp_allocator)
-			area   := 0.0
+			rings[r] = make([][2]f64, len(ring), context.temp_allocator)
 			for corner, c in ring {
 				from := earth.position(corner) - p.center
-				p.radius  = max(p.radius, linalg.length(from))
-				points[c] = {linalg.dot(from, axes.east), linalg.dot(from, axes.north)}
-				o.low     = linalg.min(o.low, points[c])
-				o.high    = linalg.max(o.high, points[c])
+				p.radius    = max(p.radius, linalg.length(from))
+				rings[r][c] = {linalg.dot(from, axes.east), linalg.dot(from, axes.north)}
 			}
-			for a, c in points {
-				b := points[(c + 1) % len(points)]
-				area += a.x * b.y - b.x * a.y
-			}
-			if (area < 0) == (r == 0) { slice.reverse(points) } // enforce the winding order, reversed for holes
-			for a, c in points { if b := points[(c + 1) % len(points)]; a != b { append(&all, Flat_Border{from = a, to = b}) } }
 		}
-		o.borders = all[:]
+		outlines[i].surface = apron_surface(apron.surface)
+		outline_set(&outlines[i], rings)
 	}
 
-	/*
-	Aprons are often adjacent or overlapping. Edges are antialiased, so shared ones would show as a line of grass. Edges are therefore split at
-	their intersections, and each segment is tested for another apron on its opposite side.
-	*/
 	p.aprons = make([]Apron_Borders, len(outlines))
 	for o, i in outlines {
-		pieces := make([dynamic]Apron_Border)
-		longest: Flat_Border
-		for border in o.borders {
-			step   := border.to - border.from
-			length := linalg.length(step)
-			if length > linalg.distance(longest.from, longest.to) { longest = border }
-			outward := [2]f64{step.y, -step.x} / length
-			cuts    := make([dynamic]f64, context.temp_allocator)
-			append(&cuts, 0, 1)
-			low, high := linalg.min(border.from, border.to) - 0.5, linalg.max(border.from, border.to) + 0.5
-			near    := make([dynamic]Outline, context.temp_allocator)
-			for other, j in outlines {
-				if i == j || other.concrete != o.concrete || other.low.x > high.x || other.high.x < low.x || other.low.y > high.y || other.high.y < low.y { continue }
-				append(&near, other)
-				for b in other.borders {
-					// Includes both proper intersections and touching end points.
-					from, to := linalg.dot(b.from - border.from, outward), linalg.dot(b.to - border.from, outward)
-					if from * to < 0 { append(&cuts, linalg.dot(math.lerp(b.from, b.to, from / (from - to)) - border.from, step) / (length * length)) }
-					if abs(from) < 0.1 { append(&cuts, linalg.dot(b.from - border.from, step) / (length * length)) }
-				}
-			}
-			slice.sort(cuts[:])
-			before := 0.0
-			for cut in cuts {
-				if cut <= before || cut > 1 || (cut - before) * length < 0.05 && cut < 1 { continue }
-				side  := border.from + step * (before + cut) / 2 + outward * 0.1
-				inner := false
-				for other in near { inner ||= winding(other.borders, side) > 0 }
-				place :: proc(p: Pavement, axes: earth.Axes, at: [2]f64) -> earth.Location {
-					l := earth.location(p.center + axes.east * at.x + axes.north * at.y)
-					l.height = 0
-					return l
-				}
-				if n := len(pieces); n > 0 && before > 0 && pieces[n - 1].inner == inner {
-					pieces[n - 1].to = place(p, axes, border.from + step * cut)
-				} else {
-					append(&pieces, Apron_Border{place(p, axes, border.from + step * before), place(p, axes, border.from + step * cut), inner})
-				}
-				before = cut
-			}
+		place :: proc(p: Pavement, axes: earth.Axes, at: [2]f64) -> earth.Location {
+			l := earth.location(p.center + axes.east * at.x + axes.north * at.y)
+			l.height = 0
+			return l
 		}
-		to_place :: proc(p: Pavement, axes: earth.Axes, at: [2]f64) -> earth.Location { return earth.location(p.center + axes.east * at.x + axes.north * at.y) }
-		p.aprons[i] = {o.concrete, {to_place(p, axes, longest.from), to_place(p, axes, longest.to)}, pieces[:]}
+		flat   := outline_pieces(outlines, i)
+		pieces := make([]Apron_Border, len(flat))
+		for &piece, j in pieces { piece = {place(p, axes, flat[j].from), place(p, axes, flat[j].to), flat[j].inner} }
+		p.aprons[i] = {o.surface, {place(p, axes, 0), place(p, axes, outline_longest(o))}, pieces}
 	}
 	p.lights = airport_lights_make(airport, p.aprons)
 	for l in p.lights { p.radius = max(p.radius, linalg.distance(p.center, earth.position(l.location))) }
@@ -209,7 +157,7 @@ pavement_into_map :: proc(p: Pavement, m: ^Road_Map, low, high: [2]f64, data: ra
 		}
 	}
 	for apron in p.aprons {
-		outline := Apron_Outline{concrete = apron.concrete, borders = make([]Flat_Border, len(apron.borders))}
+		outline := Apron_Outline{surface = apron.surface, borders = make([]Flat_Border, len(apron.borders))}
 		a, b: [2]f64 = math.inf_f64(1), math.inf_f64(-1)
 		for &border, i in outline.borders {
 			from := apron.borders[i]
@@ -273,6 +221,10 @@ pavement_for_runway :: proc(p: Pavement, shape: airports.Shape) -> []u8 {
 runway_map_size   :: proc(shape: airports.Shape) -> f64 { return shape.length + 2 * (airports.SLOPE_WIDTH + 2) }
 runway_map_corner :: proc(shape: airports.Shape) -> [2]f64 { return {-runway_map_size(shape) / 2, -airports.SLOPE_WIDTH - 2} }
 
+// Surfaces are shaded in three classes: asphalt, concrete, and all others.
+@(private="file")
+apron_class :: proc(surface: terrain.Road_Surface) -> int { return min(int(surface), 2) }
+
 /*
 Serialized Apron_Grid, with addresses relative to 0. nil if there are no aprons. `to_taxiway` is the distance in meters from each cell center to
 the nearest taxiway, and `close` is the equivalent for aprons. Gaps up to `gap` wide between them are paved.
@@ -282,16 +234,19 @@ apron_grid_make :: proc(m: Road_Map, to_square: matrix[2, 2]f64, size: f64, to_t
 	context.allocator = context.temp_allocator
 	entries := make([dynamic]Grid_Entry)
 	borders := make([dynamic]Gpu_Border)
-	counts  := make([][2]int, ROAD_GRID * ROAD_GRID) // asphalt and concrete
+	counts  := make([][3]int, ROAD_GRID * ROAD_GRID) // per class
 	middles := make([]u32, ROAD_GRID * ROAD_GRID)
 	near    := (1 + m.extra) / size + 0.01             // cells
 	reach   := (TAXIWAY_SIDES + m.extra) / size + 0.01
 	close    = make([]f32, ROAD_GRID * ROAD_GRID)
 	for &c in close { c = max(f32) }
+	lots    := make([]bool, ROAD_GRID * ROAD_GRID)
+	loose   := make([]terrain.Road_Surface, ROAD_GRID * ROAD_GRID)
 	left    := 1 if linalg.determinant(to_square) > 0 else -1 // some tiles have a mirrored parametrization
 
 	for apron in m.aprons {
 		if len(borders) + len(apron.borders) > int(max(u16)) { break }
+		class := apron_class(apron.surface)
 		// Number of edges to the right of each cell center, by a scan over the last cell where this holds for each edge.
 		changes := make([]int, ROAD_GRID * ROAD_GRID)
 		for b in apron.borders {
@@ -313,12 +268,13 @@ apron_grid_make :: proc(m: Road_Map, to_square: matrix[2, 2]f64, size: f64, to_t
 					away    := linalg.distance(middle, closest)
 					square  := u32(y * ROAD_GRID + x)
 					// As for taxiways: only edges that are visible in the cell, or that can bound a gap.
-					is_gap := !b.inner && max(f32((away - 0.75) * size), 0) + max(to_taxiway[square] - f32(0.75 * size), 0) < gap
+					is_gap := !b.inner && !apron.is_lot && max(f32((away - 0.75) * size), 0) + max(to_taxiway[square] - f32(0.75 * size), 0) < gap
 					if away < 0.7072 + near || is_gap { append(&entries, Grid_Entry{square, u16(len(borders))}) }
-					close[square] = min(close[square], f32(away * size))
+					if !apron.is_lot { close[square] = min(close[square], f32(away * size)) }
+					if apron.is_lot && away < 0.7072 + near { lots[square] = true }
 				}
 			}
-			append(&borders, Gpu_Border{linalg.array_cast(b.from, f32), linalg.array_cast(b.to, f32), u32(apron.concrete) | u32(b.inner) << 1})
+			append(&borders, Gpu_Border{linalg.array_cast(b.from, f32), linalg.array_cast(b.to, f32), u32(class) | u32(b.inner) << 2 | u32(apron.is_lot) << 3 | u32(apron.surface) << 4})
 		}
 		angle := u32(int(math.round(apron.angle / math.TAU * 256)) & 255)
 		for y in 0..<ROAD_GRID {
@@ -326,13 +282,14 @@ apron_grid_make :: proc(m: Road_Map, to_square: matrix[2, 2]f64, size: f64, to_t
 			#reverse for change, x in changes[y * ROAD_GRID:][:ROAD_GRID] {
 				count += change
 				if count == 0 { continue }
-				counts[y * ROAD_GRID + x][int(apron.concrete)] += count
-				middles[y * ROAD_GRID + x] = angle << 16
-				close[y * ROAD_GRID + x] = 0
+				counts[y * ROAD_GRID + x][class] += count
+				middles[y * ROAD_GRID + x] = angle << 18
+				if class == 2 { loose[y * ROAD_GRID + x] = apron.surface }
+				if apron.is_lot { lots[y * ROAD_GRID + x] = true } else { close[y * ROAD_GRID + x] = 0 }
 			}
 		}
 		// Slab alignment for cells with only a corner on the apron.
-		for e in entries { if middles[e.square] == 0 { middles[e.square] = angle << 16 } }
+		for e in entries { if middles[e.square] == 0 { middles[e.square] = angle << 18 } }
 	}
 
 	bytes = make([]u8, mem.align_forward_int(size_of(Apron_Grid) + len(borders) * size_of(Gpu_Border) + len(entries) * size_of(u16), 8))
@@ -340,7 +297,10 @@ apron_grid_make :: proc(m: Road_Map, to_square: matrix[2, 2]f64, size: f64, to_t
 	out.borders = size_of(Apron_Grid)
 	out.lists   = out.borders + gpu.Address(len(borders) * size_of(Gpu_Border))
 	copy(bytes[out.borders:], slice.to_bytes(borders[:]))
-	for &middle, i in out.middles { middle = middles[i] | u32(clamp(counts[i][0], 0, 255)) | u32(clamp(counts[i][1], 0, 255)) << 8 }
+	for &middle, i in out.middles { 
+		middle = middles[i] | u32(loose[i]) << 26 | u32(lots[i]) << 29
+		for count, class in counts[i] { middle |= u32(clamp(count, 0, 63)) << (6 * uint(class)) }
+	}
 	grid_lists(entries[:], out.starts[:], slice.reinterpret([]u16, bytes[out.lists:][:len(entries) * size_of(u16)]))
 	return
 }

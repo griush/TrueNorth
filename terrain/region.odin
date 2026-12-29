@@ -24,10 +24,11 @@ Sea level is exactly 0. Land is never exactly 0, as elevations below sea level a
 */
 
 MAGIC   :: [4]u8{'F', 'S', 'T', 'R'}
-VERSION :: 9 // must be incremented with every format change
+VERSION :: 14 // must be incremented with every format change
 
-// Changes: version 3 added airports, version 4 shore distances, version 5 colors, version 6 roads, version 7 buildings, and version 8 taxiways
-// and aprons. Older versions are otherwise compatible.
+// Changes: version 3 added airports, version 4 shore distances, version 5 colors, version 6 roads, version 7 buildings, version 8 taxiways
+// and aprons, version 10 rock types, version 11 parking lots, version 12 building materials, version 13 regional terminals, and
+// version 14 roof orientations, raised parts and more building types. Older versions are otherwise compatible.
 OLDEST_VERSION :: 1
 
 Header :: struct #packed {
@@ -87,6 +88,7 @@ Layer :: enum u8 {
 	Colors,   // see Tile_Colors
 	Roads,    // see roads.odin
 	Buildings, // see buildings.odin
+	Parking,   // see parking.odin
 }
 
 // Tiles of 78 km, or the finest level if the region has fewer levels.
@@ -184,7 +186,7 @@ region_only_sea :: proc(allocator := context.allocator) -> (region: Region, data
 	for face in Face {
 		for level in u8(0)..=WORLD_MAX_LEVEL {
 			for y in 0..<u32(1) << level {
-				for x in 0..<u32(1) << level { region.tiles[Tile{face, level, x, y}] = {.Heights = {0, u32(len(data))}, .Cover = {}, .Airports = {}, .Shore = {}, .Colors = {}, .Roads = {}, .Buildings = {}} }
+				for x in 0..<u32(1) << level { region.tiles[Tile{face, level, x, y}] = {.Heights = {0, u32(len(data))}, .Cover = {}, .Airports = {}, .Shore = {}, .Colors = {}, .Roads = {}, .Buildings = {}, .Parking = {}} }
 			}
 		}
 	}

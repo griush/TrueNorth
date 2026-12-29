@@ -27,7 +27,8 @@ public struct Asphalt {
 
 // New asphalt is dark, and brightens with age as the binder oxidizes and exposes the aggregate. `patches` is ground_noise(1024), and the age is 0 to 1.
 public float  asphalt_age(float patches) { return saturate(0.55 + 0.5 * patches); }
-public float3 asphalt_color(float age)   { return lerp(float3(0.033, 0.0325, 0.032), float3(0.088, 0.086, 0.081), age); }
+// Albedo from 0.03 to 0.15.
+public float3 asphalt_color(float age)   { return (0.03 + age * (0.01 + 0.11 * age)) * lerp(float3(1, 0.985, 0.97), float3(1, 0.975, 0.92), age); }
 
 public Asphalt asphalt_at(Frame_Constants *f, float age, int2 origin, float2 at, float2 dx, float2 dy) {
 	Asphalt here;

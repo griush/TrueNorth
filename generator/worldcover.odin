@@ -176,7 +176,7 @@ tile_cover :: proc(source: Cover_Source, tile: terrain.Tile, cover: ^terrain.Cov
 			}
 			best: terrain.Cover
 			for v, type in votes { if v > votes[best] { best = type } }
-			cover[terrain.cover_index(x, y)] = best
+			cover[terrain.cover_index(x, y)] = {type = best}
 			if best != .Unknown { has_data = true }
 		}
 	}

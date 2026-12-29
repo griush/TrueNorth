@@ -33,10 +33,10 @@ Airport_Area :: struct {
 // Completes the airports in `list` with these features.
 airports_details :: proc(list: []airports.Airport, area: terrain.Area, files: []Osm_File) -> (areas: []Airport_Area, beacons: []airports.Beacon, ok: bool) {
 	fmt.println("Collecting airport features...")
-	rings:  [dynamic]Outline_Ring
+	rings:  [dynamic]Osm_Ring(Ring_Kind)
 	points: [dynamic]Osm_Point(Navigation)
 	for &file in files {
-		if !aeroway_rings(&file, &rings) {
+		if !osm_rings(&file, &rings, ring_tags) {
 			print_broken(file.path)
 			return
 		}
@@ -48,8 +48,8 @@ airports_details :: proc(list: []airports.Airport, area: terrain.Area, files: []
 		append(&points, ..some)
 	}
 	// Extracts overlap, and the thread order is not deterministic.
-	slice.sort_by(rings[:], proc(a, b: Outline_Ring) -> bool { return a.id < b.id if a.id != b.id else a.order < b.order })
-	unique_rings := slice.unique_proc(rings[:], proc(a, b: Outline_Ring) -> bool { return a.id == b.id && a.order == b.order })
+	slice.sort_by(rings[:], proc(a, b: Osm_Ring(Ring_Kind)) -> bool { return a.id < b.id if a.id != b.id else a.order < b.order })
+	unique_rings := slice.unique_proc(rings[:], proc(a, b: Osm_Ring(Ring_Kind)) -> bool { return a.id == b.id && a.order == b.order })
 	slice.sort_by(points[:], proc(a, b: Osm_Point(Navigation)) -> bool { return a.id < b.id })
 	unique_points := slice.unique_proc(points[:], proc(a, b: Osm_Point(Navigation)) -> bool { return a.id == b.id })
 
@@ -129,10 +129,10 @@ airport_areas_near :: proc(areas: []Airport_Area, tile: terrain.Tile) -> []Airpo
 
 // ---- Polygons
 
-@(private="file") Outline_Ring :: struct {
+Osm_Ring :: struct($Kind: typeid) {
 	id:      i64,
 	order:   int, // index, for features with several outer rings
-	kind:    Ring_Kind,
+	kind:    Kind,
 	points:  []buildings.Point,
 	holes:   [][]buildings.Point,
 }
@@ -167,13 +167,13 @@ ring_tags :: proc(tags: []Osm_Tag) -> (kind: Ring_Kind, wanted: bool) {
 	return kind, kind.surface != .Grass
 }
 
-@(private="file")
-aeroway_rings :: proc(file: ^Osm_File, rings: ^[dynamic]Outline_Ring) -> (ok: bool) {
-	relations := osm_relations(file, Ring_Kind, ring_tags) or_return
+// Closed ways and multipolygons for which `parse` returns true. See `osm_ways`.
+osm_rings :: proc(file: ^Osm_File, rings: ^[dynamic]Osm_Ring($Kind), parse: proc(tags: []Osm_Tag) -> (kind: Kind, wanted: bool)) -> (ok: bool) {
+	relations := osm_relations(file, Kind, parse) or_return
 	members: [dynamic]i64
 	for relation in relations { for m in relation.members { append(&members, m.way) } }
 	slice.sort(members[:])
-	ways := osm_ways(file, Ring_Kind, ring_tags, members[:]) or_return
+	ways := osm_ways(file, Kind, parse, members[:]) or_return
 
 	ids: [dynamic]i64
 	for way in ways { append(&ids, ..way.nodes) }
@@ -185,7 +185,7 @@ aeroway_rings :: proc(file: ^Osm_File, rings: ^[dynamic]Outline_Ring) -> (ok: bo
 
 	for way in ways {
 		if !way.wanted { continue }
-		if ring, good := ring_on_map(way.nodes, numbers, places); good { append(rings, Outline_Ring{way.id, 0, way.info, slice.clone(ring), nil}) }
+		if ring, good := ring_on_map(way.nodes, numbers, places); good { append(rings, Osm_Ring(Kind){way.id, 0, way.info, slice.clone(ring), nil}) }
 	}
 	for relation in relations {
 		pieces: [2][dynamic][]i64 // outer and inner rings
@@ -199,7 +199,7 @@ aeroway_rings :: proc(file: ^Osm_File, rings: ^[dynamic]Outline_Ring) -> (ok: bo
 			ring  := ring_on_map(nodes, numbers, places) or_continue
 			inner := make([dynamic][]buildings.Point)
 			for hole in holes { if buildings.inside(ring, buildings.point_inside(hole)) { append(&inner, hole) } }
-			append(rings, Outline_Ring{-relation.id, order, relation.info, slice.clone(ring), inner[:]})
+			append(rings, Osm_Ring(Kind){-relation.id, order, relation.info, slice.clone(ring), inner[:]})
 		}
 	}
 	return true
@@ -222,7 +222,7 @@ airport_of :: proc(list: []airports.Airport, areas: []Airport_Area, at: building
 }
 
 @(private="file")
-airports_add_aprons :: proc(list: []airports.Airport, areas: []Airport_Area, rings: []Outline_Ring) {
+airports_add_aprons :: proc(list: []airports.Airport, areas: []Airport_Area, rings: []Osm_Ring(Ring_Kind)) {
 	all := make([][dynamic]airports.Apron, len(list))
 	count := 0
 	for ring in rings {
@@ -521,9 +521,9 @@ airports_into_tile :: proc(areas: []Airport_Area, header: terrain.Header, tile: 
 	if !out.has_cover { return }
 	for y in -terrain.COVER_BORDER..=terrain.COVER_QUADS + terrain.COVER_BORDER {
 		for x in -terrain.COVER_BORDER..=terrain.COVER_QUADS + terrain.COVER_BORDER {
-			type := &out.cover[terrain.cover_index(x, y)]
-			if type^ == .Water || type^ == .Unknown || type^ == .Grass { continue }
-			if airport_area_at(near, location_on_map(terrain.tile_location(tile, [2]f64{f64(x), f64(y)} / 2))) >= 0 { type^ = .Grass }
+			cell := &out.cover[terrain.cover_index(x, y)]
+			if cell.type == .Water || cell.type == .Unknown || cell.type == .Grass { continue }
+			if airport_area_at(near, location_on_map(terrain.tile_location(tile, [2]f64{f64(x), f64(y)} / 2))) >= 0 { cell.type = .Grass }
 		}
 	}
 }
@@ -548,14 +548,31 @@ airports_find_grass :: proc(areas: []Airport_Area, satellite: Satellite_Source, 
 
 // ---- Roads and buildings
 
-airports_remove_buildings :: proc(areas: []Airport_Area, list: []Outline) {
+/*
+Omits the buildings in the safety strip of the runways, where only small installations are allowed. Terminals, towers and hangars remain. Terminals that are
+not at a large airport are marked as regional, including those of ferries and buses.
+*/
+airports_sort_buildings :: proc(list: []airports.Airport, areas: []Airport_Area, outlines: []Outline) {
+	STRIP :: 45.0 // m, beside and beyond the runway
 	count := 0
-	for &b in list {
-		if b.gone || b.tags.use == .Hangar || airport_area_at(areas, b.middle) < 0 { continue }
-		b.gone = true
-		count += 1
+	for &b in outlines {
+		if b.gone { continue }
+		area := airport_area_at(areas, b.middle)
+		if b.tags.use == .Terminal && (area < 0 || list[areas[area].airport].size != .Large) { b.tags.use = .Regional_Terminal }
+		if area < 0 { continue }
+		for r in list[areas[area].airport].runways {
+			project :: proc(l: earth.Location) -> [2]f64 { return to_map({math.to_degrees(l.longitude), math.to_degrees(l.latitude)}) }
+			from, to := project(r.ends[0].location), project(r.ends[1].location)
+			scale    := map_scale(from)
+			step     := to - from
+			along    := clamp(linalg.dot(b.middle - from, step) / max(linalg.dot(step, step), 1), 0, 1)
+			if linalg.distance(b.middle, from + step * along) / scale > r.width / 2 + STRIP { continue }
+			b.gone = true
+			count += 1
+			break
+		}
 	}
-	fmt.printfln("%d buildings in airports omitted", count)
+	fmt.printfln("%d buildings beside runways omitted", count)
 }
 
 // Major roads through an airport are preserved. Others are clipped to the outside.

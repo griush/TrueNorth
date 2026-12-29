@@ -66,7 +66,7 @@ public int letter_index(uint c) {
 	return c >= '0' && c <= '9' ? int(c - '0') : c >= 'A' && c <= 'Z' ? int(c - 'A') + 10 : -1;
 }
 
-float line_distance(float2 at, float2 a, float2 b) {
+public float line_distance(float2 at, float2 a, float2 b) {
 	float2 along = b - a;
 	return length(at - a - along * saturate(dot(at - a, along) / dot(along, along)));
 }

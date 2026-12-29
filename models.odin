@@ -25,6 +25,7 @@ Models :: struct {
 	triangles: int,                     // drawn in the last frame
 	now:       f64,                     // s, only for `last_used`
 	frame:     int,
+	props:     Prop_Catalogue,
 	uploads:   [dynamic]Texture_Upload, // staging buffers of uploads in flight
 }
 
@@ -66,7 +67,7 @@ Model :: struct {
 	// Valid when loaded.
 	using content: pack.Model, // after the upload, without vertices and indices, as those are in:
 	vertex_buffer: gpu.Buffer,
-	index_buffer:  gpu.Buffer,
+	index_buffer:  gpu.Buffer, // for solid models, their clusters followed by the triangles
 	materials:     []Model_Material, // per mesh part
 	radius:        f32, // m, bounding cylinder
 }
@@ -137,6 +138,7 @@ models_open :: proc(models: ^Models) {
 		log.infof("Pack: %s, %d models", file.name, len(models.list) - count)
 		append(&models.packs, Loaded_Pack{pack = opened, name = strings.clone(file.name), textures = textures})
 	}
+	props_find(models)
 }
 
 // No loader thread and no GPU work may reference the models anymore.
@@ -209,6 +211,7 @@ models_destroy :: proc(models: ^Models) {
 	delete(models.textures)
 	delete(models.placed)
 	delete(models.uploads)
+	props_forget(&models.props)
 }
 
 @(private="file")
@@ -276,7 +279,7 @@ model_read :: proc(owner: rawptr, index: int) {
 		p := models.packs[model.source]
 		model.content   = pack.read_model(p.pack, model.id) or_return
 		model.materials = make([]Model_Material, len(model.parts)) or_return
-		if len(model.indices) == 0 { return .Corrupt }
+		if len(model.indices) == 0 && len(model.clusters) == 0 { return .Corrupt }
 		for part, i in model.parts {
 			material := pack.read_material(p.pack, part.material) or_return
 			color, found := p.textures[material.color]
@@ -367,15 +370,25 @@ texture_send :: proc(models: ^Models, cmd: ^gpu.Command_Buffer, t: ^Loaded_Textu
 @(private="file")
 model_send :: proc(models: ^Models, model: ^Model) -> gpu.Error {
 	model.vertex_buffer = gpu.buffer_create_from(models.device, model.vertices) or_return
-	model.index_buffer  = gpu.buffer_create_from(models.device, model.indices)  or_return
+	if len(model.clusters) == 0 {
+		model.index_buffer = gpu.buffer_create_from(models.device, model.indices) or_return
+	} else {
+		clusters, triangles := slice.to_bytes(model.clusters), slice.to_bytes(model.triangles)
+		model.index_buffer = gpu.buffer_create(models.device, len(clusters) + len(triangles)) or_return
+		bytes := gpu.buffer_bytes(models.device, model.index_buffer)
+		copy(bytes, clusters)
+		copy(bytes[len(clusters):], triangles)
+	}
 	model.versions = slice.clone(model.versions)
 	model.parts    = slice.clone(model.parts)
 	delete(model.data)
-	model.data, model.vertices, model.indices = nil, nil, nil
+	model.data, model.vertices, model.indices, model.clusters, model.triangles = nil, nil, nil, nil, nil
 	return nil
 }
 
+// Empty for solid models, which are drawn by props.odin.
 version_parts :: proc(model: Model, version: int) -> []pack.Part {
+	if len(model.versions) == 0 { return nil }
 	v := model.versions[min(version, len(model.versions) - 1)]
 	return model.parts[v.first_part:][:v.part_count]
 }

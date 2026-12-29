@@ -281,13 +281,14 @@ text_row :: proc(ui: ^debug_ui.State, name: string, bytes: []u8, size: ^int) -> 
 	return result
 }
 
-// Tags are free-form, but tree tags must match those in data/earth/plants.txt, so known tags are offered as checkboxes.
+// Tags are free-form, but plant tags must match those in data/earth/plants.txt, so known tags are offered as checkboxes.
 @(private="file")
 tags_rows :: proc(ui: ^debug_ui.State, editor: ^Pack_Editor, forests: ^Forest_Renderer) {
 	ctx := &ui.ctx
 	text_row(ui, "Tags", editor.tags.bytes[:], &editor.tags.size)
 	known := make([dynamic]string, context.temp_allocator)
-	append(&known, "tree", "rock")
+	for layer in LAYERS { append(&known, layer.tag) }
+	append(&known, "rock")
 	for area in forests.areas {
 		tags := area.tags
 		for tag in strings.fields_iterator(&tags) { if !slice.contains(known[:], tag) { append(&known, tag) } }
@@ -306,7 +307,9 @@ tags_rows :: proc(ui: ^debug_ui.State, editor: ^Pack_Editor, forests: ^Forest_Re
 		field_set(&editor.tags, strings.join(list[:], " ", context.temp_allocator))
 	}
 	mu.layout_row(ctx, {-1})
-	if len(forests.kinds) == MAX_KINDS { mu.text(ctx, fmt.tprintf("Limit of %d tree models reached.", MAX_KINDS)) }
+	for layer, size in forests.layers {
+		if len(layer.kinds) == MAX_KINDS { mu.text(ctx, fmt.tprintf("Limit of %d models with the tag %q reached.", MAX_KINDS, LAYERS[size].tag)) }
+	}
 }
 
 // Modifying default.pack is allowed, but the changes are lost on update.
@@ -355,7 +358,7 @@ pack_editor_add_form :: proc(ui: ^debug_ui.State, editor: ^Pack_Editor, forests:
 	}
 
 	tags_rows(ui, editor, forests)
-	mu.text(ctx, "Models tagged \"tree\" are placed in the regions that match any of their other tags.")
+	mu.text(ctx, "Models tagged \"tree\", \"shrub\" or \"herb\" are placed in the regions that match any of their other tags.")
 	text_row(ui, "Name", editor.name.bytes[:], &editor.name.size)
 	text_row(ui, "Author, license", editor.author.bytes[:], &editor.author.size)
 	mu.text(ctx, "If empty, name and author are read from the file.")
@@ -389,7 +392,7 @@ is_simple_name :: proc(name: string) -> bool {
 	return name != ""
 }
 
-// Edit form, below the entry details. Only models have tags. Ground materials are resolved by name.
+// Edit form, below the entry details. Models have tags for the vegetation zones, and ground materials for their purpose and variant, see materials.odin.
 pack_editor_change_form :: proc(ui: ^debug_ui.State, editor: ^Pack_Editor, forests: ^Forest_Renderer, p: Loaded_Pack, entry: pack.Entry) {
 	ctx  := &ui.ctx
 	name := pack.text(p.pack, entry.name)
@@ -400,9 +403,9 @@ pack_editor_change_form :: proc(ui: ^debug_ui.State, editor: ^Pack_Editor, fores
 	}
 	mu.label(ctx, "Edit")
 	default_pack_warning(ctx, editor, p.name)
-	if entry.kind == .Model {
+	if entry.kind != .Texture {
 		text_row(ui, "Name", editor.name.bytes[:], &editor.name.size)
-		tags_rows(ui, editor, forests)
+		if entry.kind == .Model { tags_rows(ui, editor, forests) } else { text_row(ui, "Tags", editor.tags.bytes[:], &editor.tags.size) }
 	}
 	if pack_editor_busy(editor) {
 		mu.label(ctx, "Another operation is in progress")
@@ -410,7 +413,7 @@ pack_editor_change_form :: proc(ui: ^debug_ui.State, editor: ^Pack_Editor, fores
 	}
 	mu.layout_row(ctx, {110, 110, 110})
 	new_name, new_tags := field_text(&editor.name), field_text(&editor.tags)
-	if entry.kind == .Model && (new_name != name || new_tags != pack.text(p.pack, entry.tags)) {
+	if entry.kind != .Texture && (new_name != name || new_tags != pack.text(p.pack, entry.tags)) {
 		if .SUBMIT in mu.button(ctx, "Save") {
 			edit_start(editor, p.name, false, fmt.tprintf("Updating %s", name), Change_Entry{entry.id, new_name, new_tags})
 		}

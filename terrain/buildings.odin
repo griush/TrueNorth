@@ -12,7 +12,23 @@ HIGHEST_BUILDING    :: 830.0 // m, the Burj Khalifa
 @(rodata)
 BUILDINGS_FROM := [BUILDINGS_LEVEL + 1]f64{8 = 80, 9 = 40, 10 = 20, 11 = 0}
 
-Building_Use :: enum u8 { Unknown, House, Apartments, Shop, Office, Industry, Public, Church, Shed, Roof, Hangar }
+Building_Use :: enum u8 { Unknown, House, Apartments, Shop, Office, Industry, Public, Church, Shed, Roof, Hangar, Terminal, Regional_Terminal, Greenhouse, Barn, Tank, Ruins }
+
+// From the tags building:material, roof:material and roof:shape. For houses, the shape is estimated from the tagged ones nearby. Unknown if missing, see
+// `building_look` in building_roofs.odin of the game.
+Building_Walls :: enum u8 { Unknown, Plaster, Brick, Stone, Concrete, Glass, Wood, Metal }
+Building_Cover :: enum u8 { Unknown, Tiles, Slate, Shingles, Metal, Terrace, Membrane, Gravel, Glass }
+Building_Shape :: enum u8 {
+	Unknown, Flat,
+	Pitched, // of an unknown type
+	Gabled, Hipped, Pyramidal, Gambrel, Mansard, Skillion, Saltbox, Round, Dome, Onion,
+}
+
+Building_Tagged :: enum u8 {
+	Roof_Color,
+	Wall_Color,
+	Part, // a building:part. Such buildings are mapped in detail, so nothing is added to them.
+}
 
 // Source of the height, by decreasing accuracy.
 Building_Height :: enum u8 {
@@ -27,6 +43,31 @@ Building_Kind :: struct #packed {
 	use:     Building_Use,
 	known:   Building_Height,
 	color:   [3]u8, // roof albedo from satellite imagery, with square root encoding for precision in dark tones. 0 if unknown.
+	walls:   Building_Walls,
+	cover:   Building_Cover,
+	shape:   Building_Shape,
+	wall_color: [3]u8, // from building:colour, in the same encoding
+	tagged:  bit_set[Building_Tagged; u8], // which of the colors are from a tag. Then `color` is from roof:colour.
+	lowest:  u16, // units of 10 cm above the ground, from min_height. Below it the building is open, as under a bridge.
+	ridge:   Building_Ridge,
+}
+
+/*
+Orientation of the roof, from roof:orientation and roof:direction: 0 if unknown, 1 with the ridge along the longer side, 2 across it, and from 3 the compass
+direction that the main slope faces, in 253 steps.
+*/
+Building_Ridge :: distinct u8
+RIDGE_ALONG      :: Building_Ridge(1)
+RIDGE_ACROSS     :: Building_Ridge(2)
+RIDGE_DIRECTIONS :: 253
+
+@(private)
+kind_size_of :: proc(version: u32) -> int {
+	switch {
+	case version >= 14: return size_of(Building_Kind)
+	case version >= 12: return 14 // up to `tagged`
+	}
+	return 7 // up to `color`
 }
 
 Building :: struct {
@@ -76,7 +117,7 @@ buildings_compress :: proc(buildings: []Building, allocator := context.allocator
 
 // Untrusted input: all values are validated. Free the result with `buildings_delete`.
 @(require_results)
-buildings_decompress :: proc(compressed: []u8, allocator := context.allocator) -> (buildings: []Building, err: Error) {
+buildings_decompress :: proc(compressed: []u8, version: u32 = VERSION, allocator := context.allocator) -> (buildings: []Building, err: Error) {
 	if len(compressed) < 4 { return nil, .Corrupt }
 	size := int((^u32le)(raw_data(compressed))^)
 	if size > MOST_BUILDING_BYTES { return nil, .Corrupt }
@@ -87,14 +128,15 @@ buildings_decompress :: proc(compressed: []u8, allocator := context.allocator) -
 	corner_count := _take_between(&bytes, 0, size) or_return
 	counts_size  := _take_between(&bytes, 0, size) or_return
 	if count == 0 { return }
-	if count * size_of(Building_Kind) + counts_size > len(bytes) || ring_count < count { return nil, .Corrupt }
+	kind_size := kind_size_of(version)
+	if count * kind_size + counts_size > len(bytes) || ring_count < count { return nil, .Corrupt }
 
 	// The corners of all buildings share one allocation, and so do the ring offsets.
 	corners := make([][2]i32, corner_count, allocator) or_return
 	ends, ends_err := make([]u32, ring_count, allocator)
 	read, read_err := make([]Building, count, allocator)
 	err = ends_err if ends_err != nil else read_err
-	if err == nil { err = _buildings_read(bytes, counts_size, corners, ends, read) }
+	if err == nil { err = _buildings_read(bytes, kind_size, counts_size, corners, ends, read) }
 	if err != nil {
 		delete(corners, allocator)
 		delete(ends, allocator)
@@ -105,17 +147,17 @@ buildings_decompress :: proc(compressed: []u8, allocator := context.allocator) -
 }
 
 @(private)
-_buildings_read :: proc(bytes: []u8, counts_size: int, corners: [][2]i32, ends: []u32, buildings: []Building) -> Error {
+_buildings_read :: proc(bytes: []u8, kind_size, counts_size: int, corners: [][2]i32, ends: []u32, buildings: []Building) -> Error {
 	corners, ends := corners, ends
-	counts := bytes[len(buildings) * size_of(Building_Kind):]
+	counts := bytes[len(buildings) * kind_size:]
 	places := counts[counts_size:]
 	counts  = counts[:counts_size]
 	last: [2]int
 	for &b, i in buildings {
 		kind: [size_of(Building_Kind)]u8
-		for &byte, part in kind { byte = bytes[part * len(buildings) + i] }
+		for &byte, part in kind[:kind_size] { byte = bytes[part * len(buildings) + i] }
 		b.kind = transmute(Building_Kind)kind
-		if b.use > max(Building_Use) || b.known > max(Building_Height) { return .Corrupt }
+		if b.use > max(Building_Use) || b.known > max(Building_Height) || b.walls > max(Building_Walls) || b.cover > max(Building_Cover) || b.shape > max(Building_Shape) { return .Corrupt }
 		rings := _take_between(&counts, 1, len(ends)) or_return
 		b.ends, ends = ends[:rings], ends[rings:]
 		total := 0
@@ -146,5 +188,5 @@ buildings_delete :: proc(buildings: []Building, allocator := context.allocator) 
 @(require_results)
 region_read_buildings :: proc(region: Region, tile: Tile, allocator := context.allocator) -> (buildings: []Building, err: Error) {
 	compressed := _region_read_layer(region, tile, .Buildings) or_return
-	return buildings_decompress(compressed, allocator)
+	return buildings_decompress(compressed, region.header.version, allocator)
 }

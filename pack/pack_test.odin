@@ -44,8 +44,8 @@ test_trees :: proc(t: ^testing.T) {
 		if !testing.expect_value(t, model_err, nil) { continue }
 		defer delete(model.data)
 		testing.expect(t, model.low.z > -5 && model.low.z < 0.3) // base near z = 0, with a tolerance for roots
-		testing.expect(t, model.size.z > 0.1 && model.size.z < 120)
-		testing.expect_value(t, len(model.versions), 3)
+		testing.expect(t, model.size.z > 0.02 && model.size.z < 120) // from herbs to trees
+		testing.expect(t, len(model.versions) == 3 || len(model.clusters) > 0)
 
 		last := max(u32)
 		for v in model.versions {
@@ -57,7 +57,7 @@ test_trees :: proc(t: ^testing.T) {
 				testing.expect_value(t, pack.entries[pack.by_id[material.color]].kind,  Kind.Texture)
 				if material.normal != 0 { testing.expect_value(t, pack.entries[pack.by_id[material.normal]].kind, Kind.Texture) }
 			}
-			testing.expect(t, count < last && count > 0)
+			testing.expect(t, count <= last && count > 0) // equal if the source is within the budget of several LODs
 			last = count
 		}
 		free_all(context.temp_allocator)
@@ -244,7 +244,7 @@ test_simplify :: proc(t: ^testing.T) {
 	defer delete(corners)
 	for i in 0..<N * N {
 		a := u32(i / N * (N + 1) + i % N)
-		for point in ([]u32{a, a + 1, a + N + 2, a, a + N + 2, a + N + 1}) { append(&corners, Corner{point, {0, 0, 1}, points[point].xy}) }
+		for point in ([]u32{a, a + 1, a + N + 2, a, a + N + 2, a + N + 1}) { append(&corners, Corner{point, {0, 0, 1}, points[point].xy, 0}) }
 	}
 	simple := _simplify({0, points[:], corners[:]}, 200)
 	defer delete(simple.corners)
@@ -288,7 +288,7 @@ test_broken :: proc(t: ^testing.T) {
 	header.magic = "nope"
 	testing.expect_value(t, try(t, bytes), Pack_Error.Not_A_Pack)
 	header^ = good
-	header.version += 1
+	header.version = VERSION + 1
 	testing.expect_value(t, try(t, bytes), Pack_Error.Wrong_Version)
 	header^ = good
 	header.index_offset = max(u64)

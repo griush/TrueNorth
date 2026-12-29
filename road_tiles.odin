@@ -32,7 +32,7 @@ Road_Tile :: struct {
 
 Road_Arc :: struct {
 	from, to:  [2]f32, // m, same axes
-	kind:      u32,    // class: 4 bits, surface: 3, lanes: 5, width in units of 0.25 m: 8, flags
+	kind:      u32,    // class: 4 bits, surface: 3, lanes: 5, width in units of 0.25 m: 8, flags: 8, condition: 3
 	along:     f32,    // m, arc length from the start of the road to `from`
 	bend:      i16,    // as in roads.Knot, scaled by terrain.ROAD_BENDS
 	road:      u16,    // road index, to associate its arcs
@@ -58,8 +58,8 @@ Road_Map :: struct {
 	marked:       bool, // include markings, which are not discernible at a distance
 }
 
-// Runs on loader threads. Returns the serialized data of a tile, or nil if it is empty. `all` are its roads.
-road_tile_make :: proc(tile: terrain.Tile, all: []terrain.Road, pavements: []Pavement, allocator := context.allocator) -> []u8 {
+// Runs on loader threads. Returns the serialized data of a tile, or nil if it is empty. `all` are its roads, and `lots` its parking lots.
+road_tile_make :: proc(tile: terrain.Tile, all: []terrain.Road, lots: []terrain.Parking_Lot, pavements: []Pavement, allocator := context.allocator) -> []u8 {
 	if tile.level < terrain.ROADS_MIN_LEVEL || tile.level > terrain.ROADS_LEVEL { return nil } // finer levels use the data of their ancestor
 	steps := terrain.road_axes(tile)
 	m     := Road_Map{to_meters = steps * (terrain.ROAD_STEPS / terrain.QUADS)}
@@ -70,8 +70,11 @@ road_tile_make :: proc(tile: terrain.Tile, all: []terrain.Road, pavements: []Pav
 
 	list := make([dynamic]terrain.Road, context.temp_allocator)
 	for road in all { if .Tunnel not_in road.flags && len(road.points) >= 2 { append(&list, road) } }
-	// Draw order: by layer, then by class.
-	slice.stable_sort_by(list[:], proc(a, b: terrain.Road) -> bool { return a.layer < b.layer if a.layer != b.layer else a.class > b.class })
+	// Draw order: by layer, then by class, with links below the roads that they join.
+	slice.stable_sort_by(list[:], proc(a, b: terrain.Road) -> bool { 
+		if a.layer != b.layer { return a.layer < b.layer }
+		return a.class > b.class if a.class != b.class else .Link in a.flags && .Link not_in b.flags
+	})
 	for road in list {
 		line := Road_Line{
 			kind      = road.kind,
@@ -85,6 +88,7 @@ road_tile_make :: proc(tile: terrain.Tile, all: []terrain.Road, pavements: []Pav
 		}
 		append(&m.lines, line)
 	}
+	parking_into_tile(lots, steps, &m)
 	pavement_into_tile(pavements, tile, &m)
 	return road_map_pack(m, allocator)
 }
@@ -115,7 +119,7 @@ road_map_pack :: proc(m: Road_Map, allocator := context.allocator) -> []u8 {
 				to        = linalg.array_cast(arc.to, f32),
 				along     = f32(along),
 				bend      = i16(math.round(arc.bend * terrain.ROAD_BENDS)),
-				kind      = u32(kind.class) | u32(kind.surface) << 4 | u32(min(kind.lanes, 31)) << 7 | u32(kind.width) << 12 | u32(transmute(u8)kind.flags) << 20,
+				kind      = u32(kind.class) | u32(kind.surface) << 4 | u32(min(kind.lanes, 31)) << 7 | u32(kind.width) << 12 | u32(transmute(u8)kind.flags) << 20 | u32(kind.condition) << 28,
 				road      = u16(r),
 				junctions = {0 if line.junctions[i] else max(u16), 0 if line.junctions[i + 1] else max(u16)},
 			})

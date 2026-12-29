@@ -7,7 +7,6 @@ import ground_material;
 import bindless;
 
 // Linear albedos.
-static const float3 ROCK = float3(0.2, 0.19, 0.17);
 static const float3 SNOW = float3(0.8, 0.8, 0.85);
 static const float3 FOREST_FLOOR = float3(0.05, 0.048, 0.024);
 
@@ -65,9 +64,36 @@ public float satellite_lights(Frame_Constants *f, Sea_Point point) {
 // Land cover in the pixel footprint, see terrain/cover.odin.
 public struct Ground_Cover {
 	public uint4  types;   // the 4 nearest points
+	public uint4  rocks;   // their rock types
 	public float4 amounts; // their weights, with a sum of 1
 	public float  detail;  // 0 where only satellite albedo is available, 1 where land cover is known
 };
+
+// Indexed by Rock in terrain/cover.odin.
+static const uint   ROCK_TYPES = 3;
+static const float3 ROCK_COLORS[ROCK_TYPES] = {
+	float3(0.2, 0.19, 0.17), float3(0.066, 0.058, 0.05), float3(0.26, 0.14, 0.08), // common, basalt as measured on El Hierro, and sand in the Namib
+};
+static const uint ROCK_MATERIALS[ROCK_TYPES] = { ROCKS, ROCKS_VOLCANIC, SAND_DESERT };
+static const uint BARE_MATERIALS[ROCK_TYPES] = { STONES, ROCKS_VOLCANIC, SAND_DESERT }; // on level ground: debris, the surface of lava flows, or dunes
+
+float3 rock_color(Ground_Cover cover) {
+	float3 color = 0;
+	for (int i = 0; i < 4; i++) { color += ROCK_COLORS[min(cover.rocks[i], ROCK_TYPES - 1)] * cover.amounts[i]; }
+	return color;
+}
+
+// A second material is only sampled at the boundary between two rock types.
+Ground_Sample sample_rock(Frame_Constants *f, Ground_Cover cover, int2 origin, float2 at, float2 dx, float2 dy) {
+	uint  first = cover.rocks.x;
+	bool4 same  = cover.rocks == first;
+	Ground_Sample s = sample_material(f, ROCK_MATERIALS[min(first, ROCK_TYPES - 1)], origin, at, dx, dy);
+	if (all(same)) return s;
+	uint  second = cover.rocks[!same.y ? 1 : !same.z ? 2 : 3];
+	float part   = dot(cover.amounts, float4(!same));
+	Ground_Sample t = sample_material(f, ROCK_MATERIALS[min(second, ROCK_TYPES - 1)], origin, at, dx, dy);
+	return { lerp(s.color, t.color, part), lerp(s.slope, t.slope, part), lerp(s.height, t.height, part) };
+}
 
 // Appearance of a land cover class.
 struct Look {
@@ -77,7 +103,7 @@ struct Look {
 	float  snow;  // snow visibility in winter
 };
 
-public static const uint TREES = 1, CROPS = 4, TOWN = 5, WATER = 8, MANGROVES = 10;
+public static const uint TREES = 1, CROPS = 4, TOWN = 5, BARE = 6, WATER = 8, MANGROVES = 10;
 
 // Indexed by Cover in terrain/cover.odin.
 static const Look LOOKS[12] = {
@@ -87,7 +113,7 @@ static const Look LOOKS[12] = {
 	{ float3(0.075, 0.085, 0.034), GRASSES,   0.8,  1.0  }, // grass
 	{ float3(0.09,  0.08,  0.04),  GRASSES,   0.8,  1.0  }, // crops: see `field_color`
 	{ float3(0.12,  0.11,  0.1),   ASPHALTS, 0.5,  0.7  }, // built-up: from satellite
-	{ float3(0.21,  0.185, 0.15),  STONES,  1.0,  1.0  }, // bare
+	{ float3(0.21,  0.185, 0.15),  STONES,  1.0,  1.0  }, // bare: see `rock_color` and BARE_MATERIALS
 	{ SNOW,                        SNOWY,   0.8,  1.0  }, // snow
 	{ float3(0.03,  0.04,  0.03),  GRASSES,   0.3,  0.0  }, // water: see `water_light`
 	{ float3(0.05,  0.062, 0.026), GRASSES,   0.5,  1.0  }, // wetland
@@ -187,6 +213,7 @@ public float3 ground_color(
 				own   = lerp(FOREST_FLOOR, own, far);
 				white = lerp(0.9, white, far);
 			}
+			if (type == BARE)  { own = rock_color(cover); material = BARE_MATERIALS[min(cover.rocks[i], ROCK_TYPES - 1)]; }
 			if (type == CROPS) { own = field_color(f, on, summer, material); }
 			own = type == TOWN ? lerp(own, real, 0.9) : lerp(own, soft, f->tint * (type == CROPS ? 0.6 : 1));
 
@@ -221,7 +248,7 @@ public float3 ground_color(
 		float3 rock_normal = 0;
 		Ground_Sample s = { 0, 0, 0 };
 		if (steep < 1) {
-			s = sample_material(f, ROCKS, on.origin, on.at, on.dx, on.dy);
+			s = sample_rock(f, cover, on.origin, on.at, on.dx, on.dy);
 			rock_normal = -(on.axis_x * s.slope.x + on.axis_y * s.slope.y) * (1 - steep);
 			s.color *= 1 - steep; s.height *= 1 - steep;
 		}
@@ -229,15 +256,15 @@ public float3 ground_color(
 			const float QUAD = 19.09; /* m */
 			float2 at = float2(along_y ? on.at.y : on.at.x, -on.height / QUAD);
 			float2 dx = float2(along_y ? on.dx.y : on.dx.x, -on.height_x / QUAD), dy = float2(along_y ? on.dy.y : on.dy.x, -on.height_y / QUAD);
-			Ground_Sample side = sample_material(f, ROCKS, int2(along_y ? on.origin.y : on.origin.x, 0), at, dx, dy);
+			Ground_Sample side = sample_rock(f, cover, int2(along_y ? on.origin.y : on.origin.x, 0), at, dx, dy);
 			rock_normal -= ((along_y ? on.axis_y : on.axis_x) * side.slope.x - on.up * side.slope.y) * steep;
 			s.color += side.color * steep; s.height += side.height * steep;
 		}
 		/* tinted with the surrounding albedo */
-		float3 rock_color = lerp(ROCK, soft, 0.5) * lerp(1, s.color, cover.detail);
+		float3 tinted = lerp(rock_color(cover), soft, 0.5) * lerp(1, s.color, cover.detail);
 		float  sharp = smoothstep(0.35, 0.65, t_rock + (s.height - 0.5) * 0.5);
 		t_rock = lerp(t_rock, sharp, cover.detail);
-		color  = lerp(color, rock_color, t_rock);
+		color  = lerp(color, tinted, t_rock);
 		bumped = lerp(bumped, normal + rock_normal * cover.detail, t_rock);
 		ground_height = lerp(ground_height, s.height, t_rock);
 	}

@@ -66,7 +66,7 @@ Taxi_Line :: struct {
 road_kind :: proc(tags: []Osm_Tag) -> (kind: Way_Kind, ok: bool) {
 	lanes, width := 0, 0.0
 	surface, grade, name: string
-	is_road, one_way, two_ways: bool
+	is_road, one_way, two_ways, is_aisle, is_inside: bool
 	for tag in tags {
 		value := tag.value
 		switch tag.key {
@@ -96,7 +96,9 @@ road_kind :: proc(tags: []Osm_Tag) -> (kind: Way_Kind, ok: bool) {
 		case "taxiway", "taxiway:type": if value == "taxilane" { kind.taxi.is_lane = true }
 		case "ref":                     name = value
 		case "service":
-			if value == "parking_aisle" || value == "drive-through" { return } // part of parking lots, which are not modeled
+			if value == "drive-through" { return }
+			is_aisle = value == "parking_aisle"
+		case "level", "indoor", "location": is_inside ||= value != "0" && value != "no" && value != "overground"
 		case "area":
 			if value == "yes" { return } // pedestrian area
 		case "lanes":     lanes = strconv.parse_int(value) or_else 0
@@ -105,6 +107,13 @@ road_kind :: proc(tags: []Osm_Tag) -> (kind: Way_Kind, ok: bool) {
 			width = strconv.parse_f64(value) or_else 0
 		case "surface":   surface = value
 		case "tracktype": grade = value
+		case "smoothness":
+			switch value {
+			case "excellent", "very_good": kind.condition = .Excellent
+			case "good":                   kind.condition = .Good
+			case "intermediate":           kind.condition = .Intermediate
+			case "bad", "very_bad", "horrible", "very_horrible", "impassable": kind.condition = .Bad
+			}
 		case "layer":     kind.layer = i8(clamp(strconv.parse_int(value) or_else 0, -5, 5))
 		case "junction":  if value == "roundabout" || value == "circular" { kind.flags += {.Roundabout} }
 		case "lit":       kind.flags += {.Unlit if value == "no" || value == "disused" else .Lit}
@@ -118,7 +127,7 @@ road_kind :: proc(tags: []Osm_Tag) -> (kind: Way_Kind, ok: bool) {
 			}
 		}
 	}
-	if !is_road { return }
+	if !is_road || is_aisle && (is_inside || kind.layer != 0) { return } // aisles in parking garages
 	if kind.class == .Taxiway {
 		kind.taxi.surface = surface_from(surface, 3000)
 		if kind.taxi.surface == .Grass { return } // indistinguishable from the ground
@@ -130,14 +139,8 @@ road_kind :: proc(tags: []Osm_Tag) -> (kind: Way_Kind, ok: bool) {
 	}
 	if one_way || !two_ways && (kind.class == .Motorway || .Roundabout in kind.flags) { kind.flags += {.One_Way} }
 
-	switch surface {
-	case "concrete", "concrete:plates", "concrete:lanes":                                                kind.surface = .Concrete
-	case "paving_stones", "sett", "cobblestone", "unhewn_cobblestone", "bricks", "paved_stones", "wood": kind.surface = .Paving
-	case "gravel", "fine_gravel", "compacted", "pebblestone", "rock", "chipseal":                        kind.surface = .Gravel
-	case "unpaved", "ground", "dirt", "earth", "grass", "sand", "mud", "clay", "grass_paver":            kind.surface = .Dirt
-	case "":
-		if kind.class == .Track { kind.surface = .Asphalt if grade == "grade1" else .Gravel if grade == "grade2" else .Dirt }
-	}
+	kind.surface = road_surface(surface)
+	if surface == "" && kind.class == .Track { kind.surface = .Asphalt if grade == "grade1" else .Gravel if grade == "grade2" else .Dirt }
 
 	usual := USUAL[kind.class]
 	if lanes <= 0 {
@@ -149,6 +152,17 @@ road_kind :: proc(tags: []Osm_Tag) -> (kind: Way_Kind, ok: bool) {
 	kind.lanes = u8(min(lanes, 16))
 	kind.width = u8(min(math.round(width * 4), 255))
 	return kind, true
+}
+
+// From the surface tag.
+road_surface :: proc(value: string) -> terrain.Road_Surface {
+	switch value {
+	case "concrete", "concrete:plates", "concrete:lanes":                                                return .Concrete
+	case "paving_stones", "sett", "cobblestone", "unhewn_cobblestone", "bricks", "paved_stones", "wood": return .Paving
+	case "gravel", "fine_gravel", "compacted", "pebblestone", "rock", "chipseal":                        return .Gravel
+	case "unpaved", "ground", "dirt", "earth", "grass", "sand", "mud", "clay", "grass_paver":            return .Dirt
+	}
+	return .Asphalt
 }
 
 @(private="file")
@@ -177,10 +191,16 @@ Network :: struct {
 	length: [terrain.Road_Class]f64, // m
 }
 
-roads_load :: proc(area: terrain.Area, files: []Osm_File, airport_areas: []Airport_Area, max_level: u8) -> (result: Roads, taxiways: []Taxi_Line, ok: bool) {
+// The mapped centerlines.
+Road_Ways :: struct {
+	ways:   []Osm_Way(Way_Kind),
+	places: [][2]f64, // projected, see `to_map`. The nodes of `ways` are indices into this.
+}
+
+roads_load :: proc(area: terrain.Area, files: []Osm_File, airport_areas: []Airport_Area, max_level: u8) -> (result: Roads, taxiways: []Taxi_Line, ways: Road_Ways, ok: bool) {
 	fmt.println("Building the road network...")
 	n := Network{area = area}
-	ways: [dynamic]Osm_Way(Way_Kind)
+	list: [dynamic]Osm_Way(Way_Kind)
 	ids:  []i64
 	{
 		for &file in files {
@@ -189,11 +209,11 @@ roads_load :: proc(area: terrain.Area, files: []Osm_File, airport_areas: []Airpo
 				print_broken(file.path)
 				return
 			}
-			append(&ways, ..some)
+			append(&list, ..some)
 		}
 		// Ways across extract boundaries are present in both.
-		slice.sort_by(ways[:], proc(a, b: Osm_Way(Way_Kind)) -> bool { return a.id < b.id })
-		n.ways = slice.unique_proc(ways[:], proc(a, b: Osm_Way(Way_Kind)) -> bool { return a.id == b.id })
+		slice.sort_by(list[:], proc(a, b: Osm_Way(Way_Kind)) -> bool { return a.id < b.id })
+		n.ways = slice.unique_proc(list[:], proc(a, b: Osm_Way(Way_Kind)) -> bool { return a.id == b.id })
 
 		all: [dynamic]i64
 		for way in n.ways { append(&all, ..way.nodes) }
@@ -226,6 +246,8 @@ roads_load :: proc(area: terrain.Area, files: []Osm_File, airport_areas: []Airpo
 	connect_edges(&n)
 	follow_edges(&n, max_level)
 
+	for _, list in n.roads { roads_sort(list[:]) } // before any use, as adjacent tiles read them in parallel
+
 	total := 0.0
 	for l in n.length { total += l }
 	fmt.printfln("%.0f km of roads: %d points simplified to %d", total / 1000, n.points_before, n.points_after)
@@ -233,7 +255,7 @@ roads_load :: proc(area: terrain.Area, files: []Osm_File, airport_areas: []Airpo
 		if a.knots[0].at != b.knots[0].at { return a.knots[0].at.x < b.knots[0].at.x if a.knots[0].at.x != b.knots[0].at.x else a.knots[0].at.y < b.knots[0].at.y }
 		return a.knots[1].at.x < b.knots[1].at.x if a.knots[1].at.x != b.knots[1].at.x else a.knots[1].at.y < b.knots[1].at.y
 	})
-	return n.roads, n.taxiways[:], true
+	return n.roads, n.taxiways[:], {n.ways, n.places}, true
 }
 
 @(private="file")
@@ -522,16 +544,17 @@ put_in_tiles :: proc(n: ^Network, knots: []roads.Knot, junctions: []bool, kind: 
 	for part in open { finish(n, part, knots, junctions, kind) }
 }
 
-// Sorted, as the thread order is not deterministic.
-roads_sorted :: proc(list: []terrain.Road) -> []terrain.Road {
+// The thread order is not deterministic.
+@(private="file")
+roads_sort :: proc(list: []terrain.Road) {
 	slice.sort_by(list, proc(a, b: terrain.Road) -> bool {
 		if a.class != b.class { return a.class < b.class }
 		if a.points[0].at.y != b.points[0].at.y { return a.points[0].at.y < b.points[0].at.y }
 		if a.points[0].at.x != b.points[0].at.x { return a.points[0].at.x < b.points[0].at.x }
 		if a.points[1].at.y != b.points[1].at.y { return a.points[1].at.y < b.points[1].at.y }
-		return a.points[1].at.x < b.points[1].at.x
+		if a.points[1].at.x != b.points[1].at.x { return a.points[1].at.x < b.points[1].at.x }
+		return a.start < b.start if a.start != b.start else len(a.points) < len(b.points)
 	})
-	return list
 }
 
 /*

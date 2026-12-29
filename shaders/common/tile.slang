@@ -93,9 +93,10 @@ public float cliff_at(Terrain_Tile *tile, float2 at) {
 	return lerp(lerp(tile->cliffs[i], tile->cliffs[i + 1], t.x), lerp(tile->cliffs[i + POINTS], tile->cliffs[i + POINTS + 1], t.x), t.y);
 }
 
-// See terrain/cover.odin. `at` is in land cover samples, two per quad.
-public uint cover_type(Terrain_Tile *tile, int2 at) {
+// Class in the lower 4 bits, and rock type in the upper 4, see terrain/cover.odin. `at` is in land cover samples, two per quad.
+public uint cover_cell(Terrain_Tile *tile, int2 at) {
 	at = clamp(at + COVER_BORDER, 0, COVER_STRIDE - 1);
 	uint i = at.y * COVER_STRIDE + at.x;
 	return (tile->cover[i / 4] >> (i % 4 * 8)) & 0xFF;
 }
+public uint cover_type(Terrain_Tile *tile, int2 at) { return cover_cell(tile, at) & 0xF; }

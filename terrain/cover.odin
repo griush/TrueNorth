@@ -20,12 +20,24 @@ Cover :: enum u8 {
 	Moss,
 }
 
+// Type of the bare ground, and of the rock that is exposed on slopes, for all classes. See generator/rocks.odin.
+Rock :: enum u8 {
+	Common,
+	Volcanic, // basalt
+	Sand,     // desert dunes
+}
+
+Cover_Cell :: bit_field u8 {
+	type: Cover | 4,
+	rock: Rock  | 4,
+}
+
 COVER_QUADS  :: QUADS * 2
 COVER_BORDER :: 2 // wider than 1, for domain warping of class boundaries
 COVER_STRIDE :: COVER_QUADS + 1 + 2 * COVER_BORDER
 
 // Row-major, including the border.
-Cover_Map :: [COVER_STRIDE * COVER_STRIDE]Cover
+Cover_Map :: [COVER_STRIDE * COVER_STRIDE]Cover_Cell
 
 // `x` and `y` range from -COVER_BORDER to COVER_QUADS + COVER_BORDER.
 cover_index :: proc(x, y: int) -> int {
@@ -40,6 +52,11 @@ cover_compress :: proc(cover: ^Cover_Map, allocator := context.allocator) -> (co
 @(require_results)
 cover_decompress :: proc(compressed: []u8, cover: ^Cover_Map) -> Error {
 	bytes := _decompress(compressed, len(Cover_Map), context.temp_allocator) or_return
-	for b, i in bytes { cover[i] = Cover(b) if b <= u8(max(Cover)) else .Unknown }
+	for b, i in bytes {
+		cell := transmute(Cover_Cell)b
+		if cell.type > max(Cover) { cell.type = .Unknown }
+		if cell.rock > max(Rock)  { cell.rock = .Common }
+		cover[i] = cell
+	}
 	return nil
 }

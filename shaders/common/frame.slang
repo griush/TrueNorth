@@ -136,6 +136,15 @@ public struct Lamps {
 	public Lamp_Map maps[LAMP_MAPS];
 };
 
+// The previous frame, for screen-space reflections. See reflections.odin.
+public struct Reflections {
+	public float4x4 last_camera; // Frame_Constants.camera of that frame, without jitter
+	public float3   moved;       // of the camera since then
+	public float    near;
+	public uint     image, depth, adapted; // texture indices
+	public uint     valid;
+};
+
 // Per-frame constants for all shaders. Must match Frame_Constants in scene.odin. Positions are camera-relative, and directions are in Earth-fixed axes.
 public struct Frame_Constants {
 	public float4x4 camera;
@@ -216,6 +225,7 @@ public struct Frame_Constants {
 	public float    homes_lit, offices_lit; // lit fraction of the windows, 0 to 1
 	public float    seconds;        // for blinking lights, periodic with one hour
 	public float    tint;           // weight of the satellite albedo on materials, 0 to 1
+	public Reflections *reflections; // see reflections.slang
 };
 
 // For shaders without other constants.

@@ -1,11 +1,25 @@
 package fsim
 
 import "core:log"
+import "core:strings"
 import "forge:gpu"
 import "pack"
+import "vegetation"
 
-// Close-range ground materials, in the order of ground_material.slang. Resolved by name from the packs.
-Ground_Kind :: enum { Grass, Shrubs, Rock, Soil, Stones, Sand, Snow, Asphalt, Asphalt_New, Asphalt_Worn, Asphalt_Old }
+// Close-range materials of the ground and of buildings, in the order of ground_material.slang. Resolved by tags from the packs.
+Ground_Kind :: enum { Grass, Shrubs, Rock, Soil, Stones, Sand, Snow, Asphalt, Asphalt_New, Asphalt_Worn, Asphalt_Old, Rock_Volcanic, Sand_Desert,
+	// Of buildings, see facade.slang.
+	Roof_Tiles, Roof_Slate, Roof_Bitumen, Wall_Brick, Wall_Plaster, Wall_Concrete, Wall_Metal,
+}
+
+// The first tag is the purpose, and the others are the variant.
+@(private="file", rodata)
+TAGS := [Ground_Kind]string{
+	.Grass = "grass", .Shrubs = "shrubs", .Rock = "rock", .Soil = "soil", .Stones = "stones", .Sand = "sand", .Snow = "snow", .Asphalt = "asphalt",
+	.Asphalt_New = "asphalt new", .Asphalt_Worn = "asphalt worn", .Asphalt_Old = "asphalt old", .Rock_Volcanic = "rock volcanic",
+	.Sand_Desert = "sand desert", .Roof_Tiles = "roof tiles", .Roof_Slate = "roof slate", .Roof_Bitumen = "roof bitumen", .Wall_Brick = "wall brick",
+	.Wall_Plaster = "wall plaster", .Wall_Concrete = "wall concrete", .Wall_Metal = "wall metal",
+}
 
 Ground_Materials :: struct {
 	list:       [Ground_Kind]Maybe(Pack_Material), // nil if no pack contains it
@@ -42,37 +56,47 @@ materials_create :: proc(m: ^Ground_Materials, device: ^gpu.Device, models: ^Mod
 	return nil
 }
 
-// Call again when the packs change.
+// Call again when the packs change. A missing variant is replaced by the general material with the same purpose.
 materials_find :: proc(m: ^Ground_Materials, models: ^Models) {
 	m.list = {}
 	missing: bit_set[Ground_Kind]
 	for &material, kind in m.list {
-		found, err := material_find(models, kind)
+		found, err := material_find(models, TAGS[kind])
+		if err == pack.Error(pack.Pack_Error.Not_Found) {
+			missing += {kind}
+			purpose, _, _ := strings.partition(TAGS[kind], " ")
+			found, err = material_find(models, purpose)
+		}
 		switch {
-		case err == nil:                             material = found
-		case err == pack.Error(pack.Pack_Error.Not_Found): missing += {kind}
+		case err == nil:                                   material = found
+		case err == pack.Error(pack.Pack_Error.Not_Found): // logged below
 		case: log.errorf("Ground material %v is unusable, using flat colors: %v", kind, err)
 		}
 	}
-	if missing != {} { log.warnf("Ground materials missing from data/packs, using flat colors: %v", missing) }
+	if missing != {} { log.warnf("Ground materials missing from data/packs, using a general one or flat colors: %v", missing) }
 }
 
+// The material that has all of these tags, and the fewest others.
 @(private="file")
-material_find :: proc(models: ^Models, kind: Ground_Kind) -> (m: Pack_Material, err: pack.Error) {
-	names := [Ground_Kind]string{
-		.Grass = "Grass", .Shrubs = "Shrubs", .Rock = "Rock", .Soil = "Soil", .Stones = "Stones", .Sand = "Sand", .Snow = "Snow", .Asphalt = "Asphalt",
-		.Asphalt_New = "Asphalt new", .Asphalt_Worn = "Asphalt worn", .Asphalt_Old = "Asphalt old",
-	}
+material_find :: proc(models: ^Models, wanted: string) -> (m: Pack_Material, err: pack.Error) {
+	fewest := max(int)
 	for p in models.packs {
-		id   := pack.find(p.pack, .Material, names[kind]) or_continue
-		from := pack.read_material(p.pack, id) or_return
-		if from.repeats <= 0 { continue } // a material of a model, such as "Rock"
-		color, has_color   := p.textures[from.color]
-		normal, has_normal := p.textures[from.normal]
-		if !has_color || !has_normal { return m, .Corrupt }
-		return {from, {color, normal}}, nil
+		search: for e in p.entries {
+			if e.kind != .Material { continue }
+			tags := pack.text(p.pack, e.tags)
+			rest := wanted
+			for tag in strings.fields_iterator(&rest) { if !vegetation.has_tag(tags, tag) { continue search } }
+			count := len(strings.fields(tags, context.temp_allocator))
+			if count >= fewest { continue }
+			from := pack.read_material(p.pack, e.id) or_return
+			if from.repeats <= 0 { continue } // a material of a model
+			color, has_color   := p.textures[from.color]
+			normal, has_normal := p.textures[from.normal]
+			if !has_color || !has_normal { return {}, .Corrupt }
+			m, fewest = {from, {color, normal}}, count
+		}
 	}
-	return m, .Not_Found
+	return m, nil if fewest < max(int) else .Not_Found
 }
 
 // Returns the GPU address for this frame. Materials are flat colors until their textures are resident.

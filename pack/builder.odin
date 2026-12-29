@@ -105,10 +105,11 @@ builder_change :: proc(b: ^Builder, id: u32, name, tags: string) -> Problem {
 	return "entry not found"
 }
 
-// Also removes dependencies without other references, such as the textures of a tree. `pack` is the source of all entries in `b`.
+// Also removes dependencies without other references, such as the textures of a tree. `pack` is the source of all entries in `b`. Entries with a common
+// dependency must be removed in one call.
 @(require_results)
-builder_remove :: proc(b: ^Builder, pack: Pack, id: u32) -> Problem {
-	if _, exists := pack.by_id[id]; !exists { return "entry not found" }
+builder_remove :: proc(b: ^Builder, pack: Pack, ids: ..u32) -> Problem {
+	for id in ids { if _, exists := pack.by_id[id]; !exists { return "entry not found" } }
 	needs := make(map[u32][]u32, context.temp_allocator)
 	users := make(map[u32]int, context.temp_allocator)
 	for e in pack.entries {
@@ -117,10 +118,10 @@ builder_remove :: proc(b: ^Builder, pack: Pack, id: u32) -> Problem {
 		needs[e.id] = list
 		for n in list { users[n] += 1 }
 	}
-	if users[id] > 0 { return "it is referenced by another entry" }
+	for id in ids { if users[id] > 0 { return "it is referenced by another entry" } }
 
 	gone := make([dynamic]u32, context.temp_allocator)
-	append(&gone, id)
+	append(&gone, ..ids)
 	for i := 0; i < len(gone); i += 1 {
 		for n in needs[gone[i]] {
 			users[n] -= 1
@@ -226,15 +227,18 @@ _compress :: proc(data: []u8, block: int, allocator := context.allocator) -> (st
 
 // A model with the parts of all LODs in sequence, see Model_Header. The counts in `header` are derived from the slices.
 @(private)
-_model_bytes :: proc(header: Model_Header, vertices: []Vertex, indices: []u32, versions: []Version, parts: []Part, allocator: runtime.Allocator) -> []u8 {
+_model_bytes :: proc(header: Model_Header, vertices: []Vertex, indices: []u32, versions: []Version, parts: []Part, clusters: []Cluster, triangles: []u32, allocator: runtime.Allocator) -> []u8 {
 	header := header
 	header.vertex_count,  header.index_count = u32(len(vertices)), u32(len(indices))
 	header.version_count, header.part_count  = u32(len(versions)), u32(len(parts))
+	header.cluster_count, header.triangle_count = u32(len(clusters)), u32(len(triangles))
 	data := make([dynamic]u8, allocator)
 	append(&data, ..mem.ptr_to_bytes(&header))
 	append(&data, ..slice.to_bytes(vertices))
 	append(&data, ..slice.to_bytes(indices))
 	append(&data, ..slice.to_bytes(versions))
 	append(&data, ..slice.to_bytes(parts))
+	append(&data, ..slice.to_bytes(clusters))
+	append(&data, ..slice.to_bytes(triangles))
 	return data[:]
 }

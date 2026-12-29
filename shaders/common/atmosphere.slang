@@ -466,6 +466,11 @@ public float4 surface_light(Frame_Constants *f, Surface surface, float3 relative
 
 // The same with precomputed light, including shadows.
 public float4 surface_light(Frame_Constants *f, Light light, Surface surface, float3 relative) {
+	return surface_light(f, light, surface, relative, light.sky / PI, 0);
+}
+
+// `mirrored` is the radiance from the direction of the reflection, and `least` the reflectance at normal incidence that a coating adds.
+public float4 surface_light(Frame_Constants *f, Light light, Surface surface, float3 relative, float3 mirrored, float least) {
 	float3 up     = up_at(f, relative);
 	float4 result = surface_light(f, light, surface.color, up, surface.normal, 0);
 	if (surface.shine == 0) return result;
@@ -487,7 +492,7 @@ public float4 surface_light(Frame_Constants *f, Light light, Surface surface, fl
 		mirror += bright * side * facing * hidden * (0.04 + 0.96 * pow(1 - saturate(dot(from, middle)), 5));
 	}
 	// Ambient specular.
-	float3 sky = light.sky / PI * sky_mirrored(surface.roughness, view);
+	float3 sky = mirrored * max(sky_mirrored(surface.roughness, view), least);
 	float3 all_ = result.rgb + (mirror + sky) * surface.shine;
 	return float4(all_, (result.a * dot(result.rgb, 1) + dot(sky, 1) * surface.shine) / max(dot(all_, 1), 1e-20));
 }

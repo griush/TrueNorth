@@ -22,7 +22,10 @@ for importing models, import.odin.
 */
 
 MAGIC   :: [4]u8{'F', 'S', 'P', 'K'}
-VERSION :: 1 // must be incremented with every format change
+VERSION :: 2 // must be incremented with every format change
+
+// Version 2 added clusters. Older versions are otherwise compatible.
+OLDEST_VERSION :: 1
 
 Header :: struct #packed {
 	magic:        [4]u8,
@@ -51,20 +54,25 @@ Entry :: struct #packed {
 Text :: struct #packed { offset, size: u32 } // bytes, relative to the string table
 
 /*
-A model has several LODs with decreasing triangle counts. Each consists of parts, one per material. Layout:
+Solid models consist of clusters with continuous LOD, see clusters.odin. Models with foliage instead have several LODs with decreasing triangle counts.
+Each of those consists of parts, one per material. Layout:
 
 	Model_Header
 	vertices: Vertex
 	indices: 3 x u32 per triangle
 	LODs: Version
 	parts: Part
+	clusters: Cluster
+	triangles of the clusters: 3 x u8 as a u32, relative to the first vertex of the cluster
 */
 Model_Header :: struct #packed {
 	version_count, part_count:  u32,
 	vertex_count,  index_count: u32,
 	low, size: [3]f32, // bounding box in meters. x is right, y is forward and z is up, with the base at z = 0.
-	_:         u64,    // padding to the size of 3 vertices
+	cluster_count, triangle_count: u32,
 }
+
+#assert(size_of(Model_Header) == 3 * size_of(Vertex))
 
 Version :: struct #packed { first_part, part_count: u32 }
 
@@ -139,7 +147,7 @@ open :: proc(path: string, allocator := context.allocator) -> (pack: Pack, err: 
 	if size < size_of(Header) { return pack, .Not_A_Pack }
 	source.read(pack.source, mem.ptr_to_bytes(&header), 0) or_return
 	if header.magic != MAGIC { return pack, .Not_A_Pack }
-	if header.version != VERSION { return pack, .Wrong_Version }
+	if header.version < OLDEST_VERSION || header.version > VERSION { return pack, .Wrong_Version }
 
 	index := u64(header.entry_count) * size_of(Entry)
 	if header.index_offset > size || index + u64(header.texts_size) > size - header.index_offset { return pack, .Corrupt }
@@ -186,6 +194,8 @@ Model :: struct {
 	indices:      []u32,
 	versions:     []Version,
 	parts:        []Part,
+	clusters:     []Cluster,
+	triangles:    []u32,
 }
 
 @(require_results)
@@ -200,12 +210,16 @@ read_model :: proc(pack: Pack, id: u32, allocator := context.allocator) -> (mode
 	indices  := vertices + int(h.vertex_count)  * size_of(Vertex)
 	versions := indices  + int(h.index_count)   * size_of(u32)
 	parts    := versions + int(h.version_count) * size_of(Version)
-	if parts + int(h.part_count) * size_of(Part) != len(model.data) || h.version_count == 0 { return model, .Corrupt }
+	clusters  := parts    + int(h.part_count)    * size_of(Part)
+	triangles := clusters + int(h.cluster_count) * size_of(Cluster)
+	if triangles + int(h.triangle_count) * size_of(u32) != len(model.data) || (h.version_count == 0) == (h.cluster_count == 0) { return model, .Corrupt }
 	model.header   = h
 	model.vertices = ([^]Vertex)(raw_data(model.data[vertices:]))[:h.vertex_count]
 	model.indices  = ([^]u32)(raw_data(model.data[indices:]))[:h.index_count]
 	model.versions = ([^]Version)(raw_data(model.data[versions:]))[:h.version_count]
 	model.parts    = ([^]Part)(raw_data(model.data[parts:]))[:h.part_count]
+	model.clusters  = ([^]Cluster)(raw_data(model.data[clusters:]))[:h.cluster_count]
+	model.triangles = ([^]u32)(raw_data(model.data[triangles:]))[:h.triangle_count]
 
 	// The GPU performs no bounds checks, so indices must be validated to prevent device loss.
 	for v in model.versions {
@@ -216,6 +230,14 @@ read_model :: proc(pack: Pack, id: u32, allocator := context.allocator) -> (mode
 	}
 	for i in model.indices {
 		if i >= model.vertex_count { return model, .Corrupt }
+	}
+	for c in model.clusters {
+		vertex_count, count := c.counts & 0xFFFF, c.counts >> 16
+		if c.part >= model.part_count || vertex_count > MOST_VERTICES || count > MOST_TRIANGLES { return model, .Corrupt }
+		if u64(c.first_vertex) + u64(vertex_count) > u64(model.vertex_count) || u64(c.first_triangle) + u64(count) > u64(model.triangle_count) { return model, .Corrupt }
+		for t in model.triangles[c.first_triangle:][:count] {
+			if max(t & 255, t >> 8 & 255, t >> 16 & 255) >= vertex_count { return model, .Corrupt }
+		}
 	}
 	return
 }

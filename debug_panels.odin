@@ -593,6 +593,7 @@ graphics_panel :: proc(ui: ^debug_ui.State, g: ^Graphics) {
 			mu.checkbox(ctx, "Aircraft shadow", &g.plane_shadows)
 			mu.checkbox(ctx, "Tree and building shadows", &g.near_shadows)
 			mu.checkbox(ctx, "Anti-aliasing (TAA)",      &g.antialias)
+			mu.checkbox(ctx, "Reflections (SSR)",        &g.reflections)
 			mu.checkbox(ctx, "Bloom",                    &g.show_bloom)
 			mu.checkbox(ctx, "Ambient occlusion (SSAO)", &g.show_corners)
 		}
@@ -878,9 +879,11 @@ model_details :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, mo
 		debug_ui.value(ui, fmt.tprintf("LOD %d", i), "%d triangles", count)
 	}
 
+	if model.cluster_count > 0 { debug_ui.value(ui, "Clusters", "%d, with continuous LOD", model.cluster_count) }
+
 	mu.label(ctx, "Materials")
 	p := models.packs[model.source]
-	for part, i in model.parts[model.versions[0].first_part:][:model.versions[0].part_count] {
+	for part, i in (version_parts(model, 0) if len(model.versions) > 0 else model.parts) {
 		mu.push_id(ctx, uintptr(i))
 		entry_button(ctx, p, model.source, part.material, inspector)
 		mu.pop_id(ctx)

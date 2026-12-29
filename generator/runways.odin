@@ -216,8 +216,8 @@ runways_into_tile :: proc(runways: []airports.Shape, header: terrain.Header, til
 			position := earth.position(terrain.tile_location(tile, [2]f64{f64(x), f64(y)} / 2))
 			for s in near {
 				outside := airports.distance_outside(s, airports.to_runway(s, position))
-				type    := &out.cover[terrain.cover_index(x, y)]
-				if outside < spacing || outside < GRASS && type^ != .Water && type^ != .Unknown { type^ = .Grass }
+				cell    := &out.cover[terrain.cover_index(x, y)]
+				if outside < spacing || outside < GRASS && cell.type != .Water && cell.type != .Unknown { cell.type = .Grass }
 			}
 		}
 	}

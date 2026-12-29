@@ -6,7 +6,7 @@ import "core:math/rand"
 import "core:slice"
 
 /*
-Mesh simplification with quadric error metrics (Garland and Heckbert, 1997).
+Mesh simplification for the fixed LODs of plants, with quadric error metrics (Garland and Heckbert, 1997).
 
 Half-edge collapses are applied in order of increasing cost: a vertex is merged into one of its neighbors, which removes the triangles between them.
 Each vertex accumulates the planes of its original triangles, and the cost is the sum of squared distances to them. This sum is a quadric with 10
@@ -129,7 +129,7 @@ _simplify :: proc(piece: Piece, triangles: int) -> Piece {
 
 // Thin branches degenerate into two coincident triangles with opposite orientation. If removed, branches shorten and vanish into their parent. If
 // kept, they exhaust the triangle budget. Returns the number of remaining triangles, compacted to the start of `all`.
-@(private="file")
+@(private)
 _drop_flat :: proc(all: [][3]Corner) -> (count: int) {
 	key :: proc(t: [3]Corner) -> [3]u32 {
 		k := [3]u32{t[0].point, t[1].point, t[2].point}
@@ -161,7 +161,7 @@ _drop_flat :: proc(all: [][3]Corner) -> (count: int) {
 
 // Collapses the vertex `from` into `to`, if the result is valid. `ring` are the adjacent triangles. With `stretch`, triangles may cross UV seams,
 // at the expense of texture distortion.
-@(private="file")
+@(private)
 _collapse :: proc(all: [][3]Corner, points: [][3]f32, ring: []u32, from, to: u32, stretch: bool) -> (removed: int, ok: bool) {
 	find :: proc(t: [3]Corner, point: u32) -> int {
 		for c, k in t { if c.point == point { return k } }
@@ -201,7 +201,7 @@ _collapse :: proc(all: [][3]Corner, points: [][3]f32, ring: []u32, from, to: u32
 		best := math.inf_f32(-1)
 		moved := triangle
 		for m in moves {
-			if m.from.uv != triangle[a].uv { continue }
+			if m.from.uv != triangle[a].uv || m.from.material != triangle[a].material { continue }
 			if same := linalg.dot(m.from.normal, triangle[a].normal); same > best { best, moved[a] = same, m.to }
 		}
 		if best == math.inf_f32(-1) {
@@ -239,27 +239,28 @@ _corner_at :: proc(points: [][3]f32, t: [3]Corner, point: u32) -> Corner {
 	uu, uv, vv := linalg.dot(u, u), linalg.dot(u, v), linalg.dot(v, v)
 	pu, pv     := linalg.dot(p, u), linalg.dot(p, v)
 	area := uu * vv - uv * uv
-	if area <= 1e-12 * uu * vv { return {point, t[0].normal, t[0].uv} }
+	if area <= 1e-12 * uu * vv { return {point, t[0].normal, t[0].uv, t[0].material} }
 	// Limits extrapolation for sliver triangles.
 	x, y := clamp((pu * vv - pv * uv) / area, -2, 3), clamp((pv * uu - pu * uv) / area, -2, 3)
 	return {
 		point  = point,
 		normal = t[0].normal + (t[1].normal - t[0].normal) * x + (t[2].normal - t[0].normal) * y,
 		uv     = t[0].uv + (t[1].uv - t[0].uv) * x + (t[2].uv - t[0].uv) * y,
+		material = t[0].material,
 	}
 }
 
 // Coefficients a², ab, ac, ad, b², bc, bd, c², cd, d², summed over the planes ax + by + cz + d = 0.
-@(private="file") Quadric :: [10]f64
+@(private) Quadric :: [10]f64
 
-@(private="file")
+@(private)
 plane_quadric :: proc(normal, point: [3]f32, weight: f32) -> Quadric {
 	a, b, c := f64(normal.x), f64(normal.y), f64(normal.z)
 	d := -(a * f64(point.x) + b * f64(point.y) + c * f64(point.z))
 	return Quadric{a * a, a * b, a * c, a * d, b * b, b * c, b * d, c * c, c * d, d * d} * f64(weight)
 }
 
-@(private="file")
+@(private)
 quadric_at :: proc(q: Quadric, p: [3]f32) -> f64 {
 	x, y, z := f64(p.x), f64(p.y), f64(p.z)
 	return max(q[0] * x * x + 2 * q[1] * x * y + 2 * q[2] * x * z + 2 * q[3] * x + q[4] * y * y + 2 * q[5] * y * z + 2 * q[6] * y +
@@ -353,11 +354,12 @@ _simplify_leaves :: proc(piece: Piece, triangles: int) -> Piece {
 	if len(piece.corners) / 3 <= triangles { return piece }
 	sorted, islands := _islands(piece)
 
-	// Thin stems have a high triangle count at negligible visual contribution.
+	most := max(triangles / LEAST, 1)
+	// Thin stems have a high triangle count at negligible visual contribution. They are only removed if some of the components have to be.
 	density :: proc(i: Island) -> f32 { return i.area / f32(i.count) }
 	slice.sort_by(islands, proc(a, b: Island) -> bool { return density(a) > density(b) if density(a) != density(b) else a.first < b.first })
 	least := density(islands[len(islands) / 2]) * 0.1
-	for density(islands[len(islands) - 1]) < least { islands = islands[:len(islands) - 1] }
+	for len(islands) > most && density(islands[len(islands) - 1]) < least { islands = islands[:len(islands) - 1] }
 
 	// Random selection weighted by area, which preserves the spatial distribution of foliage.
 	state := rand.create(1) // fixed seed, for deterministic results
@@ -366,7 +368,7 @@ _simplify_leaves :: proc(piece: Piece, triangles: int) -> Piece {
 	slice.sort_by(islands, proc(a, b: Island) -> bool { return a.order > b.order if a.order != b.order else a.first < b.first })
 	before, after: f32
 	for i in islands { before += i.area }
-	simple := _simplify(_pick(sorted, islands[:min(len(islands), max(triangles / LEAST, 1))]), triangles)
+	simple := _simplify(_pick(sorted, islands[:min(len(islands), most)]), triangles)
 	for t := 0; t < len(simple.corners); t += 3 { after += _area(simple, t) }
 	larger := min(math.sqrt(before / max(after, 1e-9)), LARGEST)
 

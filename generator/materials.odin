@@ -15,12 +15,12 @@ Generates the tileable ground materials in default.pack. Each consists of two te
 - albedo, with a height map in the alpha channel (BC3)
 - tangent-space normal map (BC5)
 */
-MATERIALS_FILE   :: "assets/packs/default.pack"
 MATERIALS_CACHE  :: "materials"
 MATERIALS_SERVER :: "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k"
 
 Material :: struct {
-	name:     string, // entry name in the pack, see Ground_Kind in materials.odin of the game
+	name:     string, // entry name in the pack
+	tags:     string, // purpose, followed by the variant. See `materials_find` in materials.odin of the game.
 	source:   string,
 	grey:     f32,    // chroma variation to remove, 0 to 1
 	contrast: f32,    // luminance variation to preserve
@@ -31,19 +31,29 @@ Material :: struct {
 
 @(rodata)
 MATERIALS := []Material{
-	{"Grass",   "grass_ground",      0.3,  0.8,  8,   3, 0}, // 2.4 m
-	{"Shrubs",  "forrest_ground_01", 0.4,  0.8,  8,   3, 0},
-	{"Rock",    "aerial_rocks_02",   0.85, 0.9,  0.5, 2, 0}, // 38 m
-	{"Soil",    "brown_mud_03",      0.6,  0.45, 8,   3, 0},
-	{"Stones",  "rocks_ground_05",   0.5,  0.8,  8,   4, 0},
-	{"Sand",    "coast_sand_01",     0.5,  0.8,  1,   2, 0}, // 19 m
-	{"Snow",    "snow_02",           1,    1,    8,   4, 0},
+	{"Grass",   "grass",   "grass_ground",      0.3,  0.8,  8,   3, 0}, // 2.4 m
+	{"Shrubs",  "shrubs",  "forrest_ground_01", 0.4,  0.8,  8,   3, 0},
+	{"Rock",    "rock",    "aerial_rocks_02",   0.85, 0.9,  0.5, 2, 0}, // 38 m
+	{"Rock volcanic", "rock volcanic", "dark_rock_02", 0.6, 1, 8, 3, 0},
+	{"Soil",    "soil",    "brown_mud_03",      0.6,  0.45, 8,   3, 0},
+	{"Stones",  "stones",  "rocks_ground_05",   0.5,  0.8,  8,   4, 0},
+	{"Sand",    "sand",    "coast_sand_01",     0.5,  0.8,  1,   2, 0}, // 19 m
+	{"Sand desert", "sand desert", "sand_03",  0.6,  0.8,  8,   2, 0},
+	{"Snow",    "snow",    "snow_02",           1,    1,    8,   4, 0},
 	// The first one provides low-frequency detail such as stains and cracks, and the others the aggregate. The latter must have similar statistics, to
 	// hide the transitions.
-	{"Asphalt",      "aerial_asphalt_01", 1, 0.5,  1, 0, 0}, // 19 m
-	{"Asphalt new",  "asphalt_track",     1, 0.7,  8, 0, 0.2},
-	{"Asphalt worn", "asphalt_pit_lane",  1, 0.7,  8, 0, 0.2},
-	{"Asphalt old",  "asphalt_04",        1, 0.7,  4, 0, 0.2}, // 4.8 m
+	{"Asphalt",      "asphalt",      "aerial_asphalt_01", 1, 0.5,  1, 0, 0}, // 19 m
+	{"Asphalt new",  "asphalt new",  "asphalt_track",     1, 0.7,  8, 0, 0.2},
+	{"Asphalt worn", "asphalt worn", "asphalt_pit_lane",  1, 0.7,  8, 0, 0.2},
+	{"Asphalt old",  "asphalt old",  "asphalt_04",        1, 0.7,  4, 0, 0.2}, // 4.8 m
+	// Buildings. The colors are from their style, so only a part of the chroma variation is preserved.
+	{"Roof tiles",    "roof tiles",    "clay_roof_tiles_02",      0.4, 1,   8, 0, 0},
+	{"Roof slate",    "roof slate",    "roof_slates_02",          0.8, 1,   8, 0, 0},
+	{"Roof bitumen",  "roof bitumen",  "bitumen",                 0.9, 0.8, 4, 0, 0},
+	{"Wall brick",    "wall brick",    "red_bricks_02",           0.4, 1,   8, 0, 0},
+	{"Wall plaster",  "wall plaster",  "white_plaster_rough_01",  0.8, 1,   8, 0, 0},
+	{"Wall concrete", "wall concrete", "precast_concrete_wall",   0.8, 1,   4, 0, 0},
+	{"Wall metal",    "wall metal",    "box_profile_metal_sheet", 0.8, 1,   8, 0, 0},
 }
 
 @(private="file") N :: 1024 // px, width and height
@@ -89,31 +99,17 @@ generate_materials :: proc() -> (ok: bool) {
 		pack.append_mipmaps(&e.normal, images.normal, N, .BC5)
 	})
 
-	b := pack.builder_create()
+	names: [dynamic]string
+	defer delete(names)
+	for m in MATERIALS { append(&names, m.name) }
+	b := default_pack_without(.Material, names[:]) or_return
 	defer pack.builder_destroy(&b)
-	// Other entries, such as models, are preserved.
-	if os.exists(MATERIALS_FILE) {
-		old, err := pack.open(MATERIALS_FILE)
-		if err == nil { err = pack.builder_add_pack(&b, old) }
-		if err != nil {
-			fmt.eprintfln("cannot read %s: %v", MATERIALS_FILE, err)
-			return
-		}
-		defer pack.close(&old)
-		for m in MATERIALS {
-			id := pack.find(old, .Material, m.name) or_continue
-			if problem, failed := pack.builder_remove(&b, old, id).?; failed {
-				fmt.eprintfln("cannot replace %s: %s", m.name, problem)
-				return
-			}
-		}
-	}
 	add :: proc(b: ^pack.Builder, m: Material, e: Encoded) -> (err: pack.Error) {
 		notice   := fmt.tprintf("%s by Poly Haven (polyhaven.com/a/%s), CC0", m.source, m.source)
 		material := pack.Material{average = e.average, repeats = m.repeats, largest = m.largest}
 		material.color  = pack.builder_add_texture(b, fmt.tprintf("%s color",  m.name), notice, e.color[:],  .BC3, N) or_return
 		material.normal = pack.builder_add_texture(b, fmt.tprintf("%s normal", m.name), notice, e.normal[:], .BC5, N) or_return
-		_ = pack.builder_add(b, .Material, m.name, notice, mem.ptr_to_bytes(&material), 4) or_return
+		_ = pack.builder_add(b, .Material, m.name, notice, mem.ptr_to_bytes(&material), 4, m.tags) or_return
 		return nil
 	}
 	for m, i in MATERIALS {
@@ -123,14 +119,7 @@ generate_materials :: proc() -> (ok: bool) {
 			return
 		}
 	}
-	if err := pack.builder_write(&b, MATERIALS_FILE); err != nil {
-		fmt.eprintfln("cannot write %s: %v", MATERIALS_FILE, err)
-		return
-	}
-	size: i64
-	if info, err := os.stat(MATERIALS_FILE, context.temp_allocator); err == nil { size = info.size }
-	fmt.printfln("%s: %.1f MB, in %.0f s", MATERIALS_FILE, f64(size) / 1e6, time.duration_seconds(time.tick_since(start)))
-	return true
+	return default_pack_write(&b, start)
 }
 
 @(private="file")

@@ -21,6 +21,9 @@ ROADS_UNTIL := [ROADS_LEVEL + 1]Road_Class{8 = .Primary, 9 = .Secondary, 10 = .L
 
 Road_Surface :: enum u8 { Asphalt, Concrete, Paving, Gravel, Dirt }
 
+// From the smoothness tag, which is only present on a few percent of the roads.
+Road_Condition :: enum u8 { Unknown, Excellent, Good, Intermediate, Bad }
+
 Road_Flag :: enum u8 {
 	One_Way,
 	Backwards,  // one-way against the point order
@@ -35,7 +38,10 @@ Road_Flag :: enum u8 {
 Road_Kind :: struct #packed {
 	class:   Road_Class,
 	surface: Road_Surface,
-	lanes:   u8, // total for both directions
+	using _: bit_field u8 {
+		lanes:     u8             | 5, // total for both directions
+		condition: Road_Condition | 3,
+	},
 	width:   u8, // units of 0.25 m
 	flags:   bit_set[Road_Flag; u8],
 	layer:   i8, // vertical order at crossings, higher is on top
@@ -175,7 +181,7 @@ _roads_read :: proc(kinds, places, bends: []u8, points: []Road_Point, roads: []R
 		if len(kinds) < size_of(Road_Kind) { return .Corrupt }
 		road.kind = (^Road_Kind)(raw_data(kinds))^
 		kinds = kinds[size_of(Road_Kind):]
-		if road.class >= .Taxiway || road.surface > max(Road_Surface) { return .Corrupt }
+		if road.class >= .Taxiway || road.surface > max(Road_Surface) || road.condition > max(Road_Condition) { return .Corrupt }
 		road.start = u32(_take_between(&kinds, 0, 1 << 30) or_return)
 		n := _take_between(&kinds, 2, len(points)) or_return
 		road.points, points = points[:n], points[n:]

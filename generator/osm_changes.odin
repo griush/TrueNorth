@@ -12,32 +12,39 @@ import "core:strings"
 import "core:time"
 
 /*
-Detects changes of roads and buildings since the download, from the daily OsmChange diffs (XML) by Geofabrik, without downloading the full extract
+Detects changes of roads, buildings and parking lots since the download, from the daily OsmChange diffs (XML) by Geofabrik, without downloading the full extract
 again.
 
 Most changes are irrelevant, such as names, so the parsed representation of each element is compared before and after.
 */
-Road_Or_Building :: struct {
+Osm_Feature :: struct {
 	road:        terrain.Road_Kind,
 	building:    Building_Tags,
+	parking:     Parking_Tags, // lots and individual spaces. Aisles are roads.
 	is_road:     bool,
 	is_building: bool,
+	is_parking:  bool,
 }
 
-road_or_building :: proc(tags: []Osm_Tag) -> (info: Road_Or_Building, wanted: bool) {
+osm_feature :: proc(tags: []Osm_Tag) -> (info: Osm_Feature, wanted: bool) {
 	info.road,     info.is_road     = road_kind(tags)
 	info.building, info.is_building = building_tags(tags)
 	if !info.is_road     { info.road     = {} }
 	if !info.is_building { info.building = {} }
-	return info, info.is_road || info.is_building
+	info.parking, info.is_parking = parking_tags(tags)
+	return info, info.is_road || info.is_building || info.is_parking
 }
 
 Changes :: struct { added, changed, deleted: int }
 
+Change_Type :: enum { Road, Building, Parking }
+
+Changes_By_Type :: [Change_Type]Changes
+
 @(private="file")
 Changed_Way :: struct {
 	nodes:   []i64,
-	info:    Road_Or_Building,
+	info:    Osm_Feature,
 	wanted:  bool,
 	deleted: bool,
 }
@@ -52,7 +59,7 @@ Changed_Files :: struct {
 @(private="file")
 Changed_Relation :: struct {
 	members: []i64,
-	info:    Road_Or_Building,
+	info:    Osm_Feature,
 	wanted:  bool,
 	deleted: bool,
 }
@@ -64,32 +71,33 @@ osm_file_changes :: proc(region: terrain.Region, path: string) -> (changed, ok: 
 	if info_err != nil { return }
 
 	urls := osm_urls_for(area, land_in_region(region)) or_return
-	roads, houses: Changes
+	counts: Changes_By_Type
 	newest := u32(0)
 	for url in urls {
 		file_path := osm_file_path(url)
 		name      := file_path[strings.last_index_any(file_path, "/\\") + 1:]
 		cached_info, err := os.stat(file_path, context.temp_allocator)
 		if err != nil {
-			fmt.printfln("  roads and buildings: %s is not cached, comparison not possible", name)
+			fmt.printfln("  roads, buildings and parking: %s is not cached, comparison not possible", name)
 			return true, true
 		}
 		if time.diff(info.modification_time, cached_info.modification_time) > 0 {
-			fmt.printfln("  roads and buildings: the cached %s is newer than this region", name)
+			fmt.printfln("  roads, buildings and parking: the cached %s is newer than this region", name)
 			return true, true
 		}
 		file := osm_open(file_path) or_return
 		defer osm_close(&file)
-		until := count_changes(&file, area, &roads, &houses) or_return
+		until := count_changes(&file, area, &counts) or_return
 		newest = max(newest, until)
 	}
-	for c, i in ([]Changes{roads, houses}) {
-		fmt.printfln("  %s: %d changes (%d added, %d modified, %d deleted)", "roads" if i == 0 else "buildings", c.added + c.changed + c.deleted, c.added, c.changed, c.deleted)
+	NAMES := [Change_Type]string{.Road = "roads", .Building = "buildings", .Parking = "parking lots and spaces"}
+	for c, type in counts {
+		fmt.printfln("  %s: %d changes (%d added, %d modified, %d deleted)", NAMES[type], c.added + c.changed + c.deleted, c.added, c.changed, c.deleted)
 		if c != {} { changed = true }
 	}
 	year, month, day := time.date(time.unix(i64(newest), 0))
 	hour, minute, _  := time.clock(time.unix(i64(newest), 0))
-	fmt.printfln("  Diffs are published daily: changes to roads and buildings after %d-%02d-%02d %02d:%02d UTC are not included.", year, int(month), day, hour, minute)
+	fmt.printfln("  Diffs are published daily: changes to roads, buildings and parking after %d-%02d-%02d %02d:%02d UTC are not included.", year, int(month), day, hour, minute)
 	return changed, true
 }
 
@@ -116,7 +124,7 @@ land_in_region :: proc(region: terrain.Region) -> []bool {
 }
 
 @(private="file")
-count_changes :: proc(file: ^Osm_File, area: terrain.Area, roads, houses: ^Changes) -> (newest: u32, ok: bool) {
+count_changes :: proc(file: ^Osm_File, area: terrain.Area, counts: ^Changes_By_Type) -> (newest: u32, ok: bool) {
 	if file.updates == "" {
 		print_broken(file.path)
 		return
@@ -158,17 +166,17 @@ count_changes :: proc(file: ^Osm_File, area: terrain.Area, roads, houses: ^Chang
 		for id, i in ids { if linalg.distance(before[i], all.nodes[id]) > 1e-7 { append(&moved_nodes, id) } }
 	}
 
-	// Cached elements. Member ways of building relations have no relevant tags of their own.
+	// Cached elements. Member ways of building and parking relations have no relevant tags of their own.
 	also: [dynamic]i64
 	defer delete(also)
 	for _, r in all.relations { append(&also, ..r.members) }
-	old_relations := osm_relations(file, Road_Or_Building, road_or_building) or_return
+	old_relations := osm_relations(file, Osm_Feature, osm_feature) or_return
 	for r in old_relations { for m in r.members { append(&also, m.way) } }
 	slice.sort(also[:])
-	ways := osm_ways(file, Road_Or_Building, road_or_building, also[:]) or_return
+	ways := osm_ways(file, Osm_Feature, osm_feature, also[:]) or_return
 
 	Found :: struct {
-		info:  Road_Or_Building,
+		info:  Osm_Feature,
 		nodes: []i64, // to test for the area
 		kind:  enum { New, Different, Deleted },
 	}
@@ -197,7 +205,7 @@ count_changes :: proc(file: ^Osm_File, area: terrain.Area, roads, houses: ^Chang
 	}
 	for id, way in all.ways { if way.wanted && id not_in old { append(&found, Found{way.info, way.nodes, .New}) } }
 
-	nodes_of :: proc(way: i64, ways: []Osm_Way(Road_Or_Building), old: map[i64]int, all: Changed_Files) -> []i64 {
+	nodes_of :: proc(way: i64, ways: []Osm_Way(Osm_Feature), old: map[i64]int, all: Changed_Files) -> []i64 {
 		if now, in_file := all.ways[way]; in_file && !now.deleted { return now.nodes }
 		if i, known := old[way]; known { return ways[i].nodes }
 		return nil
@@ -205,7 +213,7 @@ count_changes :: proc(file: ^Osm_File, area: terrain.Area, roads, houses: ^Chang
 	known_relations: map[i64]struct{}
 	defer delete(known_relations)
 	for r in old_relations {
-		if !r.info.is_building || len(r.members) == 0 { continue }
+		if !(r.info.is_building || r.info.is_parking) || len(r.members) == 0 { continue }
 		known_relations[r.id] = {}
 		now, in_file := all.relations[r.id]
 		nodes := nodes_of(r.members[0].way, ways, old, all)
@@ -219,7 +227,7 @@ count_changes :: proc(file: ^Osm_File, area: terrain.Area, roads, houses: ^Chang
 		}
 	}
 	for id, r in all.relations {
-		if !r.wanted || !r.info.is_building || id in known_relations || len(r.members) == 0 { continue }
+		if !r.wanted || !(r.info.is_building || r.info.is_parking) || id in known_relations || len(r.members) == 0 { continue }
 		append(&found, Found{r.info, nodes_of(r.members[0], ways, old, all), .New})
 	}
 
@@ -241,8 +249,9 @@ count_changes :: proc(file: ^Osm_File, area: terrain.Area, roads, houses: ^Chang
 			place = places[index]
 		}
 		if !(place.x >= area.west && place.x <= area.east && place.y >= area.south && place.y <= area.north) { continue }
-		for changes, i in ([]^Changes{roads, houses}) {
-			if !(f.info.is_road if i == 0 else f.info.is_building) { continue }
+		is_type := [Change_Type]bool{.Road = f.info.is_road, .Building = f.info.is_building, .Parking = f.info.is_parking}
+		for &changes, type in counts {
+			if !is_type[type] { continue }
 			switch f.kind {
 			case .New:       changes.added   += 1
 			case .Different: changes.changed += 1
@@ -323,11 +332,11 @@ read_changes :: proc(text: string, all: ^Changed_Files) {
 			append(&tags, Osm_Tag{attribute(tag, "k"), value})
 		}
 		if name == "/way" || name == "way" && closed {
-			info, wanted := road_or_building(tags[:])
+			info, wanted := osm_feature(tags[:])
 			all.ways[id] = {list[:], info, wanted && !deleted, deleted}
 		}
 		if name == "/relation" || name == "relation" && closed {
-			info, wanted := road_or_building(tags[:])
+			info, wanted := osm_feature(tags[:])
 			all.relations[id] = {list[:], info, wanted && !deleted, deleted}
 		}
 	}

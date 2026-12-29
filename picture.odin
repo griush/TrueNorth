@@ -26,10 +26,11 @@ Quality :: struct {
 	buildings:       f64, // building draw distance scale
 	near_shadows:    bool, // shadow maps of trees and buildings
 	antialias:       bool,
+	reflections:     bool, // screen-space, in windows. Requires antialiasing.
 	show_bloom:      bool,
 	show_corners:    bool,
 }
-QUALITY_NORMAL :: Quality{terrain_detail = 1, terrain_shadows = true, plane_shadows = true, forests = 1, buildings = 1, near_shadows = true, antialias = true, show_bloom = true, show_corners = true}
+QUALITY_NORMAL :: Quality{terrain_detail = 1, terrain_shadows = true, plane_shadows = true, forests = 1, buildings = 1, near_shadows = true, antialias = true, reflections = true, show_bloom = true, show_corners = true}
 
 // Render resolution relative to the window. Overlays always use native resolution.
 Resolution :: enum { Full, High, Medium, Low, Half }

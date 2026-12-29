@@ -16,7 +16,8 @@ elevator machinery.
 Buildings are binned into the same blocks as the terrain, and sorted by descending size in each block, so distant blocks only draw a prefix.
 */
 Building_Blocks :: struct {
-	covered, buildings, corners, indices, lights: int, // offsets into the uploaded data. `covered` is -1 if there is none.
+	covered, buildings, corners, boxes, indices, lights: int, // offsets into the uploaded data. `covered` is -1 if there is none.
+	props:  int, // likewise, Prop. See roofs.odin.
 	count:  int, // number of buildings. Can be 0 if the tile only has lamps.
 	blocks: [4 * QUADRANT_BLOCKS]Building_Block,
 }
@@ -25,6 +26,9 @@ Building_Block :: struct {
 	around: Sphere,
 	first:  int,                  // first index
 	first_light, light_count: int, // Light_Point
+	first_prop, prop_count:   int, // Prop
+	first_box:  int, // Building_Box, the small parts of the roofs
+	box_count, edge_count: int, // those visible from afar, followed by the others
 	ends:   [BUILDING_SIZES]int,  // end offset of the buildings of at least `building_size(i)`
 }
 
@@ -41,26 +45,33 @@ Building_Data :: struct {
 	center:      [2]f32, // tile coordinates, in quads
 	floor, roof: f32,    // m MSL
 	size:        f32,    // m, maximum of the height and the square root of the footprint area
-	color:       u32,    // as in terrain.Building, plus 8 random bits
-	use:         u32,    // terrain.Building_Use in 8 bits, followed by the result of `hangar_doors` for hangars
+	color:       u32,    // roof albedo, in the encoding of terrain.Building, plus 8 random bits
+	use:         u32,    // terrain.Building_Use in 8 bits, followed by the result of `hangar_doors` for hangars, and the direction of the longest wall
+	                     // for the others: 8 bits. Bit 16 marks parts that start above the ground.
+	look:        u32,    // wall albedo, terrain.Building_Walls in 4 bits, and terrain.Building_Cover in 4 bits
 }
 
 Building_Corner :: struct {
 	from_center: [2]i16, // units of BUILDING_STEP quads
-	building:    u32, // the upper 12 bits are the roof height offset of this vertex, in units of 10 cm
+	building:    u32, // see `corner_code`
 }
 BUILDING_STEP :: 1.0 / 256 // same quantization as the region files
 
-@(private="file") RISE_SHIFT :: 20
+// Building number in 17 bits, its part in 6, and the height above the roof in 9, in units of 10 cm.
+corner_code :: proc(building: u32, part: Building_Part, rise: f64) -> u32 {
+	return building | u32(part) << 17 | u32(clamp(math.round(rise * 10), 0, 511)) << RISE_SHIFT
+}
+MAX_BUILDINGS :: 1 << 17 // per tile
+@(private="file") RISE_SHIFT :: 23
 
 // Bitmask of building footprints, row-major, for tree placement. Must match forest.slang.
 COVERED      :: 1024 // cells per side of the tile, 4.8 m each
 COVERED_FREE :: 2.5  // m, clearance around buildings
 
-// `bytes` is nil if the tile has no buildings.
+// `around_tile` are the buildings of adjacent tiles that extend into this one. `bytes` is nil if the tile has no buildings.
 building_tile_make :: proc(
-	tile: terrain.Tile, all: []terrain.Building, header: terrain.Header, heights: ^terrain.Heights, around: ^[4 * QUADRANT_BLOCKS]Sphere,
-	lamps: []Block_Light, pavements: []Pavement, allocator := context.allocator,
+	tile: terrain.Tile, all, around_tile: []terrain.Building, streets: []terrain.Road, header: terrain.Header, heights: ^terrain.Heights, around: ^[4 * QUADRANT_BLOCKS]Sphere,
+	lamps: []Block_Light, pavements: []Pavement, catalogue: ^Prop_Catalogue, center: [3]f64, allocator := context.allocator,
 ) -> (bytes: []u8, out: ^Building_Blocks) {
 	if len(all) == 0 && len(lamps) == 0 { return }
 	context.allocator = context.temp_allocator
@@ -72,7 +83,7 @@ building_tile_make :: proc(
 	Item :: struct { index, block: int, center: [2]f64, size, radius: f64 }
 	items := make([dynamic]Item, 0, len(all))
 	corner_count, index_count := 0, 0
-	for b, i in all {
+	for b, i in all[:min(len(all), MAX_BUILDINGS)] {
 		outline := make([]buildings.Point, b.ends[0])
 		for &p, j in outline { p = linalg.array_cast(b.corners[j], f64) }
 		item := Item{index = i, center = buildings.point_inside(outline) * QUADS_PER_STEP}
@@ -91,10 +102,25 @@ building_tile_make :: proc(
 	data    := make([]Building_Data, len(items))
 	corners := make([dynamic]Building_Corner, 0, corner_count + 4 * len(items))
 	indices := make([dynamic]u32, 0, index_count)
+	boxes   := make([dynamic]Building_Box)
+	edges   := make([dynamic]Building_Box) // of the current block, stored after its boxes
+	finish_block :: proc(b: ^Building_Block, boxes, edges: ^[dynamic]Building_Box) {
+		b.box_count, b.edge_count = len(boxes) - b.first_box, len(edges)
+		append(boxes, ..edges[:])
+		clear(edges)
+	}
+	from_quads := axes * (matrix[2, 2]f64)(1 / QUADS_PER_STEP) // to meters
+	to_quads   := linalg.inverse(from_quads)
+	taken      := make([dynamic][3]f64)
+	roof_props := roof_props_begin(catalogue, tile, center)
+	street_map := street_map_make(streets)
+	outline := make([dynamic][2]f64) // m, relative to the center of the building
 	lights  := make([dynamic]Block_Light)
 	append(&lights, ..lamps)
 	covered: []u8
 	if tile.level == UNIT_LEVEL && len(all) > 0 { covered = make([]u8, COVERED * COVERED / 8) }
+
+	if covered != nil { for b in around_tile { building_cover(covered, b, axes) } }
 
 	paved: Road_Map // pavement near hangars
 	for b in all {
@@ -109,8 +135,9 @@ building_tile_make :: proc(
 	block := -1
 	for item, i in items {
 		for block < item.block {
+			if block >= 0 { finish_block(&out.blocks[block], &boxes, &edges) }
 			block += 1
-			out.blocks[block] = {around = around[block], first = len(indices), ends = len(indices)}
+			out.blocks[block] = {around = around[block], first = len(indices), ends = len(indices), first_box = len(boxes)}
 		}
 		b     := all[item.index]
 		here  := &out.blocks[block]
@@ -128,24 +155,57 @@ building_tile_make :: proc(
 		}
 		if low > high { low, high = 0, 0 }
 		LEAST_ABOVE :: 2.5 // m
-		random := u32(item.index + 1) * 0x9E3779B1
+		clear(&outline)
+		wall: [2]f64 // the longest
+		for c in b.corners { append(&outline, from_quads * (linalg.array_cast(c, f64) * QUADS_PER_STEP - item.center)) }
+		for p, k in outline[:b.ends[0]] { if step := outline[(k + 1) % int(b.ends[0])] - p; linalg.length(step) > linalg.length(wall) { wall = step } }
+		along  := linalg.normalize0(wall)
+		size   := abs(buildings.area(outline[:b.ends[0]]))
+		height := f64(b.height) / 10
+		// Independent of the level of detail, for which the center is approximately the same.
+		levels := uint(terrain.BUILDINGS_LEVEL - tile.level)
+		place  := linalg.array_cast(linalg.floor(([2]f64{f64(tile.x), f64(tile.y)} * terrain.QUADS + item.center) * f64(int(1) << levels)), u32)
+		seed   := (place.x * 0x8DA6B343) ~ (place.y * 0xD8163841) ~ (u32(b.height) * 0xCB1AB31F)
+		look   := building_look(b, height, size, seed)
+		encode :: proc(c: [3]f32) -> (bits: u32) {
+			for v, k in c { bits |= u32(clamp(math.sqrt(max(v, 0)) * 255, 0, 255)) << uint(8 * k) }
+			return
+		}
+		random := look.random
+		turned := linalg.normalize0(to_quads * along)
 		data[i] = {
 			center = linalg.array_cast(item.center, f32),
-			floor  = f32(low - spacing * 0.15),
-			roof   = f32(max(low + f64(b.height) / 10, high + LEAST_ABOVE)),
+			floor  = f32(low - spacing * 0.15) if b.lowest == 0 else f32(low + f64(b.lowest) / 10),
+			roof   = f32(max(low + height, high + LEAST_ABOVE)),
 			size   = f32(item.size),
-			color  = u32(b.color.r) | u32(b.color.g) << 8 | u32(b.color.b) << 16 | random & 0xFF000000,
+			color  = encode(look.roof_color) | random & 0xFF000000,
 			use    = u32(b.use),
+			look   = encode(look.wall_color) | u32(look.walls) << 24 | u32(look.cover) << 28,
+		}
+		if b.use != .Hangar {
+			data[i].use |= u32(int(math.round(math.atan2(turned.y, turned.x) / math.TAU * 256)) & 255) << 8
+			if b.lowest > 0 { data[i].use |= 1 << 16 }
+		} else {
+			data[i].color = u32(b.color.r) | u32(b.color.g) << 8 | u32(b.color.b) << 16 | random & 0xFF000000
 		}
 
 		// Two vertices per corner: floor, then roof.
+		builder := Roof_Builder{&corners, &indices, u32(i), to_quads * (matrix[2, 2]f64)(1.0 / BUILDING_STEP), &boxes, &edges, &taken}
+		clear(&taken)
 		start := u32(0)
-		for end in b.ends {
-			for c in start..<end {
-				a, n := (first + c) * 2, (first + (c + 1 if c + 1 < end else start)) * 2
-				append(&indices, a, n, a + 1, a + 1, n, n + 1)
+		if b.use == .Ruins {
+			// Only the remains, see below.
+		} else if look.is_house {
+			street := street_nearest(street_map, item.center / QUADS_PER_STEP)
+			house_walls(builder, outline[:], b.ends, linalg.normalize0(axes * street))
+		} else {
+			for end in b.ends {
+				for c in start..<end {
+					a, n := (first + c) * 2, (first + (c + 1 if c + 1 < end else start)) * 2
+					append(&indices, a, n, a + 1, a + 1, n, n + 1)
+				}
+				start = end
 			}
-			start = end
 		}
 		switch {
 		case b.use == .Hangar:
@@ -158,12 +218,41 @@ building_tile_make :: proc(
 			} else {
 				for c in buildings.triangulate(b.corners, b.ends) { append(&indices, (first + c) * 2 + 1) }
 			}
-		case building_has_pitch(b, axes, random):
-			rise := building_pitch(&corners, &indices, first, axes)
-			data[i].roof -= rise // the mapped height includes the roof
 		case:
-			for c in buildings.triangulate(b.corners, b.ends) { append(&indices, (first + c) * 2 + 1) }
-			if building_has_stairs(b, item.size) { building_stairs(&corners, &indices, first, i, item.size, axes) }
+			if b.use == .Ruins {
+				data[i].roof = f32(low)
+				data[i].color = data[i].look & 0xFFFFFF | random & 0xFF000000
+				if tile.level == terrain.BUILDINGS_LEVEL { roof_ruins(builder, look, outline[:], b.ends, height) }
+				break
+			}
+			rise: f64
+			if look.pitched {
+				// Terminals have high ceilings, while the mapped height is often that of the entrance.
+				highest := 4.0 if look.class == .Regional else min(height * 0.55, 7)
+				rise = roof_shaped(builder, b, look, outline[:], along, size, highest, building_is_rectangle(b, axes))
+			}
+			if b.lowest > 0 { // the underside
+				tops := buildings.triangulate(b.corners, b.ends)
+				#reverse for c in tops { append(&indices, (first + c) * 2) }
+			}
+			if rise > 0 {
+				data[i].roof -= f32(min(rise, max(height - 2.2, 0))) // the mapped height includes the roof
+				if look.class == .Regional { data[i].roof = f32(low + 3.5 + height / 2) } // preserves the order of adjacent halls
+			} else {
+				for c in buildings.triangulate(b.corners, b.ends) { append(&indices, (first + c) * 2 + 1) }
+			}
+			if tile.level == terrain.BUILDINGS_LEVEL && !look.is_plain {
+				if rise > 0 {
+					roof_chimneys(builder, look, outline[:], along, rise, size)
+				} else {
+					if size > 45 {
+						ring_start := u32(0)
+						for end in b.ends { roof_parapet(builder, outline[ring_start:end], PARAPET_HEIGHT); ring_start = end }
+					}
+					roof_details(builder, look, outline[:], b.ends, along, height, size)
+					roof_props_add(&roof_props, builder, look, outline[:], b.ends, along, item.center, to_quads, f64(data[i].roof), size, item.block)
+				}
+			}
 		}
 		for &end, s in here.ends { if s == 0 || item.size >= sizes[s] { end = len(indices) } }
 
@@ -183,9 +272,10 @@ building_tile_make :: proc(
 			}
 		}
 	}
+	if block >= 0 { finish_block(&out.blocks[block], &boxes, &edges) }
 	for block + 1 < len(out.blocks) {
 		block += 1
-		out.blocks[block] = {around = around[block], first = len(indices), ends = len(indices)}
+		out.blocks[block] = {around = around[block], first = len(indices), ends = len(indices), first_box = len(boxes)}
 	}
 
 	slice.stable_sort_by(lights[:], proc(a, b: Block_Light) -> bool { return a.block < b.block })
@@ -202,14 +292,17 @@ building_tile_make :: proc(
 	out.covered   = add(&size, len(covered)) if covered != nil else -1
 	out.buildings = add(&size, slice.size(data))
 	out.corners   = add(&size, slice.size(corners[:]))
+	out.boxes     = add(&size, slice.size(boxes[:]))
 	out.indices   = add(&size, slice.size(indices[:]))
 	out.lights    = add(&size, slice.size(points))
 	bytes = make([]u8, mem.align_forward_int(size, 8), allocator) // road data follows in the same allocation, and requires this alignment
 	copy(bytes, covered)
 	copy(bytes[out.buildings:], slice.to_bytes(data))
 	copy(bytes[out.corners:],   slice.to_bytes(corners[:]))
+	copy(bytes[out.boxes:],     slice.to_bytes(boxes[:]))
 	copy(bytes[out.indices:],   slice.to_bytes(indices[:]))
 	copy(bytes[out.lights:],    slice.to_bytes(points))
+	bytes = roof_props_end(&roof_props, out, bytes, allocator)
 	return
 }
 
@@ -237,20 +330,6 @@ building_cover :: proc(covered: []u8, b: terrain.Building, axes: matrix[2, 2]f64
 			if inside || near { covered[y * COVERED / 8 + x / 8] |= 1 << uint(x % 8) }
 		}
 	}
-}
-
-// Tests for an approximate rectangle with the width of a detached house.
-@(private="file")
-building_has_pitch :: proc(b: terrain.Building, axes: matrix[2, 2]f64, random: u32) -> bool {
-	if len(b.corners) != 4 || b.height > 110 || random >> 16 & 7 == 0 { return false }
-	#partial switch b.use {
-	case .Unknown, .House, .Apartments, .Shed, .Church:
-	case: return false
-	}
-	if !building_is_rectangle(b, axes) { return false }
-	a := linalg.length(axes * linalg.array_cast(b.corners[1] - b.corners[0], f64))
-	c := linalg.length(axes * linalg.array_cast(b.corners[2] - b.corners[1], f64))
-	return min(a, c) > 3 && min(a, c) < 14 && max(a, c) < 30
 }
 
 @(private="file")
@@ -371,64 +450,4 @@ hangar_roof :: proc(
 		append(indices, start, b, a, end, d, e)
 	}
 	return f32(math.round(rise * 10) / 10), f32(rise * 0.24) if turn == doors else 0
-}
-
-// Gabled roof with the ridge along the longer axis. Returns the ridge height above the eaves, in meters.
-@(private="file")
-building_pitch :: proc(corners: ^[dynamic]Building_Corner, indices: ^[dynamic]u32, first: u32, axes: matrix[2, 2]f64) -> f32 {
-	at :: proc(corner: Building_Corner) -> [2]f64 { return linalg.array_cast(corner.from_center, f64) }
-	c := (^[4]Building_Corner)(&corners[first])^
-	// Rotate the corners so that wall 0 is a short one.
-	turn := u32(0)
-	if linalg.length(axes * (at(c[1]) - at(c[0]))) > linalg.length(axes * (at(c[2]) - at(c[1]))) { turn = 1 }
-	n: [4]u32
-	for &v, i in n { v = (turn + u32(i)) % 4 }
-	rise := min(linalg.length(axes * (at(c[n[1]]) - at(c[n[0]]))) * 0.25, 3) // a quarter of the width: 27 degrees of pitch
-	tenths := u32(rise * 10)
-	for side in 0..<2 {
-		middle := (at(c[n[side * 2]]) + at(c[n[side * 2 + 1]])) / 2
-		append(corners, Building_Corner{{i16(middle.x), i16(middle.y)}, c[0].building | tenths << RISE_SHIFT})
-	}
-	v: [6]u32 // eaves corners, then ridge ends
-	for i in 0..<4 { v[i] = (first + n[i]) * 2 + 1 }
-	v[4], v[5] = (first + 4) * 2 + 1, (first + 5) * 2 + 1
-	append(indices, v[0], v[1], v[4], v[2], v[3], v[5]) // gables, on the short sides
-	append(indices, v[1], v[2], v[5], v[1], v[5], v[4])
-	append(indices, v[3], v[0], v[4], v[3], v[4], v[5])
-	return f32(tenths) / 10
-}
-
-@(private="file")
-building_has_stairs :: proc(b: terrain.Building, size: f64) -> bool {
-	#partial switch b.use {
-	case .Unknown, .Apartments, .Office, .Public, .Shop: return b.height >= 90 && size > 13 && len(b.ends) == 1
-	}
-	return false
-}
-
-// Aligned with the longest wall.
-@(private="file")
-building_stairs :: proc(corners: ^[dynamic]Building_Corner, indices: ^[dynamic]u32, outline: u32, building: int, size: f64, axes: matrix[2, 2]f64) {
-	first := u32(len(corners))
-	along: [2]f64
-	for i in outline..<first {
-		next := i + 1 if i + 1 < first else outline
-		wall := axes * linalg.array_cast([2]i32{i32(corners[next].from_center.x), i32(corners[next].from_center.y)} - [2]i32{i32(corners[i].from_center.x), i32(corners[i].from_center.y)}, f64)
-		if linalg.length(wall) > linalg.length(along) { along = wall }
-	}
-	if along == 0 { return }
-	along   = linalg.normalize(along)
-	across := [2]f64{-along.y, along.x}
-	half   := clamp(size * 0.12, 1.8, 6)
-	back   := linalg.inverse(axes)
-	tenths := u32(clamp(half * 12, 25, 60))
-	for sign in ([4][2]f64{{-1, -0.7}, {1, -0.7}, {1, 0.7}, {-1, 0.7}}) {
-		at := back * ((along * sign.x + across * sign.y) * half)
-		append(corners, Building_Corner{{i16(at.x), i16(at.y)}, u32(building) | tenths << RISE_SHIFT})
-	}
-	for i in u32(0)..<4 {
-		a, n := (first + i) * 2, (first + (i + 1) % 4) * 2
-		append(indices, a, n, a + 1, a + 1, n, n + 1)
-	}
-	append(indices, first * 2 + 1, first * 2 + 3, first * 2 + 5, first * 2 + 1, first * 2 + 5, first * 2 + 7)
 }

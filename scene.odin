@@ -115,6 +115,7 @@ Frame_Constants :: struct {
 	offices_lit:      f32,
 	seconds:          f32,
 	tint:             f32,
+	reflections:      gpu.Address,
 }
 
 // Illuminance of a full Moon relative to the Sun.
@@ -153,6 +154,8 @@ Scene :: struct {
 	windsocks:          Windsock_Renderer,
 	forests:            Forest_Renderer,
 	buildings:          Building_Renderer,
+	props:              Prop_Renderer,
+	reflections:        Reflections,
 	lights:             Light_Renderer,
 	seconds:            f64, // elapsed time for blinking lights. Wraps every hour.
 	sea:                Sea_Renderer,
@@ -163,6 +166,7 @@ Scene :: struct {
 	corners:            Corners,
 	snow:               Snow_Map,
 	depth:              gpu.Texture,
+	depths:             [2]gpu.Texture, // `depth` is one of them, and the other is that of the previous frame, for reflections
 	depth_size:         [2]int,
 	screen_depth:       gpu.Texture, // depth at window resolution, only allocated if the render resolution differs
 	screen_size:        [2]int,
@@ -211,6 +215,8 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format, models: ^Mo
 	near_shadows_create(&scene.near_shadows, device) or_return
 	forests_create(&scene.forests, device, models) or_return
 	buildings_create(&scene.buildings, device) or_return
+	props_create(&scene.props, device) or_return
+	reflections_create(&scene.reflections, device) or_return
 	lights_create(&scene.lights, device) or_return
 	sea_create(&scene.sea, device) or_return
 	air_create(&scene.air, device) or_return
@@ -275,7 +281,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	if scene.depth_size != frame.size || scene.screen_size != screen.size {
 		if scene.depth != {} {
 			gpu.device_wait_idle(scene.device) // the previous frame may still use it
-			gpu.texture_destroy(scene.device, scene.depth)
+			for &depth in scene.depths { gpu.texture_destroy(scene.device, depth); depth = {} }
 			scene.depth = {}
 			if scene.screen_depth != {} { gpu.texture_destroy(scene.device, scene.screen_depth) }
 			scene.screen_depth = {}
@@ -284,10 +290,13 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 		antialias_resize(&scene.antialias, frame.size) or_return
 		corners_resize(&scene.corners, frame.size) or_return
 		clouds_resize(&scene.clouds, frame.size) or_return
-		scene.depth      = gpu.texture_create(scene.device, {size = frame.size, format = .D32_Float}) or_return
+		for &depth in scene.depths { depth = gpu.texture_create(scene.device, {size = frame.size, format = .D32_Float}) or_return }
 		if frame.size != screen.size { scene.screen_depth = gpu.texture_create(scene.device, {size = screen.size, format = .D32_Float}) or_return }
 		scene.depth_size, scene.screen_size = frame.size, screen.size
 	}
+
+	last_depth := scene.depth
+	scene.depth = scene.depths[0 if scene.depth == scene.depths[1] else 1]
 
 	constants   := frame_constants_make(camera, view.time, frame.size)
 	lunar_eclipse(&constants, &scene.shadow_table, view.time)
@@ -306,6 +315,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	constants.city_lights = gpu.texture_index(scene.device, scene.city_lights)
 	constants.tile_colors = gpu.texture_index(scene.device, ground.colors)
 	constants.tint        = f32(view.graphics.tint)
+	constants.reflections = reflections_update(&scene.reflections, scene.device, frame, &scene.antialias, &scene.picture, last_depth, camera.position, view)
 	homes, offices := windows_lit(view.hour)
 	constants.homes_lit, constants.offices_lit = f32(homes), f32(offices)
 	scene.seconds         = math.mod(scene.seconds + view.dt, 3600)
@@ -341,12 +351,16 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	constants.shadows = shadows_draw(&scene.shadows, ground, frame, camera, sun, plane_constants, plane, view.graphics)
 
 	gpu.cmd_time(cmd, "Forests")
-	constants.tree_reach = f32(FOREST_REACH * max(view.graphics.forests, 0))
-	forests_update(&scene.forests, view.models, ground, frame, frame_address, camera, &scene.near_shadows, f64(constants.tree_reach))
+	forest_scale := max(view.graphics.forests, 0)
+	constants.tree_reach = f32(FOREST_REACH * forest_scale)
+	forests_update(&scene.forests, view.models, ground, frame, frame_address, camera, &scene.near_shadows, forest_scale)
+
+	gpu.cmd_time(cmd, "Props")
+	props_update(&scene.props, view.models, ground, frame, frame_address, camera, &scene.near_shadows)
 
 	gpu.cmd_time(cmd, "Shadows")
 	buildings_update(&scene.buildings, ground, view.graphics.buildings)
-	constants.near_shadows = near_shadows_draw(&scene.near_shadows, &scene.forests, &scene.buildings, &scene.windsocks, ground, frame, frame_address, camera)
+	constants.near_shadows = near_shadows_draw(&scene.near_shadows, &scene.forests, &scene.buildings, &scene.props, &scene.windsocks, ground, frame, frame_address, camera)
 
 	gpu.cmd_time(cmd, "Lights")
 	constants.lamp_reach = f32(lamp_reach(ground))
@@ -359,10 +373,15 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	air_update(&scene.air, frame, &constants, frame_address, real_camera, camera.position, view.jumped)
 	copy(gpu.buffer_bytes(scene.device, buffer), mem.ptr_to_bytes(&constants))
 
+	gpu.cmd_time(cmd, "Buildings")
+	gpu.cmd_begin_rendering(cmd, frame.size, {}, gpu.Depth_Target{texture = scene.depth, load_op = .Clear, clear_depth = 0})
+	buildings_draw_depth(&scene.buildings, ground, cmd, frame_address, camera, aspect_ratio(frame.size))
+	gpu.cmd_end_rendering(cmd)
+
 	gpu.cmd_time(cmd, "Plane")
 	gpu.cmd_begin_rendering(cmd, frame.size,
 		{{texture = scene.picture.image, load_op = .Dont_Care}}, // terrain and sky cover every pixel
-		gpu.Depth_Target{texture = scene.depth, load_op = .Clear, clear_depth = 0},
+		gpu.Depth_Target{texture = scene.depth, load_op = .Load},
 	)
 
 	gpu.cmd_set_pipeline(cmd, scene.plane_pipeline)
@@ -371,6 +390,9 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 
 	gpu.cmd_time(cmd, "Models")
 	models_draw(view.models, cmd, frame_address, camera, view.model_version)
+
+	gpu.cmd_time(cmd, "Props")
+	props_draw(&scene.props, cmd, frame.index)
 
 	gpu.cmd_time(cmd, "Forests")
 	forests_draw(&scene.forests, view.models, cmd, frame_address, frame.index)

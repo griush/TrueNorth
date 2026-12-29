@@ -71,8 +71,10 @@ ground_load :: proc(owner: rawptr, index: int) {
 	if err != nil { log.errorf("Cannot load terrain tile %v: %v", slot.tile, err) }
 	roads: []terrain.Road
 	if err == nil { roads, err = ground_read_roads(ground, slot.tile) }
+	lots: []terrain.Parking_Lot
+	if err == nil { lots, err = ground_read_parking(ground, slot.tile) }
 	if err == nil {
-		room.roads = road_tile_make(slot.tile, roads, ground.airports.pavements[:])
+		room.roads = road_tile_make(slot.tile, roads, lots, ground.airports.pavements[:])
 		err        = ground_read_buildings(ground, slot, room, roads)
 	}
 	ground.heights[index] = room.tile.heights
@@ -91,6 +93,16 @@ ground_read_roads :: proc(ground: ^Ground, tile: terrain.Tile) -> (roads: []terr
 }
 
 @(private="file")
+ground_read_parking :: proc(ground: ^Ground, tile: terrain.Tile) -> (lots: []terrain.Parking_Lot, err: terrain.Error) {
+	all := make([dynamic]terrain.Parking_Lot, context.temp_allocator)
+	for region in ground.regions {
+		if !terrain.region_has(region, tile, .Parking) { continue }
+		append(&all, ..(terrain.region_read_parking(region, tile, context.temp_allocator) or_return))
+	}
+	return all[:], nil
+}
+
+@(private="file")
 ground_read_buildings :: proc(ground: ^Ground, slot: ^Slot, room: ^Loading_Room, roads: []terrain.Road) -> terrain.Error {
 	if slot.tile.level < terrain.BUILDINGS_MIN_LEVEL { return nil }
 	all := make([dynamic]terrain.Building, context.temp_allocator)
@@ -101,7 +113,30 @@ ground_read_buildings :: proc(ground: ^Ground, slot: ^Slot, room: ^Loading_Room,
 	header := terrain.Header{height_offset = room.tile.height_offset, height_scale = room.tile.height_scale}
 	lamps  := street_lamps(ground, slot.tile, roads, header, &room.tile.heights) or_return
 	lamps   = airport_lights_in_tile(ground.airports.pavements[:], slot.tile, header, &room.tile.heights, lamps)
-	room.buildings, slot.building_blocks = building_tile_make(slot.tile, all[:], header, &room.tile.heights, &slot.blocks, lamps, ground.airports.pavements[:])
+	// Buildings are stored in the tile that contains their center. Those of adjacent tiles that extend into this one are required for tree placement.
+	around := make([dynamic]terrain.Building, context.temp_allocator)
+	if slot.tile.level == UNIT_LEVEL {
+		last := int(1) << slot.tile.level - 1
+		for dy in -1..=1 {
+			for dx in -1..=1 {
+				x, y := int(slot.tile.x) + dx, int(slot.tile.y) + dy
+				if dx == 0 && dy == 0 || x < 0 || y < 0 || x > last || y > last { continue }
+				tile := terrain.Tile{slot.tile.face, slot.tile.level, u32(x), u32(y)}
+				for region in ground.regions {
+					if !terrain.region_has(region, tile, .Buildings) { continue }
+					for b in terrain.region_read_buildings(region, tile, context.temp_allocator) or_return {
+						low, high := b.corners[0], b.corners[0]
+						for &c in b.corners {
+							c += [2]i32{i32(dx), i32(dy)} * terrain.ROAD_STEPS
+							low, high = linalg.min(low, c), linalg.max(high, c)
+						}
+						if high.x > 0 && high.y > 0 && low.x < terrain.ROAD_STEPS && low.y < terrain.ROAD_STEPS { append(&around, b) }
+					}
+				}
+			}
+		}
+	}
+	room.buildings, slot.building_blocks = building_tile_make(slot.tile, all[:], around[:], roads, header, &room.tile.heights, &slot.blocks, lamps, ground.airports.pavements[:], ground.props, slot.center)
 	return nil
 }
 
@@ -263,8 +298,8 @@ ground_read_layers :: proc(
 		if !terrain.region_has(region, tile, .Cover) { continue }
 		cover := new(terrain.Cover_Map, context.temp_allocator)
 		terrain.region_read_cover(region, tile, cover) or_return
-		for &type, i in out.cover {
-			if type == .Unknown { type = cover[i] }
+		for &cell, i in out.cover {
+			if cell.type == .Unknown { cell = cover[i] }
 		}
 	}
 	if tile.level > terrain.WORLD_MAX_LEVEL {

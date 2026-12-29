@@ -1,6 +1,7 @@
 package generator
 
 import "../buildings"
+import "../pack"
 import "../terrain"
 import "core:fmt"
 import "core:math"
@@ -32,24 +33,70 @@ Building_Tags :: struct {
 	part:   bool, // a building:part
 	height: f32,  // m, 0 if not tagged
 	floors: f32,  // -1 if not tagged. 0 marks open areas inside a building.
+	walls:  terrain.Building_Walls,
+	cover:  terrain.Building_Cover,
+	shape:  terrain.Building_Shape,
+	ridge:  terrain.Building_Ridge,
+	lowest: f32, // m, above the ground
+	roof_color, wall_color: [3]u8, // encoded as in terrain.Building_Kind, 0 if not tagged
 }
 
 // Also determines whether the element is a building.
 building_tags :: proc(tags: []Osm_Tag) -> (info: Building_Tags, ok: bool) {
 	info.floors = -1
 	is_building, is_part: bool
-	roof_floors: f32
+	is_residential, is_ruin: bool
+	roof_floors, lowest_floor: f32
 	for tag in tags {
 		switch tag.key {
 		case "building":
 			if tag.value == "no" { continue }
 			is_building = true
-			if use := building_use(tag.value); use != .Unknown && info.use != .Hangar { info.use = use }
+			is_residential = tag.value == "residential"
+			is_ruin ||= tag.value == "ruins"
+			if use := building_use(tag.value); use != .Unknown && info.use != .Hangar && info.use != .Terminal { info.use = use }
 		case "building:part":
 			if tag.value == "no" { continue }
 			is_part = true
 			if use := building_use(tag.value); use != .Unknown && info.use == .Unknown { info.use = use }
-		case "aeroway":  if tag.value == "hangar" { is_building, info.use = true, .Hangar }
+		case "aeroway":
+			switch tag.value {
+			case "hangar":   is_building, info.use = true, .Hangar
+			case "terminal": is_building, info.use = true, .Terminal
+			}
+		case "building:material", "building:facade:material": info.walls = wall_material(tag.value)
+		case "building:colour", "building:color":             info.wall_color = color_of(tag.value) or_else {}
+		case "roof:colour", "roof:color":                     info.roof_color = color_of(tag.value) or_else {}
+		case "roof:material":                                 info.cover = roof_cover(tag.value)
+		case "roof:shape":
+			switch tag.value {
+			case "flat":                                                       info.shape = .Flat
+			case "gabled":                                                     info.shape = .Gabled
+			case "hipped", "half-hipped", "side_hipped", "side_half-hipped":   info.shape = .Hipped
+			case "pyramidal", "cone", "conical":                               info.shape = .Pyramidal
+			case "gambrel":                                                    info.shape = .Gambrel
+			case "mansard":                                                    info.shape = .Mansard
+			case "skillion", "lean_to":                                        info.shape = .Skillion
+			case "saltbox", "quadruple_saltbox", "double_saltbox":             info.shape = .Saltbox
+			case "round":                                                      info.shape = .Round
+			case "dome":                                                       info.shape = .Dome
+			case "onion":                                                      info.shape = .Onion
+			}
+		case "roof:orientation":
+			if info.ridge > terrain.RIDGE_ACROSS { continue } // the direction is more accurate
+			switch tag.value {
+			case "along":  info.ridge = terrain.RIDGE_ALONG
+			case "across": info.ridge = terrain.RIDGE_ACROSS
+			}
+		case "roof:direction":
+			if degrees, valid := compass(tag.value); valid { info.ridge = terrain.Building_Ridge(3 + int(math.round(degrees / 360 * terrain.RIDGE_DIRECTIONS)) % terrain.RIDGE_DIRECTIONS) }
+		case "ruins": is_ruin ||= tag.value == "yes" || tag.value == "building"
+		case "min_height":
+			height := parse_meters(tag.value)
+			if height > 0 && height < 900 { info.lowest = f32(height) }
+		case "building:min_level":
+			floors := parse_meters(tag.value)
+			if floors > 0 && floors < 200 { lowest_floor = f32(floors) }
 		case "amenity":  if tag.value == "place_of_worship" { info.use = .Church }
 		case "location": if tag.value == "underground" { return }
 		case "height":
@@ -64,23 +111,93 @@ building_tags :: proc(tags: []Osm_Tag) -> (info: Building_Tags, ok: bool) {
 		}
 	}
 	info.part = is_part && !is_building
+	if is_ruin { info.use = .Ruins }
+	if is_residential && info.floors > 0 && info.floors <= 2 { info.use = .House } // the value only excludes other uses
+	if info.lowest == 0 { info.lowest = lowest_floor * 3.1 }
 	if info.floors > 0 { info.floors += roof_floors / 2 } // reduced volume of roof levels
 	return info, is_building || is_part
 }
 
 @(private="file")
+wall_material :: proc(value: string) -> terrain.Building_Walls {
+	switch value {
+	case "plaster", "stucco", "cement_block_plastered", "render":                             return .Plaster
+	case "brick", "bricks", "clinker":                                                        return .Brick
+	case "stone", "sandstone", "limestone", "granite", "marble", "slate", "masonry", "tuff": return .Stone
+	case "concrete", "reinforced_concrete", "cement_block", "concrete_block", "panel":        return .Concrete
+	case "glass", "mirror":                                                                   return .Glass
+	case "wood", "timber_framing", "timber", "vinyl", "clapboard":                            return .Wood
+	case "metal", "steel", "aluminium", "metal_plates", "tin", "corrugated_metal":            return .Metal
+	}
+	return .Unknown
+}
+
+@(private="file")
+roof_cover :: proc(value: string) -> terrain.Building_Cover {
+	switch value {
+	case "roof_tiles", "tile", "tiles", "clay", "ceramic", "clay_tiles":           return .Tiles
+	case "slate", "stone", "eternit":                                               return .Slate
+	case "asphalt_shingle", "asphalt_shingles", "shingle", "shingles", "wood":      return .Shingles
+	case "metal", "metal_sheet", "tin", "steel", "copper", "zinc", "corrugated_metal", "sheet_metal": return .Metal
+	case "tar_paper", "bitumen", "asphalt", "membrane", "plastic", "concrete", "roofing_felt": return .Membrane
+	case "gravel", "grass":                                                         return .Gravel
+	}
+	return .Unknown
+}
+
+// #rrggbb, #rgb, or one of the CSS names in common use, in the square root encoding of the satellite colors.
+@(private="file")
+color_of :: proc(value: string) -> (color: [3]u8, ok: bool) {
+	Named :: struct { name: string, rgb: u32 }
+	@(static, rodata)
+	NAMES := []Named{
+		{"white", 0xE8E6E0}, {"black", 0x202020}, {"grey", 0x808080}, {"gray", 0x808080}, {"lightgrey", 0xC4C4C4}, {"lightgray", 0xC4C4C4}, {"darkgrey", 0x505050},
+		{"darkgray", 0x505050}, {"silver", 0xB8B8B8}, {"red", 0xA03A2C}, {"darkred", 0x702018}, {"maroon", 0x6A2A20}, {"brown", 0x7A4A32}, {"beige", 0xD8CCB0},
+		{"tan", 0xC8AC84}, {"yellow", 0xD8BC64}, {"lightyellow", 0xE8DCA8}, {"orange", 0xC87840}, {"cream", 0xE8DCC0}, {"ivory", 0xE8E4D4}, {"pink", 0xD8A49C},
+		{"salmon", 0xD08C78}, {"green", 0x5C8058}, {"darkgreen", 0x34503A}, {"lightgreen", 0xA0C098}, {"blue", 0x4C6C98}, {"lightblue", 0xA4BCD0}, {"darkblue", 0x2C4064},
+	}
+	rgb: u32
+	switch {
+	case len(value) == 7 && value[0] == '#': rgb = u32(strconv.parse_u64(value[1:], 16) or_return)
+	case len(value) == 4 && value[0] == '#':
+		short := u32(strconv.parse_u64(value[1:], 16) or_return)
+		rgb    = (short >> 8 & 15) * 0x110000 | (short >> 4 & 15) * 0x1100 | (short & 15) * 0x11
+	case:
+		found := false
+		for n in NAMES { if n.name == value { rgb, found = n.rgb, true } }
+		if !found { return }
+	}
+	// Pure colors don't occur on buildings, so the range is limited.
+	for &c, i in color { c = u8(clamp(math.round(math.sqrt(pack.to_linear(f32(rgb >> uint(16 - 8 * i) & 255) / 255) * 0.85 + 0.015) * 255), 1, 255)) }
+	return color, true
+}
+
+// Degrees clockwise from north, from a number or a compass point such as NNW.
+@(private="file")
+compass :: proc(value: string) -> (degrees: f64, ok: bool) {
+	POINTS := [16]string{"N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"}
+	for point, i in POINTS { if strings.equal_fold(point, value) { return f64(i) * 22.5, true } }
+	degrees = strconv.parse_f64(strings.trim_space(value)) or_return
+	return math.mod(math.mod(degrees, 360) + 360, 360), !math.is_nan(degrees) && !math.is_inf(degrees)
+}
+
+@(private="file")
 building_use :: proc(value: string) -> terrain.Building_Use {
 	switch value {
-	case "house", "detached", "semidetached_house", "terrace", "bungalow", "farm", "cabin", "villa", "residential_house":     return .House
+	case "house", "detached", "semidetached_house", "terrace", "bungalow", "farm", "cabin", "villa", "residential_house", "chalet": return .House
 	case "apartments", "residential", "hotel", "dormitory":                                                                  return .Apartments
 	case "retail", "commercial", "supermarket", "kiosk", "shop":                                                             return .Shop
 	case "office":                                                                                                           return .Office
-	case "industrial", "warehouse", "manufacture", "farm_auxiliary", "barn", "greenhouse", "storage_tank", "silo": return .Industry
+	case "industrial", "warehouse", "manufacture":                                                                          return .Industry
+	case "greenhouse":                                                                                                       return .Greenhouse
+	case "barn", "farm_auxiliary", "cowshed", "stable":                                                                      return .Barn
+	case "storage_tank", "silo", "gasometer", "water_tower":                                                                 return .Tank
 	case "hangar":                                                                                                           return .Hangar
+	case "terminal", "airport_terminal":                                                                                     return .Terminal
 	case "school", "public", "hospital", "university", "civic", "government", "train_station", "sports_hall", "college", "transportation", "kindergarten", "stadium", "museum":
 		return .Public
 	case "church", "chapel", "cathedral", "mosque", "temple", "synagogue", "monastery", "religious":                         return .Church
-	case "shed", "garage", "garages", "hut", "service", "outbuilding", "stable", "sty", "transformer_tower", "static_caravan": return .Shed
+	case "shed", "garage", "garages", "hut", "service", "outbuilding", "sty", "transformer_tower", "static_caravan": return .Shed
 	case "roof", "carport", "canopy":                                                                                        return .Roof
 	}
 	return .Unknown
@@ -138,7 +255,74 @@ outlines_load :: proc(area: terrain.Area, files: []Osm_File) -> (list: []Outline
 
 	choose_parts(list)
 	find_heights(list)
+	estimate_roofs(list)
 	return list, true
+}
+
+/*
+Only a few percent of the houses have a roof:shape tag, but its values differ by region: 93% are pitched around Barcelona, and 22% on El Hierro. The
+other houses get a shape at random, with the proportions of the tagged ones in their surroundings. Remains unknown if there are too few.
+*/
+@(private="file")
+estimate_roofs :: proc(list: []Outline) {
+	SIZE   :: 2000.0 // m, cell size
+	REACH  :: 5      // cells
+	SPREAD :: 2.0    // cells, standard deviation of the weights
+	LEAST  :: 10     // tagged houses in the region
+	REGION :: 5.0    // weight of the proportions of the region, in houses
+	Counts :: [terrain.Building_Shape]f64
+	add :: proc(to: ^Counts, from: Counts, weight: f64) { for n, shape in from { to[shape] += n * weight } }
+	sum :: proc(c: Counts) -> (total: f64) { for n in c { total += n }; return }
+	is_house :: proc(b: Outline) -> bool {
+		return !b.gone && (b.tags.use == .House || b.tags.use == .Unknown) && b.height < 10 && b.size > 25 && b.size < 380
+	}
+	cells: map[Cell]Counts
+	defer delete(cells)
+	all: Counts
+	for b in list {
+		if b.tags.shape == .Unknown || b.tags.shape >= .Round || !is_house(b) { continue } // domes are always tagged individually
+		cell := cell_at(b.middle, SIZE * map_scale(b.middle))
+		counts := cells[cell]
+		counts[b.tags.shape] += 1
+		cells[cell] = counts
+		all[b.tags.shape] += 1
+	}
+	total := sum(all)
+	if total < LEAST {
+		fmt.printfln("Roof shapes: only %.0f tagged houses, not estimated", total)
+		return
+	}
+	known: map[Cell]Counts // weighted sums
+	defer delete(known)
+	estimated: Counts
+	for &b in list {
+		if b.tags.shape != .Unknown || !is_house(b) { continue }
+		cell := cell_at(b.middle, SIZE * map_scale(b.middle))
+		if cell not_in known {
+			here: Counts
+			add(&here, all, REGION / total)
+			for y in -REACH..=REACH {
+				for x in -REACH..=REACH {
+					if near, found := cells[cell + {i32(x), i32(y)}]; found { add(&here, near, math.exp(-f64(x * x + y * y) / (2 * SPREAD * SPREAD))) }
+				}
+			}
+			known[cell] = here
+		}
+		here   := known[cell]
+		random := u64(b.id) * 0x9E3779B97F4A7C15 + u64(b.order) * 0xC2B2AE3D27D4EB4F
+		random  = (random ~ random >> 32) * 0xD6E8FEB86659FD93
+		left   := f64(random >> 40) / (1 << 24) * sum(here)
+		for n, shape in here {
+			if n == 0 { continue }
+			b.tags.shape = shape
+			left -= n
+			if left <= 0 { break }
+		}
+		estimated[b.tags.shape] += 1
+	}
+	fmt.printf("Roof shapes of %.0f houses estimated from %.0f tagged ones:", sum(estimated), total)
+	for n, shape in estimated { if n > 0 { fmt.printf(" %.0f%% %v", n * 100 / sum(estimated), shape) } }
+	fmt.println()
 }
 
 // Assigns roof colors, and distributes the buildings to tiles.
@@ -163,6 +347,10 @@ buildings_load :: proc(list: []Outline, satellite: Satellite_Source, max_level: 
 				tile, _  := terrain.tile_at(from_map(b.middle), level)
 				building := building_in_tile(b, tile, WALL_TOLERANCE[level]) or_break
 				building.color = color
+				if b.tags.roof_color != {} {
+					building.color   = b.tags.roof_color
+					building.tagged += {.Roof_Color}
+				}
 				append(&found, Found{tile, building})
 			}
 		}
@@ -409,6 +597,10 @@ find_heights :: proc(list: []Outline) {
 		case .Public:     b.height = 9
 		case .Church:     b.height = 13
 		case .Shed:       b.height = 2.8
+		case .Greenhouse: b.height = 4.5
+		case .Barn:       b.height = 6
+		case .Tank:       b.height = clamp(math.sqrt(b.size), 6, 18)
+		case .Ruins:      b.height = 3.5
 		case .Roof:       b.height = 5
 		case .Hangar:     b.height = clamp(3.5 + math.sqrt(b.size) * 0.2, 5, 28)
 		case:             b.height = 2.8 if b.size < 30 else 4.5 if b.size < 60 else 6.5 if b.size < 300 else 8.5
@@ -478,6 +670,13 @@ building_in_tile :: proc(b: Outline, tile: terrain.Tile, tolerance: f64) -> (res
 	return {
 		height  = u16(clamp(math.round(b.height * 10), 15, 9000)),
 		use     = b.tags.use,
+		walls   = b.tags.walls,
+		cover   = b.tags.cover,
+		shape   = b.tags.shape,
+		ridge   = b.tags.ridge,
+		lowest  = u16(clamp(math.round(f64(b.tags.lowest) * 10), 0, 9000)) if f64(b.tags.lowest) < b.height - 0.5 else 0,
+		wall_color = b.tags.wall_color,
+		tagged  = ({.Wall_Color} if b.tags.wall_color != {} else {}) + ({.Part} if b.tags.part else {}),
 		known   = b.known,
 		corners = corners[:],
 		ends    = ends[:],
@@ -492,8 +691,14 @@ buildings_sorted :: proc(list: []terrain.Building) -> []terrain.Building {
 		if p.y / CELL != q.y / CELL { return p.y < q.y }
 		if p.x != q.x { return p.x < q.x }
 		if p.y != q.y { return p.y < q.y }
+		// Adjacent buildings and stacked parts can share the first corner. The order of the threads must not affect the output.
 		if a.height != b.height { return a.height < b.height }
-		return len(a.corners) < len(b.corners)
+		if len(a.corners) != len(b.corners) { return len(a.corners) < len(b.corners) }
+		for c, i in a.corners {
+			d := b.corners[i]
+			if c != d { return c.x < d.x if c.x != d.x else c.y < d.y }
+		}
+		return a.use < b.use
 	})
 	return list
 }

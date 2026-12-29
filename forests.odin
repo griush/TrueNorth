@@ -10,8 +10,10 @@ import "terrain"
 import "vegetation"
 
 /*
-GPU-driven forests, placed on the forest land cover class, see shaders/forest.slang. The CPU selects candidate terrain blocks, evaluates which
-species occur in the region, streams their models, and bakes their impostors.
+GPU-driven vegetation, placed by land cover class, see shaders/forest.slang. The CPU selects candidate terrain blocks, evaluates which species occur in
+the region, streams their models, and bakes their impostors.
+
+There is one layer per plant size, with its own density and draw distance. Models are assigned to layers by tag.
 */
 Forest_Renderer :: struct {
 	device:           ^gpu.Device,
@@ -24,18 +26,23 @@ Forest_Renderer :: struct {
 	bake_pipeline:    gpu.Pipeline,
 	bake_depth:       gpu.Texture,
 
-	kinds:            [dynamic]Tree_Kind,
+	square:           gpu.Buffer, // indices
 	plants:           []u8, // backing storage of `areas`
 	areas:            []vegetation.Area, // species distribution, see package vegetation
 
+	layers:           [Plant_Size]Forest_Layer,
+	drawn:            bool, // there are draws in this frame
+}
+
+Forest_Layer :: struct {
+	kinds:            [dynamic]Tree_Kind,
 	trees:            gpu.Buffer, // Tree, for all lists
 	lights:           gpu.Buffer, // Tree_Light, for the visible trees
 	counts:           gpu.Buffer, // length of each list
 	commands:         gpu.Buffer, // gpu.Indirect_Draw
-	square:           gpu.Buffer, // indices
 	buffers:          [gpu.FRAMES_IN_FLIGHT]gpu.Buffer, // Forest_Memory
 
-	drawn:            bool, // there are draws in this frame
+	drawn:            bool, // likewise for this layer
 }
 
 Tree_Kind :: struct {
@@ -47,15 +54,45 @@ Tree_Kind :: struct {
 	color, normal: gpu.Texture, // octahedral impostor atlas
 }
 
-/*
-LOD distances in meters. The coarsest mesh has about as many triangles as covered pixels, and beyond it an impostor is indistinguishable.
+Plant_Size :: enum { Tree, Shrub, Herb }
 
-Full density up to FOREST_ALL. Beyond it the screen-space density is constant: the fraction of trees halves with each doubling of the distance.
+/*
+Distances are in meters. The coarsest mesh has about as many triangles as covered pixels, and beyond it an impostor is indistinguishable.
+
+Full density up to `all`. Beyond it the screen-space density is constant: the fraction of plants halves with each doubling of the distance.
 */
+Layer_Options :: struct {
+	tag:        string,     // of the models
+	per_quad:   int,        // candidate positions per terrain quad of 19 m and axis
+	versions:   [3]f64,     // maximum distance per LOD
+	all, reach: f64,
+	impostors:  int,        // capacity
+	shadows:    [2]int,     // capacity per cascade, or 0 for none
+	density:    [vegetation.Ground]f32, // fraction of the candidates
+	fallback:   bool,       // forests without an eligible species use all models, and the weights of zones are relative to each other. Otherwise they are
+	                        // the fraction of the candidates.
+	tallest:    f32,        // margin for culling
+	patches:    f32,        // size of density variations, or 0 for none
+	runway:     [2]f64,     // clearance beyond the ends and sides of runways
+	road:       f32,        // likewise for the sides of roads and aprons
+}
+
 @(rodata)
-FOREST_VERSIONS  := [3]f64{35, 80, 170}
-FOREST_ALL       :: 700.0
-FOREST_REACH     :: 4000.0
+LAYERS := [Plant_Size]Layer_Options{
+	.Tree  = {
+		tag = "tree", per_quad = 3, versions = {35, 80, 170}, all = 700, reach = FOREST_REACH, impostors = 200_000, shadows = {64_000, 150_000},
+		density = {.Forest = 1, .Town = 0.02, .Shrubs = 0, .Grass = 0, .Bare = 0}, fallback = true, tallest = 25, runway = {250, 50}, road = 2.5,
+	},
+	.Shrub = {
+		tag = "shrub", per_quad = 8, versions = {8, 20, 45}, all = 200, reach = 800, impostors = 80_000, shadows = {32_000, 60_000},
+		density = {.Forest = 1, .Town = 1, .Shrubs = 1, .Grass = 1, .Bare = 1}, tallest = 4, patches = 32, runway = {150, 75}, road = 1.5,
+	},
+	.Herb  = {
+		tag = "herb", per_quad = 24, versions = {3, 7, 15}, all = 35, reach = 80, impostors = 40_000,
+		density = {.Forest = 1, .Town = 1, .Shrubs = 1, .Grass = 1, .Bare = 1}, tallest = 1.5, patches = 8, runway = {60, 8}, road = 0.3,
+	},
+}
+FOREST_REACH      :: 4000.0
 
 TREE_SHADOWS      :: 2      // only in the nearest cascades of near_shadows.odin
 TREE_SHADOW_DEPTH :: 3000.0 // m, along the light direction. Must match forest.slang.
@@ -71,13 +108,10 @@ MAX_KINDS                         :: 16
 @(private="file") IMPOSTORS      :: MAX_KINDS * VERSIONS
 @(private="file") SHADOWS        :: IMPOSTORS + 1
 @(private="file") LISTS          :: SHADOWS + 2
-@(private="file") GROUPS         :: (BLOCK_QUADS * 3 / 8) * (BLOCK_QUADS * 3 / 8) // per block
 @(private="file") MAX_BLOCKS     :: 512
 @(private="file") MAX_RUNWAYS    :: 32
 @(private="file") MAX_COMMANDS   :: 256
 @(private="file") MOST_NEAR      :: 4096 // trees, per LOD of each model
-@(private="file") MOST_IMPOSTORS :: 200_000
-@(private="file") MOST_SHADOWS   :: [2]int{64_000, 150_000}
 
 // From here on, must match the structs of the same name in the shaders.
 Tree :: struct {
@@ -112,6 +146,12 @@ Forest_Block :: struct {
 	drawn_corner: [2]i32,
 	roads:        gpu.Address,
 	covered:      gpu.Address,
+	first:        [2]i32,
+	base:         [3]f32,
+	step_x:       [3]f32,
+	step_y:       [3]f32,
+	up:           [3]f32,
+	shadows:      u32, // bitmask of the shadow cascades to update that it affects
 }
 
 Forest_Runway :: struct {
@@ -121,7 +161,7 @@ Forest_Runway :: struct {
 
 Forest_Area :: struct {
 	low, high: f32,
-	town:      b32,
+	ground:    u32,
 	chances:   [MAX_KINDS]f32,
 }
 
@@ -141,10 +181,17 @@ Forest_Data :: struct {
 	versions:      [VERSIONS]f32,
 	reach:         f32,
 	all:           f32,
-	new_shadows:   u32,
 	model_count:   u32,
 	area_count:    u32,
 	ready:         u32, // bitmask of resident models
+	per_quad:      u32,
+	across:        u32,
+	fallback:      b32,
+	tallest:       f32,
+	patches:       f32,
+	road:          f32,
+	density:       [len(vegetation.Ground)]f32,
+	weight:        [len(vegetation.Ground)]f32,
 	areas:         [MAX_AREAS]Forest_Area,
 	lists:         [LISTS]struct { first, capacity: u32 },
 }
@@ -209,14 +256,17 @@ forests_create :: proc(f: ^Forest_Renderer, device: ^gpu.Device, models: ^Models
 	forests_read_plants(f)
 	forests_find(f, models)
 
-	total := IMPOSTORS * MOST_NEAR + MOST_IMPOSTORS
-	f.lights   = gpu.buffer_create(device, total * size_of(Tree_Light), gpu_only = true) or_return
-	for most in MOST_SHADOWS { total += most }
-	f.trees    = gpu.buffer_create(device, total * size_of(Tree), gpu_only = true) or_return
-	f.counts   = gpu.buffer_create(device, LISTS * size_of(u32), gpu_only = true) or_return
-	f.commands = gpu.buffer_create(device, MAX_COMMANDS * size_of(gpu.Indirect_Draw), gpu_only = true) or_return
-	f.square   = gpu.buffer_create_from(device, []u32{0, 1, 2, 0, 2, 3}) or_return
-	for &buffer in f.buffers     { buffer = gpu.buffer_create(device, size_of(Forest_Memory)) or_return }
+	f.square = gpu.buffer_create_from(device, []u32{0, 1, 2, 0, 2, 3}) or_return
+	for &layer, size in f.layers {
+		options := &LAYERS[size]
+		total   := IMPOSTORS * MOST_NEAR + options.impostors
+		layer.lights   = gpu.buffer_create(device, total * size_of(Tree_Light), gpu_only = true) or_return
+		for most in options.shadows { total += most }
+		layer.trees    = gpu.buffer_create(device, total * size_of(Tree), gpu_only = true) or_return
+		layer.counts   = gpu.buffer_create(device, LISTS * size_of(u32), gpu_only = true) or_return
+		layer.commands = gpu.buffer_create(device, MAX_COMMANDS * size_of(gpu.Indirect_Draw), gpu_only = true) or_return
+		for &buffer in layer.buffers { buffer = gpu.buffer_create(device, size_of(Forest_Memory)) or_return }
+	}
 	return nil
 }
 
@@ -230,46 +280,64 @@ forests_read_plants :: proc(f: ^Forest_Renderer) {
 	if wrong_line != 0 { log.errorf("Syntax error in data/earth/plants.txt, line %d: species distribution disabled", wrong_line) }
 }
 
-// Collects the tree models. Call again when the packs change. The GPU must no longer use the previous ones.
+// Collects the plant models. Call again when the packs change. The GPU must no longer use the previous ones.
 forests_find :: proc(f: ^Forest_Renderer, models: ^Models) {
-	for kind in f.kinds {
-		if !kind.has_images { continue }
-		gpu.texture_destroy(f.device, kind.color)
-		gpu.texture_destroy(f.device, kind.normal)
-	}
-	clear(&f.kinds)
-	for model, i in models.list {
-		if !vegetation.has_tag(model.tags, "tree") { continue }
-		if len(f.kinds) == MAX_KINDS {
-			log.warnf("Forests support at most %d tree models", MAX_KINDS)
-			break
+	for &layer, size in f.layers {
+		for kind in layer.kinds {
+			if !kind.has_images { continue }
+			gpu.texture_destroy(f.device, kind.color)
+			gpu.texture_destroy(f.device, kind.normal)
 		}
-		append(&f.kinds, Tree_Kind{model = i})
+		clear(&layer.kinds)
+		tag := LAYERS[size].tag
+		for model, i in models.list {
+			if !vegetation.has_tag(model.tags, tag) { continue }
+			if len(layer.kinds) == MAX_KINDS {
+				log.warnf("At most %d models with the tag %q are supported", MAX_KINDS, tag)
+				break
+			}
+			append(&layer.kinds, Tree_Kind{model = i})
+		}
+		if len(layer.kinds) == 0 { log.warnf("No model in data/packs has the tag %q", tag) }
 	}
-	if len(f.kinds) == 0 { log.warn("Forests disabled: no model in data/packs has the tag \"tree\"") }
 }
 
 forests_destroy :: proc(f: ^Forest_Renderer) {
-	delete(f.kinds)
+	for layer in f.layers { delete(layer.kinds) }
 	delete(f.areas)
 	delete(f.plants)
 }
 
 // Species candidates at the camera. Elevation limits are evaluated in the shader, as mountains span several climate zones.
 @(private="file")
-forest_areas :: proc(f: ^Forest_Renderer, models: ^Models, data: ^Forest_Data, at: earth.Location) {
-	data.model_count = u32(len(f.kinds))
-	failed: [MAX_KINDS]bool
-	for kind, i in f.kinds { failed[i] = load_state(&models.list[kind.model].state) == .Failed }
+forest_areas :: proc(f: ^Forest_Renderer, layer: ^Forest_Layer, options: ^Layer_Options, models: ^Models, data: ^Forest_Data, at: earth.Location) {
+	data.model_count = u32(len(layer.kinds))
+	totals: [vegetation.Ground]f32
 	for area in f.areas {
 		amount := vegetation.amount(area, math.to_degrees(at.latitude), math.to_degrees(at.longitude))
-		if amount == 0 || data.area_count == MAX_AREAS { continue }
-		to := &data.areas[data.area_count]
-		to^ = {low = f32(area.low) if area.low > 0 else -1000, high = f32(area.high), town = area.ground == .Town}
-		for kind, i in f.kinds {
-			if !failed[i] && vegetation.matches(area.tags, models.list[kind.model].tags) { to.chances[i] = f32(area.chance * amount) }
+		if amount == 0 || options.density[area.ground] == 0 || data.area_count == MAX_AREAS { continue }
+		fits: bit_set[0..<MAX_KINDS]
+		for kind, i in layer.kinds {
+			model := &models.list[kind.model]
+			if load_state(&model.state) != .Failed && vegetation.matches(area.tags, model.tags) { fits += {i} }
 		}
+		if fits == {} { continue }
+		chance := f32(area.chance * amount)
+		totals[area.ground] += chance
+		to := &data.areas[data.area_count]
+		to^ = {low = f32(area.low) if area.low > 0 else -1000, high = f32(area.high), ground = u32(area.ground)}
+		for i in fits { to.chances[i] = chance if options.fallback else chance / f32(card(fits)) }
 		data.area_count += 1
+	}
+	for total, ground in totals {
+		if options.fallback {
+			data.density[ground] = options.density[ground]
+			data.weight[ground]  = 2 / f32(data.model_count)
+		} else {
+			// Rejects most of the candidates before the evaluation of the zones. The factor of 2 is the maximum of the patches.
+			data.density[ground] = min(options.density[ground] * total * 2, 1)
+			data.weight[ground]  = options.density[ground] / max(data.density[ground], 1e-6)
+		}
 	}
 }
 
@@ -284,19 +352,20 @@ forest_wanted :: proc(data: ^Forest_Data) -> (wanted: u32) {
 			for chance, i in area.chances {
 				if chance == 0 { continue }
 				wanted |= 1 << uint(i)
-				if !area.town && height >= area.low && height <= area.high { in_forest |= 1 << uint(i) }
+				if area.ground == u32(vegetation.Ground.Forest) && height >= area.low && height <= area.high { in_forest |= 1 << uint(i) }
 			}
 		}
-		if in_forest == 0 { return 1 << data.model_count - 1 } // without a matching species, the shader selects from all of them
+		if in_forest == 0 && data.fallback { return 1 << data.model_count - 1 } // without a matching species, the shader selects from all of them
 	}
 	return
 }
 
 // Streams tree models in and out. The shader leaves placements of non-resident models empty.
 @(private="file")
-forest_load :: proc(f: ^Forest_Renderer, models: ^Models, cmd: ^gpu.Command_Buffer, wanted: u32, memory: ^Forest_Memory, shapes: gpu.Address) -> (ready: u32) {
-	baked := false
-	for &kind, i in f.kinds {
+forest_load :: proc(
+	f: ^Forest_Renderer, layer: ^Forest_Layer, models: ^Models, cmd: ^gpu.Command_Buffer, wanted: u32, memory: ^Forest_Memory, shapes: gpu.Address, baked: ^bool,
+) -> (ready: u32) {
+	for &kind, i in layer.kinds {
 		kind.drawn = false
 		if wanted & (1 << uint(i)) == 0 {
 			if kind.has_images && models.now - kind.last_used > KEEP_UNUSED {
@@ -309,8 +378,8 @@ forest_load :: proc(f: ^Forest_Renderer, models: ^Models, cmd: ^gpu.Command_Buff
 		kind.last_used = models.now
 		if model_use(models, kind.model) != .Ready { continue }
 		if !kind.has_images {
-			if baked { continue } // one per frame, to limit the frame time
-			baked = true
+			if baked^ { continue } // one per frame, to limit the frame time
+			baked^ = true
 			if err := forest_images_create(f, &kind, models.list[kind.model]); err != nil {
 				log.errorf("Cannot bake impostors for %s: %v", models.list[kind.model].name, err)
 				models.list[kind.model].state = .Failed
@@ -345,23 +414,50 @@ forest_images_create :: proc(f: ^Forest_Renderer, kind: ^Tree_Kind, model: Model
 	return
 }
 
-// Generates the instance lists for `forests_draw_shadow` and `forests_draw`.
+// Generates the instance lists for `forests_draw_shadow` and `forests_draw`. `scale` applies to all distances.
 forests_update :: proc(
 	f: ^Forest_Renderer, models: ^Models, ground: ^Ground, frame: gpu.Frame, frame_address: gpu.Address,
-	camera: Camera, shadows: ^Near_Shadow_Maps, reach: f64,
+	camera: Camera, shadows: ^Near_Shadow_Maps, scale: f64,
+) {
+	f.drawn = false
+	baked: bool
+	for &layer, size in f.layers {
+		layer_update(f, &layer, &LAYERS[size], models, ground, frame, frame_address, camera, shadows, scale, &baked)
+		f.drawn ||= layer.drawn
+	}
+}
+
+@(private="file")
+layer_update :: proc(
+	f: ^Forest_Renderer, layer: ^Forest_Layer, options: ^Layer_Options, models: ^Models, ground: ^Ground, frame: gpu.Frame, frame_address: gpu.Address,
+	camera: Camera, shadows: ^Near_Shadow_Maps, scale: f64, baked: ^bool,
 ) {
 	cmd     := frame.cmd
-	buffer  := f.buffers[frame.index]
+	reach   := options.reach * scale
+	buffer  := layer.buffers[frame.index]
 	address := gpu.buffer_address(f.device, buffer)
 	memory  := (^Forest_Memory)(raw_data(gpu.buffer_bytes(f.device, buffer)))
 	data: Forest_Data
-	f.drawn  = false
+	layer.drawn = false
 	defer mem.copy_non_overlapping(&memory.data, &data, size_of(data))
-	if len(f.kinds) == 0 { return }
+	if len(layer.kinds) == 0 { return }
 
-	data.reach = f32(reach)
-	location  := earth.location(camera.position)
-	for i in shadows.redraw { if i < TREE_SHADOWS { data.new_shadows |= 1 << uint(i) } }
+	data.reach    = f32(reach)
+	data.per_quad = u32(options.per_quad)
+	data.fallback = b32(options.fallback)
+	data.tallest  = options.tallest
+	data.patches  = options.patches
+	data.road     = options.road
+	location     := earth.location(camera.position)
+	farthest     := reach
+
+	if options.shadows != 0 { farthest = max(farthest, TREE_SHADOW_DEPTH * 1.5) }
+
+	// Only the candidates around the camera are evaluated, in groups of 8 x 8.
+	smallest := 0.7 * terrain.level_spacing(UNIT_LEVEL) // m, lower bound of the size of a quad
+	groups := BLOCK_QUADS * options.per_quad / 8 // per block and axis
+	across := min(int(2 * reach * f64(options.per_quad) / (8 * smallest)) + 2, groups)
+	data.across = u32(across)
 
 	// Candidate blocks.
 	blocks := 0
@@ -369,23 +465,35 @@ forests_update :: proc(
 	draws: for draw in ground.draws {
 		// Refined tiles only provide terrain height. Placement is seeded by the ancestor tile, so that trees are stable across LOD changes.
 		drawn := ground.slots[draw.slot].tile
-		if drawn.level < UNIT_LEVEL || draw.distance - ground.slots[draw.slot].quadrants[draw.quadrant].radius > max(reach, TREE_SHADOW_DEPTH * 1.5) { continue }
+		if drawn.level < UNIT_LEVEL || draw.distance - ground.slots[draw.slot].quadrants[draw.quadrant].radius > farthest { continue }
 		levels := uint(drawn.level - UNIT_LEVEL)
 		size   := 1 << levels // scale between quads of the ancestor and of `drawn`
 		tile   := terrain.Tile{drawn.face, UNIT_LEVEL, drawn.x >> levels, drawn.y >> levels}
 		slot   := &ground.slots[ground.loaded[tile] or_continue] // always resident, as the traversal passed through it
+		at     := terrain.tile_sample(tile, location) // of the camera, in quads
 		drawn_corner := [2]int{int(drawn.x), int(drawn.y)} * terrain.QUADS - [2]int{int(tile.x), int(tile.y)} * terrain.QUADS * size
 		part         := drawn_corner + [2]int{draw.quadrant % 2, draw.quadrant / 2} * QUADRANT_QUADS
 		for i in 0..<4 * QUADRANT_BLOCKS {
 			corner := block_corner(i)
 			inside := corner * size - part
 			if inside.x < 0 || inside.y < 0 || inside.x >= QUADRANT_QUADS || inside.y >= QUADRANT_QUADS { continue }
-			TALLEST :: 25 // m, margin for the block bounds
 			around := slot.blocks[i]
-			around.radius += TALLEST
-			needed := linalg.distance(around.center, camera.position) - around.radius < reach && visible(around, camera.position, planes)
-			for s in shadows.redraw { needed ||= s < TREE_SHADOWS && near_shadows_reach(shadows, s, around, TREE_SHADOW_DEPTH) }
+			around.radius += f64(options.tallest)
+			// The bounding sphere is large relative to the reach of small plants, so the horizontal distance to the block is also tested.
+			outside := linalg.max(linalg.abs(at - linalg.to_f64(corner) - BLOCK_QUADS / 2) - BLOCK_QUADS / 2, [2]f64{})
+			needed  := linalg.length(outside) * smallest < reach && linalg.distance(around.center, camera.position) - around.radius < reach &&
+				visible(around, camera.position, planes)
+			casts: u32
+			for s in shadows.redraw {
+				if s < TREE_SHADOWS && options.shadows[s] > 0 && near_shadows_reach(shadows, s, around, TREE_SHADOW_DEPTH) { casts |= 1 << uint(s) }
+			}
+			needed ||= casts != 0
 			if !needed { continue }
+			point :: proc(tile: terrain.Tile, corner: [2]int) -> [3]f64 { // at sea level
+				return earth.position(terrain.tile_location(tile, {f64(corner.x), f64(corner.y)}))
+			}
+			base  := point(tile, corner)
+			first := linalg.to_int((at - linalg.to_f64(corner)) * f64(options.per_quad) / 8) - across / 2
 			if blocks == MAX_BLOCKS { break draws } // draws are sorted front to back
 			memory.blocks[blocks] = {
 				tile   = tile_address(ground, ground.loaded[tile]),
@@ -397,25 +505,30 @@ forests_update :: proc(
 				drawn_scale  = f32(size),
 				roads        = roads_address(ground, ground.loaded[tile]),
 				covered      = covered_address(ground, ground.loaded[tile]),
+				first        = {i32(clamp(first.x, 0, groups - across)), i32(clamp(first.y, 0, groups - across))},
+				base         = vec3_f32(base - camera.position),
+				step_x       = vec3_f32((point(tile, corner + {BLOCK_QUADS, 0}) - base) / BLOCK_QUADS),
+				step_y       = vec3_f32((point(tile, corner + {0, BLOCK_QUADS}) - base) / BLOCK_QUADS),
+				up           = vec3_f32(earth.axes(base).up),
+				shadows      = casts,
 			}
 			blocks += 1
 		}
 	}
-	if blocks > 0 && reach > 0 { forest_areas(f, models, &data, location) }
+	if blocks > 0 && reach > 0 { forest_areas(f, layer, options, models, &data, location) }
 	wanted := forest_wanted(&data) if blocks > 0 && reach > 0 else 0
-	data.ready = forest_load(f, models, cmd, wanted, memory, address + gpu.Address(offset_of(Forest_Memory, shapes)))
+	data.ready = forest_load(f, layer, models, cmd, wanted, memory, address + gpu.Address(offset_of(Forest_Memory, shapes)), baked)
 	if data.ready == 0 { return }
-	f.drawn = true
+	layer.drawn = true
 
 	for r in ground.airports.runways {
-		FREE :: [2]f64{250, 50} // m, obstacle clearance beyond the ends and sides of the runway
 		if data.runway_count == MAX_RUNWAYS { break }
-		if linalg.distance(r.center, camera.position) > max(reach, TREE_SHADOW_DEPTH * 1.5) + r.shape.length { continue }
+		if linalg.distance(r.center, camera.position) > farthest + r.shape.length { continue }
 		memory.runways[data.runway_count] = {
 			center    = vec3_f32(r.center - camera.position),
 			along     = vec3_f32(r.shape.along),
 			across    = vec3_f32(r.shape.across),
-			half_size = {f32(r.shape.length / 2 + FREE.x), f32(r.shape.half_width + FREE.y)},
+			half_size = {f32(r.shape.length / 2 + options.runway.x), f32(r.shape.half_width + options.runway.y)},
 		}
 		data.runway_count += 1
 	}
@@ -426,16 +539,15 @@ forests_update :: proc(
 	data.shapes      = address + gpu.Address(offset_of(Forest_Memory, shapes))
 	data.drafts      = address + gpu.Address(offset_of(Forest_Memory, drafts))
 	data.draft_lists = address + gpu.Address(offset_of(Forest_Memory, draft_lists))
-	data.trees       = gpu.buffer_address(f.device, f.trees)
-	data.lights      = gpu.buffer_address(f.device, f.lights)
-	data.counts      = gpu.buffer_address(f.device, f.counts)
-	data.commands    = gpu.buffer_address(f.device, f.commands)
-	for d, i in FOREST_VERSIONS { data.versions[i] = f32(d * reach / FOREST_REACH) }
-	data.all     = f32(FOREST_ALL * reach / FOREST_REACH)
+	data.trees       = gpu.buffer_address(f.device, layer.trees)
+	data.lights      = gpu.buffer_address(f.device, layer.lights)
+	data.counts      = gpu.buffer_address(f.device, layer.counts)
+	data.commands    = gpu.buffer_address(f.device, layer.commands)
+	for d, i in options.versions { data.versions[i] = f32(d * scale) }
+	data.all     = f32(options.all * scale)
 	first := 0
 	for &list, i in data.lists {
-		most := MOST_SHADOWS
-		capacity := MOST_NEAR if i < IMPOSTORS else MOST_IMPOSTORS if i == IMPOSTORS else most[i - SHADOWS]
+		capacity := MOST_NEAR if i < IMPOSTORS else options.impostors if i == IMPOSTORS else options.shadows[i - SHADOWS]
 		list   = {u32(first), u32(capacity)}
 		first += capacity
 	}
@@ -447,7 +559,7 @@ forests_update :: proc(
 		data.command_count += 1
 	}
 	for list in IMPOSTORS..<LISTS { add(memory, &data, list, 0, 6) }
-	for kind, k in f.kinds {
+	for kind, k in layer.kinds {
 		if !kind.drawn { continue }
 		model := models.list[kind.model]
 		for v in 0..<VERSIONS {
@@ -461,7 +573,7 @@ forests_update :: proc(
 	gpu.cmd_dispatch(cmd, 1)
 	gpu.cmd_set_pipeline(cmd, f.place_pipeline)
 	gpu.cmd_push_constants(cmd, &constants)
-	gpu.cmd_dispatch(cmd, {GROUPS, blocks, 1})
+	gpu.cmd_dispatch(cmd, {across * across, blocks, 1})
 	gpu.cmd_set_pipeline(cmd, f.finish_pipeline)
 	gpu.cmd_push_constants(cmd, &constants)
 	gpu.cmd_dispatch(cmd, {(int(data.command_count) + 63) / 64, 1, 1})
@@ -469,21 +581,27 @@ forests_update :: proc(
 
 // Renders to one of the cascades of near_shadows.odin.
 forests_draw_shadow :: proc(f: ^Forest_Renderer, cmd: ^gpu.Command_Buffer, frame, index: int) {
-	if !f.drawn { return }
-	constants := Forest_Constants{data = gpu.buffer_address(f.device, f.buffers[frame]), shadow = u32(index)}
-	gpu.cmd_set_pipeline(cmd, f.shadow_pipeline)
-	gpu.cmd_push_constants(cmd, &constants)
-	gpu.cmd_draw_indexed_indirect(cmd, f.square, f.commands, (1 + index) * size_of(gpu.Indirect_Draw))
+	for layer, size in f.layers {
+		if !layer.drawn || LAYERS[size].shadows[index] == 0 { continue }
+		constants := Forest_Constants{data = gpu.buffer_address(f.device, layer.buffers[frame]), shadow = u32(index)}
+		gpu.cmd_set_pipeline(cmd, f.shadow_pipeline)
+		gpu.cmd_push_constants(cmd, &constants)
+		gpu.cmd_draw_indexed_indirect(cmd, f.square, layer.commands, (1 + index) * size_of(gpu.Indirect_Draw))
+	}
 }
 
 forests_draw :: proc(f: ^Forest_Renderer, models: ^Models, cmd: ^gpu.Command_Buffer, frame: gpu.Address, index: int) {
-	if !f.drawn { return }
-	trees  := gpu.buffer_address(f.device, f.trees)
-	lights := gpu.buffer_address(f.device, f.lights)
+	for &layer in f.layers { if layer.drawn { layer_draw(f, &layer, models, cmd, frame, index) } }
+}
+
+@(private="file")
+layer_draw :: proc(f: ^Forest_Renderer, layer: ^Forest_Layer, models: ^Models, cmd: ^gpu.Command_Buffer, frame: gpu.Address, index: int) {
+	trees  := gpu.buffer_address(f.device, layer.trees)
+	lights := gpu.buffer_address(f.device, layer.lights)
 
 	gpu.cmd_set_pipeline(cmd, f.tree_pipeline)
 	command := LISTS - IMPOSTORS
-	for kind, k in f.kinds {
+	for kind, k in layer.kinds {
 		if !kind.drawn { continue }
 		model := models.list[kind.model]
 		constants := Model_Constants{
@@ -500,16 +618,16 @@ forests_draw :: proc(f: ^Forest_Renderer, models: ^Models, cmd: ^gpu.Command_Buf
 				constants.uv_low, constants.uv_size = part.uv_low, part.uv_size
 				constants.color, constants.normal, constants.cut = part_material(models, model, v, i)
 				gpu.cmd_push_constants(cmd, &constants)
-				gpu.cmd_draw_indexed_indirect(cmd, model.index_buffer, f.commands, command * size_of(gpu.Indirect_Draw))
+				gpu.cmd_draw_indexed_indirect(cmd, model.index_buffer, layer.commands, command * size_of(gpu.Indirect_Draw))
 				command += 1
 			}
 		}
 	}
 
-	constants := Forest_Constants{data = gpu.buffer_address(f.device, f.buffers[index]), shadow = 2}
+	constants := Forest_Constants{data = gpu.buffer_address(f.device, layer.buffers[index]), shadow = 2}
 	gpu.cmd_set_pipeline(cmd, f.impostor_pipeline)
 	gpu.cmd_push_constants(cmd, &constants)
-	gpu.cmd_draw_indexed_indirect(cmd, f.square, f.commands, 0)
+	gpu.cmd_draw_indexed_indirect(cmd, f.square, layer.commands, 0)
 }
 
 // Bakes the impostor atlas of a tree. Done once per model.

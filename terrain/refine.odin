@@ -130,18 +130,18 @@ refine_cover :: proc(from: ^Cover_Map, tile: Tile, corner: [2]f32, size: f32, co
 			t     := [2]f32{at.x - f32(cell.x), at.y - f32(cell.y)}
 			weights := [4]f32{(1 - t.x) * (1 - t.y), t.x * (1 - t.y), (1 - t.x) * t.y, t.x * t.y}
 
-			types: [4]Cover
-			for &type, i in types {
-				type = from[cover_index(
+			cells: [4]Cover_Cell
+			for &corner_cell, i in cells {
+				corner_cell = from[cover_index(
 					clamp(cell.x + i % 2, -COVER_BORDER, COVER_QUADS + COVER_BORDER),
 					clamp(cell.y + i / 2, -COVER_BORDER, COVER_QUADS + COVER_BORDER),
 				)]
 			}
 			best: f32
-			for type in types {
+			for c in cells {
 				total: f32
-				for other, i in types { if other == type { total += weights[i] } }
-				if total > best { best, cover[cover_index(x, y)] = total, type }
+				for other, i in cells { if other.type == c.type { total += weights[i] } }
+				if total > best { best, cover[cover_index(x, y)] = total, c }
 			}
 		}
 	}

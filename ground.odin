@@ -30,6 +30,7 @@ Ground :: struct {
 	files:    [dynamic]string, // file names, without region 0
 	sea:      []u8, // backing data of region 0 if there is no global file
 	airports: Airports,
+	props:    ^Prop_Catalogue, // for the loader threads
 	memory:   Tile_Memory, // GPU memory for roads and buildings
 
 	// Fixed-size tile cache with LRU eviction.

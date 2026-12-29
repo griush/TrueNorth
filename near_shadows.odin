@@ -99,13 +99,13 @@ near_shadows_reach :: proc(s: ^Near_Shadow_Maps, index: int, around: Sphere, dep
 	return abs(linalg.dot(from, s.right)) < size && abs(linalg.dot(from, s.up)) < size && abs(linalg.dot(from, s.sun)) < depth
 }
 
-// Call after `forests_update`. Returns the GPU address of a `Near_Shadows`.
+// Call after `forests_update` and `props_update`. Returns the GPU address of a `Near_Shadows`.
 near_shadows_draw :: proc(
-	s: ^Near_Shadow_Maps, forests: ^Forest_Renderer, buildings: ^Building_Renderer, windsocks: ^Windsock_Renderer,
+	s: ^Near_Shadow_Maps, forests: ^Forest_Renderer, buildings: ^Building_Renderer, props: ^Prop_Renderer, windsocks: ^Windsock_Renderer,
 	ground: ^Ground, frame: gpu.Frame, frame_address: gpu.Address, camera: Camera,
 ) -> gpu.Address {
 	cmd := frame.cmd
-	if !forests.drawn && !buildings.near && len(windsocks.near) == 0 {
+	if !forests.drawn && !buildings.near && !props.drawn && len(windsocks.near) == 0 {
 		s.constants.show = false // avoids the sampling cost
 		s.places = {}            // invalidated, as they are outdated when needed again
 	} else {
@@ -113,6 +113,7 @@ near_shadows_draw :: proc(
 			gpu.cmd_begin_rendering(cmd, NEAR_SHADOW_PIXELS, {}, gpu.Depth_Target{texture = s.maps[i], load_op = .Clear})
 			if i < TREE_SHADOWS { forests_draw_shadow(forests, cmd, frame.index, i) }
 			buildings_draw_shadow(buildings, s, ground, cmd, frame_address, camera, i)
+			if i < PROP_SHADOWS { props_draw_shadow(props, cmd, frame.index, i) }
 			if i == 0 { windsocks_draw_shadow(windsocks, s, cmd, frame_address, camera, i) } // the other cascades lack the resolution
 			gpu.cmd_end_rendering(cmd)
 		}

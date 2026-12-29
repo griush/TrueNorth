@@ -5,6 +5,7 @@ import "core:math"
 import "core:math/linalg"
 import "core:mem"
 import "core:mem/virtual"
+import "core:os"
 import "core:strings"
 
 /*
@@ -36,9 +37,27 @@ Import_Options :: struct {
 	scale:         f32, // for files with units other than meters
 	name:          string, // overrides the name in the file
 	author:        string, // overrides the author and license in the file
+	nodes:         []string, // names of the root nodes to import, or empty for all
+	low:           bool, // foliage that starts at the ground, as opposed to the crown of a tree. Affects the shading.
+	assemblies:    []Assembly, // builds these models out of nodes of the file, in place of its own
+	opaque:        bool, // omits parts with transparent materials, such as grilles
+	finest:        f32, // m, omits smaller details of solid models. After scaling.
+	opacity:       string, // path of a separate opacity map for the materials with alpha, for files with JPEG textures
 }
 
-// Triangle budget per LOD.
+Assembly :: struct {
+	name:  string,
+	parts: []Placed_Node,
+}
+
+// A copy of a node of the file. Both apply before the scale.
+Placed_Node :: struct {
+	node:   string,
+	at:     [3]f32,
+	turned: matrix[3, 3]f32,
+}
+
+// Triangle budget per LOD, for foliage. Solid models have continuous LOD, see clusters.odin.
 Detail :: struct { leaves, solid: int }
 
 IMPORT_NORMAL :: Import_Options{
@@ -52,6 +71,26 @@ IMPORT_NORMAL :: Import_Options{
 _add_gltf :: proc(b: ^Builder, path, tags: string, options: Import_Options) -> (problem: Problem) {
 	source := _gltf_open(path) or_return
 	models := _gltf_models(source) or_return
+	if len(options.nodes) > 0 {
+		kept := make([]Source_Model, len(options.nodes))
+		search: for name, i in options.nodes {
+			for model in models {
+				if model.name != name { continue }
+				kept[i] = model
+				continue search
+			}
+			return fmt.aprintf("it contains no root node with the name %q", name)
+		}
+		models = kept
+	}
+	if len(options.assemblies) > 0 { models = _assemble(models, options) or_return }
+	if options.opaque {
+		for &model in models {
+			kept := make([dynamic]Piece)
+			for piece in model.pieces { if !_has_holes(source.materials[piece.material]) { append(&kept, piece) } }
+			model.pieces = kept[:]
+		}
+	}
 	extras := source.asset.extras
 	notice := options.author
 	if notice == "" { notice = source.asset.copyright }
@@ -75,10 +114,35 @@ _add_gltf :: proc(b: ^Builder, path, tags: string, options: Import_Options) -> (
 		}
 	}
 	for model in models {
-		data := _model_make(model, source, materials, options)
+		is_solid := true
+		for piece in model.pieces { is_solid &&= !_has_holes(source.materials[piece.material]) }
+		data := _solid_model_make(model, materials, options) if is_solid else _model_make(model, source, materials, options)
 		if _, err := builder_add(b, .Model, model.name, notice, data, 16, tags); err != nil { return fmt.aprintf("cannot add the model: %v", err) }
 	}
 	return nil
+}
+
+@(private="file")
+_assemble :: proc(models: []Source_Model, options: Import_Options) -> (result: []Source_Model, problem: Problem) {
+	result = make([]Source_Model, len(options.assemblies))
+	for assembly, a in options.assemblies {
+		pieces := make([dynamic]Piece)
+		search: for part in assembly.parts {
+			for model in models {
+				if model.name != part.node { continue }
+				for from in model.pieces {
+					piece := Piece{from.material, make([][3]f32, len(from.points)), make([]Corner, len(from.corners))}
+					for &p, i in piece.points  { p = part.turned * from.points[i] + part.at }
+					for &c, i in piece.corners { c = from.corners[i]; c.normal = part.turned * c.normal }
+					append(&pieces, piece)
+				}
+				continue search
+			}
+			return nil, fmt.aprintf("it contains no root node with the name %q", part.node)
+		}
+		result[a] = {assembly.name, pieces[:]}
+	}
+	return result, nil
 }
 
 @(private="file")
@@ -99,6 +163,13 @@ _add_gltf_material :: proc(b: ^Builder, source: Gltf_Source, index: int, notice:
 	color := Image{4, make([][4]f32, 16)} // white, for untextured materials
 	for &p in color.pixels { p = 1 }
 	if texture, has_image := from.pbrMetallicRoughness.baseColorTexture.?; has_image { color = _gltf_image(source, texture) or_return }
+	if holes && options.opacity != "" {
+		bytes, read_err := os.read_entire_file(options.opacity, context.allocator)
+		if read_err != nil { return 0, fmt.aprintf("cannot read %s: %v", options.opacity, read_err) }
+		opacity := _image_decode(bytes, options.opacity) or_return
+		if opacity.size != color.size { return 0, fmt.aprintf("the size of the opacity map %s differs from the texture", options.opacity) }
+		for &p, i in color.pixels { p.a = opacity.pixels[i].r }
+	}
 	factor := from.pbrMetallicRoughness.baseColorFactor.? or_else 1
 	alpha: f32
 	for &p in color.pixels {
@@ -327,7 +398,9 @@ _model_make :: proc(model: Source_Model, source: Gltf_Source, materials: map[int
 	header := Model_Header{low = everything.low, size = linalg.max(everything.high - everything.low, [3]f32{1e-3, 1e-3, 1e-3})}
 	if total[1] == 0 { crown = everything }
 	center := (crown.low + crown.high) / 2
+	if options.low { center.z = crown.low.z }
 	radius := linalg.max((crown.high - crown.low) / 2, [3]f32{1e-3, 1e-3, 1e-3})
+	if options.low { radius.z *= 2 }
 
 	vertices := make([dynamic]Vertex)
 	indices  := make([dynamic]u32)
@@ -364,7 +437,9 @@ _model_make :: proc(model: Source_Model, source: Gltf_Source, materials: map[int
 				normal      := c.normal / max(linalg.length(c.normal), 1e-9)
 				if leaves {
 					// Per-leaf normals cause noisy shading. They are replaced by the normals of the crown's enclosing shape.
-					normal = from_center / max(away, 1e-6) + normal * 0.35 + {0, 0, 0.25}
+					// Low plants have few leaves, which remain distinguishable, so more of their own orientation is preserved, for the visible side from above.
+					own   := normal * (0.35 if !options.low else 0.9 if normal.z >= 0 else -0.9)
+					normal = from_center / max(away, 1e-6) + own + {0, 0, 0.25}
 				}
 				if linalg.length(normal) < 1e-6 { normal = {0, 0, 1} }
 
@@ -388,10 +463,10 @@ _model_make :: proc(model: Source_Model, source: Gltf_Source, materials: map[int
 			versions[len(versions) - 1].part_count += 1
 		}
 	}
-	return _model_bytes(header, vertices[:], indices[:], versions[:], parts[:], context.allocator)
+	return _model_bytes(header, vertices[:], indices[:], versions[:], parts[:], nil, nil, context.allocator)
 }
 
-@(private="file")
+@(private)
 fraction :: proc(n: f32) -> u16 { return u16(clamp(n, 0, 1) * 65535 + 0.5) }
 
 // Octahedral normal encoding. Decoded by `unfold` in model.slang.

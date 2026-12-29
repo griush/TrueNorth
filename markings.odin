@@ -10,7 +10,7 @@ import "forge:gpu"
 import "roads"
 
 /*
-Taxiway and apron markings. Rendered by shaders/common/markings.slang with the same technique as roads: a list of arcs and lines, with a uniform
+Taxiway, apron and parking markings. Rendered by shaders/common/markings.slang with the same technique as roads: a list of arcs and lines, with a uniform
 grid for spatial lookup.
 */
 Marking_Kind :: enum u32 {
@@ -20,6 +20,7 @@ Marking_Kind :: enum u32 {
 	Hold_Intermediate,
 	Stop, // nose wheel stop position
 	Text,
+	Spaces, // row of parking spaces, see parking.odin
 }
 
 Marking :: struct {
@@ -34,7 +35,7 @@ Flat_Marking :: struct {
 	from, to: [2]f64,
 	bend:     f64,
 	kind:     Marking_Kind,
-	text:     [2]u32,
+	text:     [2]u32, // for spaces: depth along the row as f32, and their count with the use << 16. `bend` is the depth across.
 }
 
 // Must match shaders/common/markings.slang. Markings_Grid is followed by its markings, and then by its lists.
@@ -139,14 +140,16 @@ markings_grid_make :: proc(all: []Flat_Marking, to_square: matrix[2, 2]f64, size
 		list[i] = {linalg.array_cast(m.from, f32), linalg.array_cast(m.to, f32), f32(m.bend), m.kind, m.text}
 		// Includes the black outline, and symbols extending up to 2.5 m ahead of the segment.
 		reach := (0.3 if m.kind == .Line else 3)
+		bend  := m.bend
+		if m.kind == .Spaces { reach, bend = m.bend + abs(f64(transmute(f32)m.text[0])) + 0.1, 0 }
 		from, to := to_square * m.from, to_square * m.to
-		around := (reach + abs(m.bend) * linalg.distance(m.from, m.to) / 2) / size * 1.1 + 0.01
+		around := (reach + abs(bend) * linalg.distance(m.from, m.to) / 2) / size * 1.1 + 0.01
 		low    := linalg.min(from, to) - around
 		high   := linalg.max(from, to) + around
 		for y in max(int(math.floor(low.y)), 0)..=min(int(math.floor(high.y)), ROAD_GRID - 1) {
 			for x in max(int(math.floor(low.x)), 0)..=min(int(math.floor(high.x)), ROAD_GRID - 1) {
 				center := from_square * ([2]f64{f64(x), f64(y)} + 0.5)
-				if roads.arc_distance({m.from, m.to, m.bend}, center) > reach + size * 0.75 { continue }
+				if roads.arc_distance({m.from, m.to, bend}, center) > reach + size * 0.75 { continue }
 				append(&entries, Grid_Entry{u32(y * ROAD_GRID + x), u16(i)})
 			}
 		}
