@@ -1,4 +1,4 @@
-package fsim
+package truenorth
 
 import "asset_manager"
 import "base:runtime"

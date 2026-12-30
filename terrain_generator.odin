@@ -1,4 +1,4 @@
-package fsim
+package truenorth
 
 import "base:runtime"
 import "core:fmt"
@@ -16,7 +16,7 @@ import "terrain"
 import mu "vendor:microui"
 
 /*
-Terrain generation from the F2 panel. Runs `fsim terrain` as a child process, for memory isolation (several GB) and for cancellation at any point. A
+Terrain generation from the F2 panel. Runs `truenorth terrain` as a child process, for memory isolation (several GB) and for cancellation at any point. A
 reader thread captures its output for the panel. On completion, the terrain is reloaded.
 */
 Terrain_Generator :: struct {

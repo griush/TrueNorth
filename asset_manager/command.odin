@@ -10,24 +10,24 @@ import "../folders"
 
 USAGE :: `Manages the assets from the essentials repository in the data directory. Equivalent to the Asset Manager (F8).
 
-	fsim assets
+	truenorth assets
 		Lists all assets and their status.
 
-	fsim assets install <file>...
+	truenorth assets install <file>...
 		Installs assets, overwriting local modifications. <file> is a path such as sky/stars.bin, or a file name such as stars.bin.
 		"all" installs every missing asset.
 
-	fsim assets update
+	truenorth assets update
 		Updates all outdated assets. Locally modified files are skipped.
 
-	fsim assets remove <file>...
+	truenorth assets remove <file>...
 		Removes assets from the data directory.
 
-	fsim assets index
-		Regenerates index.txt of the essentials repository. FSIM_ESSENTIALS must be set to a checkout.
+	truenorth assets index
+		Regenerates index.txt of the essentials repository. TRUENORTH_ESSENTIALS must be set to a checkout.
 `
 
-// `args` are the arguments after `fsim assets`.
+// `args` are the arguments after `truenorth assets`.
 command :: proc(args: []string) -> (ok: bool) {
 	subcommand := args[0] if len(args) > 0 else "list"
 	valid: bool
@@ -66,7 +66,7 @@ run :: proc(subcommand: string, names: []string) -> Problem {
 		wanted := State.Outdated if subcommand == "update" else .Missing
 		for e in list.entries {
 			if e.state == wanted { append(&paths, e.path) }
-			if e.state == .Changed && subcommand == "update" { fmt.printfln("Skipped %s: modified locally. To overwrite it: fsim assets install %s", e.path, e.path) }
+			if e.state == .Changed && subcommand == "update" { fmt.printfln("Skipped %s: modified locally. To overwrite it: truenorth assets install %s", e.path, e.path) }
 		}
 	} else {
 		each: for name in names {

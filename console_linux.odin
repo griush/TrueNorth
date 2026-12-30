@@ -1,4 +1,4 @@
-package fsim
+package truenorth
 
 console_attach :: proc() {}
 

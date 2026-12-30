@@ -1,4 +1,4 @@
-# fsim
+# TrueNorth
 
 An open source flight simulator for Linux and Windows, written in Odin.
 
@@ -10,7 +10,7 @@ The engine, [Forge](https://github.com/griush/forge), is a git submodule in `for
 git submodule update --init   # after cloning, and after pulling submodule updates
 ```
 
-Global terrain, celestial data, 3D models and input device profiles are in a separate repository, [essentials](https://github.com/griush/essentials), and are installed at runtime with the Asset Manager (F8) or `fsim assets install all`. They are optional. Without them, the planet is rendered as sea only, without stars, and joysticks and gamepads have no default bindings.
+Global terrain, celestial data, 3D models and input device profiles are in a separate repository, [essentials](https://github.com/griush/essentials), and are installed at runtime with the Asset Manager (F8) or `truenorth assets install all`. They are optional. Without them, the planet is rendered as sea only, without stars, and joysticks and gamepads have no default bindings.
 
 ## Building
 
@@ -23,10 +23,10 @@ Global terrain, celestial data, 3D models and input device profiles are in a sep
 To create a distribution, without assets:
 
 ```sh
-./build.sh bundle    # in build/fsim
+./build.sh bundle    # in build/truenorth
 ```
 
-Installation on Linux includes a desktop entry. The default `PREFIX` is `~/.local`. To run a bundle without installation, set `FSIM_DATA` to its directory.
+Installation on Linux includes a desktop entry. The default `PREFIX` is `~/.local`. To run a bundle without installation, set `TRUENORTH_DATA` to its directory.
 
 ```sh
 ./build.sh install
@@ -38,29 +38,29 @@ On Windows, `build.bat` accepts the same arguments, except for `install` and `un
 ## Command line
 
 ```sh
-fsim                  # start the simulator
-fsim terrain ...      # generate detailed terrain, see below
-fsim assets ...       # manage assets, see below
-fsim help
+truenorth                  # start the simulator
+truenorth terrain ...      # generate detailed terrain, see below
+truenorth assets ...       # manage assets, see below
+truenorth help
 ```
 
-The development executable is `build/fsim-dev`.
+The development executable is `build/truenorth-dev`.
 
 ## Data directory
 
-`data/` is not part of the repository. It is optional: without it, no assets are loaded, and the Asset Manager (F8) creates it on installation, on Linux in `~/.local/share/fsim`. It is resolved in this order:
+`data/` is not part of the repository. It is optional: without it, no assets are loaded, and the Asset Manager (F8) creates it on installation, on Linux in `~/.local/share/truenorth`. It is resolved in this order:
 
-1. `$FSIM_DATA/data`. If `FSIM_DATA` is set, no other location is searched. `./build.sh run` sets it to the source directory.
-2. On Windows, `data` next to the executable. On Linux, `~/.local/share/fsim/data`, `/usr/local/share/fsim/data` and `/usr/share/fsim/data`.
+1. `$TRUENORTH_DATA/data`. If `TRUENORTH_DATA` is set, no other location is searched. `./build.sh run` sets it to the source directory.
+2. On Windows, `data` next to the executable. On Linux, `~/.local/share/truenorth/data`, `/usr/local/share/truenorth/data` and `/usr/share/truenorth/data`.
 
 Contents:
 
-- `data/devices`: default input bindings of joysticks and gamepads. Each device is a separate asset. Those of the keyboard are embedded in the executable, from `keyboard.ini`. Bindings saved in the simulator are written to `~/.config/fsim/devices` (`data/settings/devices` on Windows), and take precedence.
-- `data/packs`: ground materials and 3D models with their textures. All `.pack` files are loaded. `default.pack` is overwritten by updates, so custom models should use a separate pack. Packs can be inspected and edited with F7, including glTF import. Imported models without foliage get continuous LOD, computed on import. If `FSIM_ESSENTIALS` is set, changes are also written to that checkout.
+- `data/devices`: default input bindings of joysticks and gamepads. Each device is a separate asset. Those of the keyboard are embedded in the executable, from `keyboard.ini`. Bindings saved in the simulator are written to `~/.config/truenorth/devices` (`data/settings/devices` on Windows), and take precedence.
+- `data/packs`: ground materials and 3D models with their textures. All `.pack` files are loaded. `default.pack` is overwritten by updates, so custom models should use a separate pack. Packs can be inspected and edited with F7, including glTF import. Imported models without foliage get continuous LOD, computed on import. If `TRUENORTH_ESSENTIALS` is set, changes are also written to that checkout.
 - `data/earth` and `data/sky`: global terrain, airport database, vegetation zones, star catalogue and lunar map.
 - `data/index.txt`: installed asset versions, used by the Asset Manager.
-- `data/terrain`: detailed terrain regions, see below. On Linux, `~/.local/share/fsim/terrain` is also searched, and is the output directory of installed builds.
-- `data/cache`: download cache of the terrain generator (`~/.cache/fsim` for installed builds). It can be deleted safely.
+- `data/terrain`: detailed terrain regions, see below. On Linux, `~/.local/share/truenorth/terrain` is also searched, and is the output directory of installed builds.
+- `data/cache`: download cache of the terrain generator (`~/.cache/truenorth` for installed builds). It can be deleted safely.
 
 ## Assets
 
@@ -69,19 +69,19 @@ The Asset Manager (F8) installs and updates the files of [essentials](https://gi
 The same functionality is available on the command line:
 
 ```sh
-fsim assets                       # list assets and their status
-fsim assets install stars.bin     # or: install all
-fsim assets update
-fsim assets remove stars.bin
+truenorth assets                       # list assets and their status
+truenorth assets install stars.bin     # or: install all
+truenorth assets update
+truenorth assets remove stars.bin
 ```
 
-`FSIM_ASSETS_URL` overrides the source, for example with a local mirror (`file:///...`).
+`TRUENORTH_ASSETS_URL` overrides the source, for example with a local mirror (`file:///...`).
 
-To modify the essentials, clone the repository separately (requires [Git LFS](https://git-lfs.com)), and set `FSIM_ESSENTIALS` to its path. The model editor (F7), the generators of global data and `fsim assets index` write to this checkout. To install from it:
+To modify the essentials, clone the repository separately (requires [Git LFS](https://git-lfs.com)), and set `TRUENORTH_ESSENTIALS` to its path. The model editor (F7), the generators of global data and `truenorth assets index` write to this checkout. To install from it:
 
 ```sh
-export FSIM_ESSENTIALS=/path/to/essentials
-FSIM_ASSETS_URL="file://$FSIM_ESSENTIALS" ./build.sh run
+export TRUENORTH_ESSENTIALS=/path/to/essentials
+TRUENORTH_ASSETS_URL="file://$TRUENORTH_ESSENTIALS" ./build.sh run
 ```
 
 ## Terrain
@@ -89,11 +89,11 @@ FSIM_ASSETS_URL="file://$FSIM_ESSENTIALS" ./build.sh run
 Detailed terrain is generated per region, and requires `curl`. In the simulator, use "Terrain generation" in the World panel (F2). It runs in the background, and the result is loaded on completion. On the command line, for Catalonia:
 
 ```sh
-export FSIM_DATA="$PWD"  # use the data directory of the repository. On Windows: set FSIM_DATA=%cd%
-fsim terrain 40.5 0.15 42.9 3.35 catalonia.terrain   # south west north east, in degrees
-fsim terrain info catalonia.terrain
-fsim terrain check catalonia.terrain    # check for OpenStreetMap changes since generation
-fsim terrain update catalonia.terrain   # regenerate if there are changes, or if the format version is outdated
+export TRUENORTH_DATA="$PWD"  # use the data directory of the repository. On Windows: set TRUENORTH_DATA=%cd%
+truenorth terrain 40.5 0.15 42.9 3.35 catalonia.terrain   # south west north east, in degrees
+truenorth terrain info catalonia.terrain
+truenorth terrain check catalonia.terrain    # check for OpenStreetMap changes since generation
+truenorth terrain update catalonia.terrain   # regenerate if there are changes, or if the format version is outdated
 ```
 
 The requested area is covered entirely at full detail. An additional margin of 10 km on each side is used for the transition to the global terrain. Airports within the margin are not detailed, and are listed in the log. Files generated before the margin was introduced don't include it, and `update` preserves their extent, so they must be generated again with the first command.
@@ -116,7 +116,7 @@ Generating Catalonia requires about 3 GB of downloads, of which 1.2 GB are satel
 
 OpenStreetMap data is © OpenStreetMap contributors, under the Open Database License. The license also applies to the coastlines, airports, roads, buildings and parking lots in distributed `.terrain` files.
 
-The global data sets are included in the essentials. With `FSIM_ESSENTIALS` set, they are regenerated with `fsim terrain world` (requires `unzip`), `lights` and `airports`, and the ground materials, low vegetation and roof equipment in `default.pack` with `fsim terrain materials`, `plants` and `props`.
+The global data sets are included in the essentials. With `TRUENORTH_ESSENTIALS` set, they are regenerated with `truenorth terrain world` (requires `unzip`), `lights` and `airports`, and the ground materials, low vegetation and roof equipment in `default.pack` with `truenorth terrain materials`, `plants` and `props`.
 
 ### Buildings
 

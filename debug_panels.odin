@@ -1,4 +1,4 @@
-package fsim
+package truenorth
 
 import "airports"
 import "astronomy"

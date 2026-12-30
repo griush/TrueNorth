@@ -13,10 +13,10 @@ import "core:os"
 import "core:strings"
 
 // Parent directory of data/. If set, there is no fallback.
-VARIABLE :: "FSIM_DATA"
+VARIABLE :: "TRUENORTH_DATA"
 
 // Development only: a git checkout of the essentials repository.
-ESSENTIALS_VARIABLE :: "FSIM_ESSENTIALS"
+ESSENTIALS_VARIABLE :: "TRUENORTH_ESSENTIALS"
 
 // The existing data directory. It is optional: without it, only embedded defaults are used.
 data :: proc() -> (folder: string, ok: bool) {
@@ -36,7 +36,7 @@ data_new :: proc() -> (folder: string, ok: bool) {
 			root, err = os.get_executable_directory(context.temp_allocator)
 		} else {
 			root, err = os.user_home_dir(context.temp_allocator)
-			root = fmt.tprintf("%s/.local/share/fsim", root)
+			root = fmt.tprintf("%s/.local/share/truenorth", root)
 		}
 		if err != nil { return "", false }
 	}
@@ -51,8 +51,8 @@ places :: proc() -> []string {
 		if folder, err := os.get_executable_directory(context.temp_allocator); err == nil { append(&found, folder) }
 	} else {
 		// Installation by `build.sh install`, for each supported PREFIX.
-		if home, err := os.user_home_dir(context.temp_allocator); err == nil { append(&found, fmt.tprintf("%s/.local/share/fsim", home)) }
-		append(&found, "/usr/local/share/fsim", "/usr/share/fsim")
+		if home, err := os.user_home_dir(context.temp_allocator); err == nil { append(&found, fmt.tprintf("%s/.local/share/truenorth", home)) }
+		append(&found, "/usr/local/share/truenorth", "/usr/share/truenorth")
 	}
 	return found[:]
 }
@@ -77,14 +77,14 @@ data_in :: proc(roots: []string) -> (folder: string, ok: bool) {
 	return "", false
 }
 
-// ~/.config/fsim on Linux. On Windows, all files are stored in the game directory.
+// ~/.config/truenorth on Linux. On Windows, all files are stored in the game directory.
 settings :: proc() -> (folder: string, ok: bool) {
 	when ODIN_OS == .Windows {
 		folder = data_new() or_return
 		return fmt.tprintf("%s/settings", folder), true
 	} else {
 		config, err := os.user_config_dir(context.temp_allocator)
-		return fmt.tprintf("%s/fsim", config), err == nil
+		return fmt.tprintf("%s/truenorth", config), err == nil
 	}
 }
 
@@ -94,7 +94,7 @@ terrain_new :: proc() -> (folder: string, ok: bool) {
 	when ODIN_OS != .Windows {
 		if installed() {
 			user, err := os.user_data_dir(context.temp_allocator)
-			return fmt.tprintf("%s/fsim/terrain", user), err == nil
+			return fmt.tprintf("%s/truenorth/terrain", user), err == nil
 		}
 	}
 	return fmt.tprintf("%s/terrain", folder), true
@@ -106,7 +106,7 @@ cache :: proc() -> (folder: string, ok: bool) {
 	when ODIN_OS != .Windows {
 		if installed() {
 			user, err := os.user_cache_dir(context.temp_allocator)
-			return fmt.tprintf("%s/fsim", user), err == nil
+			return fmt.tprintf("%s/truenorth", user), err == nil
 		}
 	}
 	return fmt.tprintf("%s/cache", folder), true
@@ -133,8 +133,8 @@ terrain :: proc() -> []string {
 	found := make([dynamic]string, context.temp_allocator)
 	if folder, ok := data(); ok { append(&found, fmt.tprintf("%s/terrain", folder)) }
 	when ODIN_OS != .Windows {
-		// ~/.local/share/fsim/terrain, as the installation directory isn't writable by the user.
-		if folder, err := os.user_data_dir(context.temp_allocator); err == nil { append(&found, fmt.tprintf("%s/fsim/terrain", folder)) }
+		// ~/.local/share/truenorth/terrain, as the installation directory isn't writable by the user.
+		if folder, err := os.user_data_dir(context.temp_allocator); err == nil { append(&found, fmt.tprintf("%s/truenorth/terrain", folder)) }
 	}
 	return found[:]
 }

@@ -4,8 +4,8 @@ import "core:fmt"
 import "core:os"
 
 /*
-For data directories owned by root, such as /usr/local/share/fsim. Authentication is handled by polkit, with a desktop dialog or in the terminal.
-Only `cp` and `rm` are run with elevated privileges, never fsim itself.
+For data directories owned by root, such as /usr/local/share/truenorth. Authentication is handled by polkit, with a desktop dialog or in the terminal.
+Only `cp` and `rm` are run with elevated privileges, never the game itself.
 */
 @(require_results)
 install_as_system :: proc(staged, data: string) -> Problem {

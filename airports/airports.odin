@@ -1,5 +1,5 @@
 /*
-Airports and runways. Shared by the game and the generator (generator/, `fsim terrain`).
+Airports and runways. Shared by the game and the generator (generator/, `truenorth terrain`).
 
 Text format, one record per line with tab-separated values. Records belong to the preceding airport or runway:
 

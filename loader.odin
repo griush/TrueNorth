@@ -1,4 +1,4 @@
-package fsim
+package truenorth
 
 import "base:intrinsics"
 import "core:slice"

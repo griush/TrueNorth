@@ -107,7 +107,7 @@ test_copy :: proc(t: ^testing.T) {
 	testing.expect_value(t, add_err, nil)
 	testing.expect(t, added not_in old.by_id)
 
-	path := temporary_path(t, "fsim-*.pack")
+	path := temporary_path(t, "truenorth-*.pack")
 	defer os.remove(path)
 	testing.expect_value(t, builder_write(&b, path), nil)
 	copied, copy_err := open(path)
@@ -135,7 +135,7 @@ test_copy :: proc(t: ^testing.T) {
 test_broken_gltf :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	try :: proc(t: ^testing.T, content, expected: string, loc := #caller_location) {
-		path := temporary_path(t, "fsim-*.gltf")
+		path := temporary_path(t, "truenorth-*.gltf")
 		defer os.remove(path)
 		_ = os.write_entire_file(path, content)
 		b := builder_create()
@@ -172,7 +172,7 @@ test_add_and_remove :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	POINTS := [?][3]f32{{0, 2, 0}, {-1, 0, 1}, {1, 0, 1}, {0, 2, 0}, {1, 0, 1}, {0, 0, -1}, {0, 2, 0}, {0, 0, -1}, {-1, 0, 1}} // y is up
 	gltf :: proc(t: ^testing.T, points: [][3]f32, green: string, asset: string) -> string {
-		path := temporary_path(t, "fsim-*.gltf")
+		path := temporary_path(t, "truenorth-*.gltf")
 		data, _ := base64.encode(slice.to_bytes(points), allocator = context.temp_allocator)
 		content := strings.concatenate({`{"asset": `, asset, `, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0, "name": "Pyramid"}],`,
 			`"materials": [{"name": "Material", "pbrMetallicRoughness": {"baseColorFactor": [0.1, `, green, `, 0.1, 1]}}],`,
@@ -199,7 +199,7 @@ test_add_and_remove :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(b.entries), 7)
 	testing.expect(t, add_gltf(&b, nobody, "", options) != nil, "no author")
 
-	path := temporary_path(t, "fsim-*.pack")
+	path := temporary_path(t, "truenorth-*.pack")
 	defer os.remove(path)
 	testing.expect_value(t, builder_write(&b, path), nil)
 	pack, err := open(path)
@@ -273,7 +273,7 @@ test_broken :: proc(t: ^testing.T) {
 	defer delete(bytes)
 
 	try :: proc(t: ^testing.T, bytes: []u8, loc := #caller_location) -> Error {
-		path := temporary_path(t, "fsim-*.pack")
+		path := temporary_path(t, "truenorth-*.pack")
 		defer os.remove(path)
 		testing.expect_value(t, os.write_entire_file(path, bytes), nil, loc)
 		pack, err := open(path)

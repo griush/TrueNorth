@@ -2,7 +2,7 @@
 rem Windows counterpart of build.sh, see there for the options.
 rem Usage: build.bat [release] [run]
 rem        build.bat test
-rem        build.bat bundle             (portable distribution in build\fsim\)
+rem        build.bat bundle             (portable distribution in build\truenorth\)
 setlocal
 cd /d "%~dp0"
 if not exist build\shaders mkdir build\shaders
@@ -34,11 +34,11 @@ goto next
 
 :build
 if not exist data\terrain mkdir data\terrain
-call :build_game build/fsim-dev.exe || exit /b 1
+call :build_game build/truenorth-dev.exe || exit /b 1
 if not defined run exit /b
 rem Use the data directory of the repository. setlocal limits this to the child process.
-set "FSIM_DATA=%cd%"
-build\fsim-dev.exe
+set "TRUENORTH_DATA=%cd%"
+build\truenorth-dev.exe
 exit /b
 
 :bundle
@@ -47,15 +47,14 @@ if not "%~2"=="" (
 	exit /b 1
 )
 rem Preserves data, which contains installed assets, terrain and settings.
-if exist build\fsim\fsim.exe del build\fsim\fsim.exe
-if exist build\fsim\terrain.exe del build\fsim\terrain.exe
-if not exist build\fsim mkdir build\fsim
-copy /y README.md build\fsim >nul || exit /b 1
+if exist build\truenorth\truenorth.exe del build\truenorth\truenorth.exe
+if not exist build\truenorth mkdir build\truenorth
+copy /y README.md build\truenorth >nul || exit /b 1
 rem The windows subsystem prevents a console window.
 set flags=-o:speed -define:BUNDLE=true -subsystem:windows
-call :build_game build/fsim/fsim.exe || exit /b 1
-echo Bundle created in build\fsim
-if exist build\fsim\data echo build\fsim\data contains installed assets and user data. Remove it before distribution.
+call :build_game build/truenorth/truenorth.exe || exit /b 1
+echo Bundle created in build\truenorth
+if exist build\truenorth\data echo build\truenorth\data contains installed assets and user data. Remove it before distribution.
 exit /b 0
 
 rem Builds the executable %1 with %flags%. The flags are not passed as an argument, as cmd splits -define:BUNDLE=true at the =.

@@ -1,4 +1,4 @@
-package fsim
+package truenorth
 
 import "astronomy"
 import "core:fmt"

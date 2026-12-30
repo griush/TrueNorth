@@ -10,9 +10,9 @@ import "core:sync"
 import "core:time"
 import "../folders"
 
-// This endpoint resolves Git LFS objects. FSIM_ASSETS_URL overrides it, for mirrors and tests.
+// This endpoint resolves Git LFS objects. TRUENORTH_ASSETS_URL overrides it, for mirrors and tests.
 SERVER   :: "https://github.com/griush/essentials/raw/main"
-VARIABLE :: "FSIM_ASSETS_URL"
+VARIABLE :: "TRUENORTH_ASSETS_URL"
 
 State :: enum {
 	Missing,  // not installed
@@ -64,7 +64,7 @@ compare :: proc(text, data: string) -> (list: List, problem: Problem) {
 	defer if problem != nil { list_destroy(&list) }
 	allocator := virtual.arena_allocator(&list.arena)
 	assets, wrong_line := index_parse(strings.clone(text, allocator), allocator)
-	if wrong_line != 0 { return list, fmt.tprintf("syntax error in the index of essentials, line %d. This version of fsim may be outdated", wrong_line) }
+	if wrong_line != 0 { return list, fmt.tprintf("syntax error in the index of essentials, line %d. This version of TrueNorth may be outdated", wrong_line) }
 	here := installed(data, allocator)
 
 	entries := make([dynamic]Entry, allocator)
@@ -174,7 +174,7 @@ remove :: proc(data: string, paths: []string) -> Problem {
 // Tests for write permission.
 @(require_results)
 can_write :: proc(data: string) -> bool {
-	path := fmt.tprintf("%s/.fsim-can-write", data)
+	path := fmt.tprintf("%s/.truenorth-can-write", data)
 	file, err := os.create(path)
 	if err != nil { return false }
 	os.close(file)
@@ -191,7 +191,7 @@ staging_folder :: proc(data: string) -> (folder: string, problem: Problem) {
 	} else {
 		user, err := os.user_cache_dir(context.temp_allocator)
 		if err != nil { return "", "no cache directory: HOME is not set" }
-		folder = fmt.tprintf("%s/fsim/assets", user)
+		folder = fmt.tprintf("%s/truenorth/assets", user)
 	}
 	if err := os.make_directory_all(folder); err != nil && err != .Exist { return "", fmt.tprintf("cannot create the directory %s: %v", folder, err) }
 	whole, err := os.get_absolute_path(folder, context.temp_allocator)

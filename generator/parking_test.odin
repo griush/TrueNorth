@@ -69,7 +69,7 @@ parking_reads_tags :: proc(t: ^testing.T) {
 	testing.expect(t, kind({{"amenity", "parking"}, {"building", "yes"}}).type == .Inside)
 	_, wanted := parking_tags({{"amenity", "cafe"}})
 	testing.expect(t, !wanted)
-	// Each of these counts as a change for `fsim terrain update`.
+	// Each of these counts as a change for `truenorth terrain update`.
 	before := kind({{"amenity", "parking"}})
 	for tag in ([]Osm_Tag{{"capacity", "40"}, {"capacity:disabled", "2"}, {"surface", "gravel"}, {"orientation", "diagonal"}, {"parking", "underground"}}) {
 		testing.expect(t, kind({{"amenity", "parking"}, tag}) != before)

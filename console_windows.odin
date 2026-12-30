@@ -1,4 +1,4 @@
-package fsim
+package truenorth
 
 import "core:os"
 import "core:sys/windows"

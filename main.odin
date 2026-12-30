@@ -1,4 +1,4 @@
-package fsim
+package truenorth
 
 import "asset_manager"
 import "core:fmt"
@@ -19,7 +19,7 @@ import "forge:gpu"
 import "forge:input"
 import "forge:platform"
 
-FSIM_VERSION :: "0.1.0"
+TRUENORTH_VERSION :: "0.1.0"
 
 Panel :: enum { Flight, World, Performance, Controls, Graphics, Airports, Models, Assets }
 
@@ -78,11 +78,11 @@ logger_destroy :: proc(logger: log.Logger) {
 
 USAGE :: `Open source flight simulator.
 
-	fsim             Starts the simulator.
-	fsim terrain     Generates detailed terrain from online data sources.
-	fsim assets      Installs, updates and removes assets.
+	truenorth             Starts the simulator.
+	truenorth terrain     Generates detailed terrain from online data sources.
+	truenorth assets      Installs, updates and removes assets.
 
-Run "fsim terrain" without arguments for its usage, and "fsim assets help" for that of the assets.
+Run "truenorth terrain" without arguments for its usage, and "truenorth assets help" for that of the assets.
 `
 
 main :: proc() {
@@ -97,7 +97,7 @@ main :: proc() {
 			fmt.print(USAGE)
 			ok = true
 		case "version", "--version":
-			fmt.println("fsim", FSIM_VERSION)
+			fmt.println("TrueNorth", TRUENORTH_VERSION)
 			ok = true
 		case:
 			fmt.eprintfln("Unknown command %q.\n\n%s", os.args[1], USAGE)
@@ -121,7 +121,7 @@ main :: proc() {
 		}
 	}
 
-	log.info("fsim", FSIM_VERSION)
+	log.info("TrueNorth", TRUENORTH_VERSION)
 	if !run() {
 		log.fatal("Fatal error, see the log above")
 	}
@@ -137,7 +137,7 @@ run :: proc() -> (ok: bool) {
 	}
 	defer platform.shutdown()
 
-	window, window_err := platform.window_create("fsim", {1280, 720})
+	window, window_err := platform.window_create("TrueNorth", {1280, 720})
 	if window_err != nil {
 		return false
 	}
@@ -152,7 +152,7 @@ run :: proc() -> (ok: bool) {
 
 draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 	device := gpu.device_create({
-		app_name   = "fsim",
+		app_name   = "TrueNorth",
 		required   = {.Compressed_Textures, .Sharp_Textures}, // satellite colors and wave spectra
 		validation = ODIN_DEBUG,
 		power      = .Fast,

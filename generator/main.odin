@@ -1,5 +1,5 @@
 /*
-Terrain generator: creates region files from public geodata. Implements `fsim terrain`, see `USAGE`.
+Terrain generator: creates region files from public geodata. Implements `truenorth terrain`, see `USAGE`.
 
 The game runs it as a child process: it requires several GB of memory, which are only released on exit, reports progress on the standard output, and can
 be terminated independently.
@@ -23,38 +23,38 @@ import "core:time"
 USAGE :: `Generates terrain regions from Copernicus elevation data, ESA WorldCover land cover and Sentinel-2 imagery, and OpenStreetMap coastlines, runways,
 roads, buildings and parking lots. The source data is downloaded and cached.
 
-	fsim terrain <south> <west> <north> <east> <file> [level]
+	truenorth terrain <south> <west> <north> <east> <file> [level]
 		Generates a region file. The area is in degrees, and is covered entirely at full detail: an additional margin of 10 km is used for the
 		transition to the global terrain. Each LOD level doubles the resolution, for up to 4 times the size. The default is 11, a sample spacing
 		of 20 m. A file name without a directory is written to the terrain directory of the game.
-		Catalonia: fsim terrain 40.5 0.15 42.9 3.35 catalonia.terrain
+		Catalonia: truenorth terrain 40.5 0.15 42.9 3.35 catalonia.terrain
 
-	fsim terrain check <file>
+	truenorth terrain check <file>
 		Checks whether coastlines, airports, roads or buildings in the region have changed in OpenStreetMap since it was generated.
 
-	fsim terrain update <file>
+	truenorth terrain update <file>
 		Regenerates the region if there are changes, or if it has an older format version.
 
-	fsim terrain world
-		Generates earth/world.terrain and world_colors.bin, the global terrain. Requires FSIM_ESSENTIALS, see below.
+	truenorth terrain world
+		Generates earth/world.terrain and world_colors.bin, the global terrain. Requires TRUENORTH_ESSENTIALS, see below.
 
-	fsim terrain lights
-		Generates earth/world_lights.bin, the global night lights. Requires FSIM_ESSENTIALS, see below.
+	truenorth terrain lights
+		Generates earth/world_lights.bin, the global night lights. Requires TRUENORTH_ESSENTIALS, see below.
 
-	fsim terrain airports
-		Generates earth/airports.txt, the global airport list. Requires FSIM_ESSENTIALS, see below.
+	truenorth terrain airports
+		Generates earth/airports.txt, the global airport list. Requires TRUENORTH_ESSENTIALS, see below.
 
-	fsim terrain materials
-		Regenerates the ground materials in packs/default.pack, and preserves its other entries. Requires FSIM_ESSENTIALS, see below.
+	truenorth terrain materials
+		Regenerates the ground materials in packs/default.pack, and preserves its other entries. Requires TRUENORTH_ESSENTIALS, see below.
 
-	fsim terrain plants
-	fsim terrain props
+	truenorth terrain plants
+	truenorth terrain props
 		Likewise for the models of shrubs and herbs, and for those of roof equipment.
 
-	fsim terrain info <file> [<latitude> <longitude>]
+	truenorth terrain info <file> [<latitude> <longitude>]
 		Prints the contents of a region file, and optionally elevation and land cover at a location.
 
-FSIM_ESSENTIALS is the path of a checkout of the essentials repository, which world, lights, airports, materials, plants and props modify.
+TRUENORTH_ESSENTIALS is the path of a checkout of the essentials repository, which world, lights, airports, materials, plants and props modify.
 `
 
 CACHE         :: "copernicus-30m"
@@ -70,7 +70,7 @@ cache_folder: string
 // Checkout of the essentials repository, or "".
 essentials_folder: string
 
-// `args` are the arguments after `fsim terrain`. The process must exit afterwards, as resources are not released.
+// `args` are the arguments after `truenorth terrain`. The process must exit afterwards, as resources are not released.
 command :: proc(args: []string) -> (ok: bool) {
 	folder, found := folders.cache()
 	if !found {
@@ -252,7 +252,7 @@ check :: proc(path: string, update: bool) -> (ok: bool) {
 	if is_old { fmt.println("The file has an older format version, without some data layers.") }
 	switch {
 	case !changed && !is_old: fmt.println("No changes.")
-	case !update:             fmt.printfln("Changes found. To regenerate it: fsim terrain update %s", path)
+	case !update:             fmt.printfln("Changes found. To regenerate it: truenorth terrain update %s", path)
 	case:
 		osm_again = changed
 		return generate(header.area, path, u8(header.max_level))

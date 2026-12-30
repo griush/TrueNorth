@@ -1,7 +1,7 @@
 #!/bin/sh
-# Usage: ./build.sh [release] [run]     (build/fsim-dev)
+# Usage: ./build.sh [release] [run]     (build/truenorth-dev)
 #        ./build.sh test
-#        ./build.sh bundle              (self-contained distribution in build/fsim/)
+#        ./build.sh bundle              (distribution without assets, in build/truenorth/)
 #        ./build.sh install             (builds the bundle and installs it to PREFIX, default ~/.local)
 #        ./build.sh uninstall
 #
@@ -38,13 +38,12 @@ no_arguments() {
 }
 
 bundle() {
-	if [ -f build/fsim ]; then rm build/fsim; fi # executable of the previous layout
-	rm -f build/fsim/fsim build/fsim/terrain # the second is the former standalone generator
-	mkdir -p build/fsim
-	cp README.md build/fsim/
-	build_game build/fsim/fsim -o:speed -define:BUNDLE=true
-	echo "Bundle created in build/fsim. To run it without installation: FSIM_DATA=\"$PWD/build/fsim\" build/fsim/fsim"
-	if [ -d build/fsim/data ]; then echo "build/fsim/data contains installed assets and user data. Remove it before distribution."; fi
+	rm -f build/truenorth/truenorth
+	mkdir -p build/truenorth
+	cp README.md build/truenorth/
+	build_game build/truenorth/truenorth -o:speed -define:BUNDLE=true
+	echo "Bundle created in build/truenorth. To run it without installation: TRUENORTH_DATA=\"$PWD/build/truenorth\" build/truenorth/truenorth"
+	if [ -d build/truenorth/data ]; then echo "build/truenorth/data contains installed assets and user data. Remove it before distribution."; fi
 }
 
 find_prefix() {
@@ -58,12 +57,11 @@ find_prefix() {
 
 install_bundle() {
 	mkdir -p "$to/bin" "$to/share/applications" "$to/share/icons/hicolor/scalable/apps"
-	install -m 755 build/fsim/fsim "$to/bin/fsim"
-	rm -f "$to/bin/fsim-terrain" # former standalone generator
+	install -m 755 build/truenorth/truenorth "$to/bin/truenorth"
 	# Absolute path, as ~/.local/bin is not in the search path of all desktop environments.
-	sed "s|@PREFIX@|$PREFIX|" linux/fsim.desktop > "$to/share/applications/fsim.desktop"
-	chmod 644 "$to/share/applications/fsim.desktop"
-	install -m 644 linux/fsim.svg "$to/share/icons/hicolor/scalable/apps/fsim.svg"
+	sed "s|@PREFIX@|$PREFIX|" linux/truenorth.desktop > "$to/share/applications/truenorth.desktop"
+	chmod 644 "$to/share/applications/truenorth.desktop"
+	install -m 644 linux/truenorth.svg "$to/share/icons/hicolor/scalable/apps/truenorth.svg"
 	echo "Installed in $to"
 	case ":$PATH:" in
 		*":$PREFIX/bin:"*) ;;
@@ -73,9 +71,9 @@ install_bundle() {
 
 # Assets, generated terrain and settings are preserved.
 uninstall() {
-	rm -f "$to/bin/fsim" "$to/bin/fsim-terrain" "$to/share/applications/fsim.desktop" "$to/share/icons/hicolor/scalable/apps/fsim.svg"
+	rm -f "$to/bin/truenorth" "$to/share/applications/truenorth.desktop" "$to/share/icons/hicolor/scalable/apps/truenorth.svg"
 	echo "Uninstalled from $to"
-	if [ -d "$to/share/fsim" ]; then echo "$to/share/fsim was preserved. It contains installed assets and generated terrain."; fi
+	if [ -d "$to/share/truenorth" ]; then echo "$to/share/truenorth was preserved. It contains installed assets and generated terrain."; fi
 }
 
 case "${1:-}" in
@@ -96,7 +94,7 @@ case "${1:-}" in
 		find_prefix
 		if [ "$(id -u)" != 0 ]; then
 			bundle
-		elif [ ! -f build/fsim/fsim ]; then
+		elif [ ! -f build/truenorth/truenorth ]; then
 			echo "No bundle found. Create it without root privileges: ./build.sh bundle" >&2
 			exit 1
 		fi
@@ -119,9 +117,9 @@ for arg in "$@"; do
 done
 
 mkdir -p data/terrain
-build_game build/fsim-dev $flags
+build_game build/truenorth-dev $flags
 
 if [ -n "$run" ]; then
-	export FSIM_DATA="$PWD" # use the data directory of the repository
-	exec ./build/fsim-dev
+	export TRUENORTH_DATA="$PWD" # use the data directory of the repository
+	exec ./build/truenorth-dev
 fi

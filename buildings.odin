@@ -1,4 +1,4 @@
-package fsim
+package truenorth
 
 import "core:math/linalg"
 import "forge:gpu"

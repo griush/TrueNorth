@@ -1,5 +1,5 @@
 /*
-Tiling scheme of the Earth's surface, and storage of heights. Shared by the game and the generator (generator/, `fsim terrain`).
+Tiling scheme of the Earth's surface, and storage of heights. Shared by the game and the generator (generator/, `truenorth terrain`).
 
 A latitude/longitude grid has singularities at the poles. Instead, this is a quadtree on a cube sphere: the faces of a cube are subdivided and projected
 onto the ellipsoid. The widths of the largest and smallest tiles of a level differ by a factor of only 1.4.
