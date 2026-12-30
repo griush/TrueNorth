@@ -666,6 +666,7 @@ airports_list :: proc(ctx: ^mu.Context, sim: ^Simulation, a: ^Airports) {
 	}
 
 	if chosen < 0 {
+		if len(a.list) > 0 { mu.label(ctx, fmt.tprintf("%d detailed airport%s", len(a.list), "" if len(a.list) == 1 else "s")) }
 		for i in results[:result_count] {
 			mu.push_id(ctx, uintptr(i))
 			if .SUBMIT in mu.button(ctx, airport_title(a.list[i])) { chosen = i }
