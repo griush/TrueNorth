@@ -342,10 +342,12 @@ world_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view
 				sim.start.heading = math.to_degrees(earth.heading(earth.axes(sim.current.position), flight.nose(sim.current)))
 				simulation_teleport(sim, sim.start)
 			}
+			mu.push_id(ctx, "target") // the header has the same label, and otherwise the same ID
 			if .SUBMIT in mu.button(ctx, "Teleport") {
 				target.on_ground = false
 				simulation_teleport(sim, target)
 			}
+			mu.pop_id(ctx)
 		}
 
 		terrain_generator_section(ui, maker, sim, ground)
