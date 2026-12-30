@@ -301,7 +301,9 @@ float4 fragment_main(Varyings input) : SV_Target {
 		on.slope    = slope;
 		on.shade    = shade_at(normal, input.up);
 		on.patches  = ground_noise(f, input.relative, 1024);
-		float3 color = ground_color(f, on, far, soft, real_color(f, input, soft), snow_line(f, point.map), cover, normal, water);
+		float3 orm;
+		float  shine;
+		float3 color = ground_color(f, on, far, soft, real_color(f, input, soft), snow_line(f, point.map), cover, normal, water, orm, shine);
 
 		// Beach sand, with a lower albedo in the swash zone. Omitted in harbors.
 		float town  = dot(cover.amounts, float4(cover.types == TOWN));
@@ -309,12 +311,16 @@ float4 fragment_main(Varyings input) : SV_Target {
 		if (beach > 0) {
 			Ground_Sample s = sample_material(f, SAND, on.origin, on.at, on.dx, on.dy);
 			color = lerp(color, sand() * s.color * lerp(WET, 1, smoothstep(1, 6, input.shore)), beach);
+			orm   = lerp(orm, s.orm, beach);
+			shine = lerp(shine, LOOSE_SHINE, beach);
 			water *= 1 - beach;
 		}
 		// Wet rock at the base of cliffs.
 		color *= lerp(1, 0.5, smoothstep(1.6, 0.4, input.height) * smoothstep(12, 6, input.shore) * input.cliff);
 
-		Surface surface = { color, normal, 1, 0 };
+		float detailed = cover.detail * specular_seen(on);
+		shine *= detailed;
+		Surface surface = { diffuse_part(color, shine), normal, orm.y, shine, orm.z, lerp(1, orm.x, detailed) };
 		if (constants.roads != nullptr) {
 			float size = constants.real_scale / constants.quad; // `on` uses quads of 19 m
 			Paved_Here paved = paved_at(constants.roads, constants.road_corner + input.at * constants.real_scale, on.dx * size, on.dy * size, constants.real_scale == 1 ? input.change : 0);

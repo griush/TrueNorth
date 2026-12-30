@@ -95,13 +95,15 @@ public static const int3 AIR_GRID  = int3(240, 135, 32);
 public static const int2 AIR_TILES = int2(8, 4); // atlas layout of the depth slices
 public static const int2 SKY_SIZE  = int2(384, 192);
 
-// Must match Ground_Material in ground.odin.
+// Must match Ground_Material in materials.odin.
 public struct Material {
 	public float3 average;    // mean albedo
 	public uint   color;      // texture indices
 	public uint   normal;
 	public float  repeats;    // per quad of 19 m
 	public float  largest;    // maximum scale level, see `sample_material`
+	public uint   orm;        // occlusion, roughness and metalness, or 0xFFFFFFFF if they are constant
+	public float3 average_orm;
 	public uint   _;
 };
 

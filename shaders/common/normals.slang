@@ -1,5 +1,12 @@
 module normals;
 
+import bindless;
+
+// Occlusion, roughness and metalness of a model material: a texture, or 0xFFFFFFFF for constant values.
+public float3 orm_at(uint texture, float3 constant, float2 uv) {
+	return texture == 0xFFFFFFFF ? constant : sample_texture(texture, Sampler.Sharp_Repeat, uv).rgb;
+}
+
 // Normal mapping without precomputed tangents: the tangent frame is derived from the screen-space derivatives of position and uv. By Christian Schüler.
 public float3 bumpy(float3 normal, float2 slope, float3 relative, float2 uv) {
 	float3 px = ddx(relative), py = ddy(relative);

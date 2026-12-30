@@ -919,11 +919,16 @@ material_details :: proc(ui: ^debug_ui.State, models: ^Models, p: ^Loaded_Pack, 
 	mu.layout_row(ctx, {180, 180}, 180)
 	texture_image(ui, models, p, material.color, material.surface != .Opaque)
 	if material.normal != 0 { texture_image(ui, models, p, material.normal, false) }
+	if material.orm != 0 { texture_image(ui, models, p, material.orm, false) }
 	mu.layout_row(ctx, {-1})
 	entry_button(ctx, p^, inspector.source, material.color, inspector)
 	if material.normal != 0 { entry_button(ctx, p^, inspector.source, material.normal, inspector) }
+	if material.orm != 0 { entry_button(ctx, p^, inspector.source, material.orm, inspector) }
 	debug_ui.value(ui, "Average albedo", "%.2f, %.2f, %.2f", material.average.r, material.average.g, material.average.b)
 	debug_ui.value(ui, "Surface", "%v", material.surface)
+	if material.surface != .Foliage {
+		debug_ui.value(ui, "Average occlusion, roughness, metalness", "%.2f, %.2f, %.2f", material.average_orm.r, material.average_orm.g, material.average_orm.b)
+	}
 	if material.cut > 0 { debug_ui.value(ui, "Alpha cutoff", "%.2f", material.cut) }
 	if material.repeats > 0 {
 		debug_ui.value(ui, "Tiling", "%.1f m, up to %.0f m at a distance", UNIT_SIZE / material.repeats, UNIT_SIZE / material.repeats * power_of_4(material.largest))
@@ -947,7 +952,7 @@ texture_details :: proc(ui: ^debug_ui.State, models: ^Models, p: ^Loaded_Pack, i
 	for e in p.entries {
 		if e.kind != .Material { continue }
 		material, err := pack.read_material(p.pack, e.id)
-		if err == nil && (material.color == inspector.id || material.normal == inspector.id) { entry_button(ctx, p^, inspector.source, e.id, inspector) }
+		if err == nil && (material.color == inspector.id || material.normal == inspector.id || material.orm == inspector.id) { entry_button(ctx, p^, inspector.source, e.id, inspector) }
 	}
 }
 

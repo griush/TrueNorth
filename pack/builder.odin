@@ -149,6 +149,7 @@ _needs :: proc(pack: Pack, e: Entry) -> (ids: []u32, err: Error) {
 		material := read_material(pack, e.id) or_return
 		append(&list, material.color)
 		if material.normal != 0 { append(&list, material.normal) }
+		if material.orm != 0 { append(&list, material.orm) }
 	case .Texture:
 	}
 	return list[:], nil

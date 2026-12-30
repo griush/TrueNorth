@@ -439,20 +439,31 @@ public float4 surface_light(Frame_Constants *f, float3 color, float3 relative, f
 
 // Surface properties before lighting. Intended extension point for wet surfaces.
 public struct Surface {
-	public float3 color;
+	public float3 color;     // albedo, or the reflectance at normal incidence (F0) of metals
 	public float3 normal;
 	public float  roughness; // 0 is a mirror, 1 is fully rough
 	public float  shine;     // specular intensity, 0 to 1
+	public float  metalness; // metals have no diffuse reflection
+	public float  occlusion; // visibility of the ambient light. Can exceed 1 if it is relative to the mean of a material.
 };
 
 /*
-Fraction of skylight reflected at this angle, given by its sine. On rough surfaces, masking reduces the grazing reflection. Analytical fit by Brian
-Karis ("Physically Based Shading on Mobile") to the environment BRDF.
+Fraction of skylight reflected at this angle, given by its sine. `f0` is the reflectance at normal incidence. On rough surfaces, masking reduces the
+grazing reflection. Analytical fit by Brian Karis ("Physically Based Shading on Mobile") to the environment BRDF.
 */
-float sky_mirrored(float roughness, float view) {
+float3 sky_mirrored(float3 f0, float roughness, float view) {
 	float4 r = roughness * float4(-1, -0.0275, -0.572, 0.022) + float4(1, 0.0425, 1.04, -0.04);
 	float  a = min(r.x * r.x, exp2(-9.28 * view)) * r.x + r.y;
-	return 0.04 * (r.z - 1.04 * a) + 1.04 * a + r.w;
+	return f0 * (r.z - 1.04 * a) + 1.04 * a + r.w;
+}
+
+// The diffuse part of a measured albedo, such as that of satellite images, which includes the specular reflection of about 2% of a rough dielectric.
+public float3 diffuse_part(float3 albedo, float shine) { return max(albedo - 0.02 * shine, albedo * 0.4); }
+
+// Radiance from the direction of the reflection: sky or ground, blended by the width of the lobe.
+float3 around_mirrored(Light light, Surface surface, float3 up, float3 to_us) {
+	float smooth = smoothstep(-0.1, 0.1, dot(reflect(-to_us, surface.normal), up));
+	return lerp(light.reflected, light.sky, lerp(smooth, 0.5 + 0.5 * dot(surface.normal, up), surface.roughness)) / PI;
 }
 
 /*
@@ -466,18 +477,22 @@ public float4 surface_light(Frame_Constants *f, Surface surface, float3 relative
 
 // The same with precomputed light, including shadows.
 public float4 surface_light(Frame_Constants *f, Light light, Surface surface, float3 relative) {
-	return surface_light(f, light, surface, relative, light.sky / PI, 0);
+	return surface_light(f, light, surface, relative, around_mirrored(light, surface, up_at(f, relative), -normalize(relative)), 0);
 }
 
 // `mirrored` is the radiance from the direction of the reflection, and `least` the reflectance at normal incidence that a coating adds.
 public float4 surface_light(Frame_Constants *f, Light light, Surface surface, float3 relative, float3 mirrored, float least) {
 	float3 up     = up_at(f, relative);
-	float4 result = surface_light(f, light, surface.color, up, surface.normal, 0);
+	Light  open   = light;
+	open.sky       *= surface.occlusion;
+	open.reflected *= surface.occlusion;
+	float4 result = surface_light(f, open, surface.color * (1 - surface.metalness), up, surface.normal, 0);
 	if (surface.shine == 0) return result;
 
 	float3 to_us  = -normalize(relative);
 	float  view   = max(dot(surface.normal, to_us), 0.02);
 	float  a      = surface.roughness * surface.roughness;
+	float3 f0     = lerp(0.04, surface.color, surface.metalness);
 	float3 mirror = 0;
 	for (int i = 0; i < 2; i++) {
 		float3 from   = i == 0 ? f->sun_direction : f->moon_direction;
@@ -489,10 +504,13 @@ public float4 surface_light(Frame_Constants *f, Light light, Surface surface, fl
 		float  curve  = up_ * up_ * (a * a - 1) + 1;
 		float  facing = a * a / (PI * curve * curve);
 		float  hidden = 0.5 / max(side * sqrt(view * view * (1 - a * a) + a * a) + view * sqrt(side * side * (1 - a * a) + a * a), 1e-4); // masking and shadowing
-		mirror += bright * side * facing * hidden * (0.04 + 0.96 * pow(1 - saturate(dot(from, middle)), 5));
+		mirror += bright * side * facing * hidden * (f0 + (1 - f0) * pow(1 - saturate(dot(from, middle)), 5));
 	}
-	// Ambient specular.
-	float3 sky = mirrored * max(sky_mirrored(surface.roughness, view), least);
+	// Ambient specular, with the specular occlusion by Lagarde ("Moving Frostbite to Physically Based Rendering"). Metals also reflect the street lamps, which
+	// are only known as irradiance.
+	float  occlusion = min(surface.occlusion, 1);
+	float  visible   = saturate(pow(view + occlusion, exp2(-16 * surface.roughness - 1)) - 1 + occlusion);
+	float3 sky = (mirrored * visible + (light.lamps.direct + light.lamps.reflected) * (0.5 * surface.metalness / PI)) * max(sky_mirrored(f0, surface.roughness, view), least);
 	float3 all_ = result.rgb + (mirror + sky) * surface.shine;
 	return float4(all_, (result.a * dot(result.rgb, 1) + dot(sky, 1) * surface.shine) / max(dot(all_, 1), 1e-20));
 }

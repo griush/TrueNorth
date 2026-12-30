@@ -22,9 +22,9 @@ for importing models, import.odin.
 */
 
 MAGIC   :: [4]u8{'F', 'S', 'P', 'K'}
-VERSION :: 3 // must be incremented with every format change
+VERSION :: 4 // must be incremented with every format change
 
-// Version 2 added clusters, and version 3 `Material.surface`. Older versions are otherwise compatible.
+// Version 2 added clusters, version 3 `Material.surface`, and version 4 `Material.orm` and BC1_Linear. Older versions are otherwise compatible.
 OLDEST_VERSION :: 1
 
 Header :: struct #packed {
@@ -98,7 +98,13 @@ Material :: struct #packed {
 	repeats:       f32,    // ground only: repetitions per 19 m, a power of 2. 0 for models, which have UVs.
 	largest:       f32,    // ground only: maximum number of times the tiling scale is multiplied by 4 with distance
 	surface:       Surface,
+	orm:           u32,    // entry ID of a texture with occlusion, roughness and metalness in r, g and b, as in glTF. 0 if they are constant.
+	average_orm:   [3]f32, // mean values, or the constant ones without a texture
 }
+
+// Of materials without roughness data, such as those of older versions.
+DEFAULT_ORM   :: [3]f32{1, 0.7, 0}
+DEFAULT_GLASS :: [3]f32{1, 0.05, 0}
 
 // How the alpha channel and the light are handled.
 Surface :: enum u32 {
@@ -119,7 +125,11 @@ Texture_Format :: enum u32 {
 	BC1, // color, 8 bytes per block
 	BC3, // color with alpha, 16 bytes per block
 	BC5, // normal x and y, 16 bytes per block
+	BC1_Linear, // three values without a transfer function, 8 bytes per block
 }
+
+// In bytes.
+block_size :: proc(format: Texture_Format) -> int { return 8 if format == .BC1 || format == .BC1_Linear else 16 }
 
 MAX_TEXTURE :: 8192
 
@@ -255,13 +265,17 @@ read_model :: proc(pack: Pack, id: u32, allocator := context.allocator) -> (mode
 read_material :: proc(pack: Pack, id: u32) -> (material: Material, err: Error) {
 	entry := _find(pack, id, .Material) or_return
 	data  := _read(pack, entry, context.temp_allocator) or_return
-	if len(data) == int(offset_of(Material, surface)) { // before version 3, when all transparent materials were foliage
+	switch len(data) {
+	case int(offset_of(Material, surface)): // before version 3, when all transparent materials were foliage
 		mem.copy(&material, raw_data(data), len(data))
-		material.surface = .Foliage if material.cut > 0 else .Opaque
-		return
+		material.surface     = .Foliage if material.cut > 0 else .Opaque
+		material.average_orm = DEFAULT_ORM
+	case int(offset_of(Material, orm)): // before version 4
+		mem.copy(&material, raw_data(data), len(data))
+		material.average_orm = DEFAULT_GLASS if material.surface == .Glass else DEFAULT_ORM
+	case size_of(Material): mem.copy(&material, raw_data(data), len(data))
+	case: return {}, .Corrupt
 	}
-	if len(data) != size_of(Material) { return {}, .Corrupt }
-	material = (^Material)(raw_data(data))^
 	if material.surface > max(Surface) { return {}, .Corrupt }
 	return
 }
@@ -286,7 +300,7 @@ read_texture :: proc(pack: Pack, id: u32, allocator := context.allocator) -> (te
 	size := 0
 	for mipmap in 0..<h.mipmaps {
 		w, h_ := max(int(h.width >> mipmap), 1), max(int(h.height >> mipmap), 1)
-		size += (w + 3) / 4 * ((h_ + 3) / 4) * (8 if h.format == .BC1 else 16)
+		size += (w + 3) / 4 * ((h_ + 3) / 4) * block_size(h.format)
 	}
 	texture.header = h
 	texture.pixels = texture.data[size_of(Texture_Header):]

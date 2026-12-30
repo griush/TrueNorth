@@ -350,6 +350,8 @@ public struct Road_Look {
 	public float3 paint_color;
 };
 
+public static const float PAINT_ROUGHNESS = 0.6; // of traffic paint
+
 // Color and roughness.
 float4 pavement_color(uint surface, float age) {
 	switch (surface) {
@@ -491,25 +493,32 @@ public void add_roads(Frame_Constants *f, Paved_Here here, float3 up, Ground_Pla
 		surface.color = lerp(surface.color, lerp(float3(0.13, 0.115, 0.085), float3(0.17, 0.165, 0.155), town), road.sides * 0.6);
 
 		float3 color = look.color, normal = up;
+		float  occlusion = 1;
 		if (close > 0) {
 			float2 slope;
 			if (look.surface == ASPHALT) {
 				Asphalt s = asphalt_at(f, road_age(road.kind, on.patches), on.origin, on.at, on.dx, on.dy);
 				color          *= lerp(1, s.color, close);
 				slope           = s.slope;
-				look.roughness += s.roughness - ASPHALT_ROUGHNESS;
+				look.roughness += (s.roughness - ASPHALT_ROUGHNESS) * close;
+				occlusion       = lerp(1, s.occlusion, close);
 			} else {
 				Ground_Sample s = sample_material(f, MATERIALS[look.surface], on.origin, on.at, on.dx, on.dy);
 				color *= lerp(1, s.color, close);
 				slope  = s.slope * 0.7;
+				look.roughness += (s.orm.y - mean_orm(f, MATERIALS[look.surface]).y) * close;
+				occlusion       = lerp(1, s.orm.x, close);
 			}
 			normal = normalize(normal - (on.axis_x * slope.x + on.axis_y * slope.y) * close);
 		}
 		color = lerp(color, look.paint_color, look.paint);
+		look.roughness = lerp(look.roughness, PAINT_ROUGHNESS, look.paint);
 		surface.color     = lerp(surface.color, color, road.cover);
 		surface.normal    = normalize(lerp(surface.normal, normal, road.cover));
-		surface.roughness = look.roughness;
-		surface.shine     = road.cover;
+		surface.roughness = lerp(surface.roughness, saturate(look.roughness), road.cover);
+		surface.shine     = lerp(surface.shine, 1, road.cover);
+		surface.metalness *= 1 - road.cover;
+		surface.occlusion = lerp(surface.occlusion, occlusion, road.cover);
 		water *= 1 - road.cover;
 	}
 
@@ -527,13 +536,15 @@ public void add_roads(Frame_Constants *f, Paved_Here here, float3 up, Ground_Pla
 		}
 		color = (color + other.rgb * apron.other) * (1 + spots * 0.08) / cover;
 		float3 normal = up;
-		float  roughness = ASPHALT_ROUGHNESS;
+		float  roughness = ASPHALT_ROUGHNESS, occlusion = 1;
 		if (apron.other > cover / 2) {
 			roughness = other.a;
 			if (close > 0) {
 				Ground_Sample s = sample_material(f, MATERIALS[apron.surface], on.origin, on.at, on.dx, on.dy);
 				color *= lerp(1, s.color, close);
 				normal = normalize(normal - (on.axis_x * s.slope.x + on.axis_y * s.slope.y) * 0.7 * close);
+				roughness += (s.orm.y - mean_orm(f, MATERIALS[apron.surface]).y) * close;
+				occlusion  = lerp(1, s.orm.x, close);
 			}
 		} else if (close > 0) {
 			// Concrete shares the large-scale detail and has a similar grain, with lower roughness.
@@ -541,12 +552,15 @@ public void add_roads(Frame_Constants *f, Paved_Here here, float3 up, Ground_Pla
 			float2  slope = s.slope * lerp(1, 0.5, apron.concrete / cover);
 			color    *= lerp(1, s.color, close);
 			normal    = normalize(normal - (on.axis_x * slope.x + on.axis_y * slope.y) * close);
-			roughness = s.roughness;
+			roughness = lerp(roughness, s.roughness, close);
+			occlusion = lerp(1, s.occlusion, close);
 		}
 		surface.color     = lerp(surface.color, color, cover);
 		surface.normal    = normalize(lerp(surface.normal, normal, cover));
-		surface.roughness = lerp(surface.roughness, roughness, cover);
-		surface.shine     = max(surface.shine, cover);
+		surface.roughness = lerp(surface.roughness, saturate(roughness), cover);
+		surface.shine     = lerp(surface.shine, 1, cover);
+		surface.metalness *= 1 - cover;
+		surface.occlusion = lerp(surface.occlusion, occlusion, cover);
 		water *= 1 - cover;
 	}
 

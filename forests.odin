@@ -616,7 +616,7 @@ layer_draw :: proc(f: ^Forest_Renderer, layer: ^Forest_Layer, models: ^Models, c
 			constants.lights = lights + gpu.Address(first * size_of(Tree_Light))
 			for part, i in version_parts(model, v) {
 				constants.uv_low, constants.uv_size = part.uv_low, part.uv_size
-				constants.color, constants.normal, constants.cut, _ = part_material(models, model, v, i)
+				part_material(models, model, v, i, &constants)
 				gpu.cmd_push_constants(cmd, &constants)
 				gpu.cmd_draw_indexed_indirect(cmd, model.index_buffer, layer.commands, command * size_of(gpu.Indirect_Draw))
 				command += 1
@@ -648,7 +648,9 @@ forest_images_draw :: proc(f: ^Forest_Renderer, models: ^Models, cmd: ^gpu.Comma
 		constants.view = {i32(view.x), i32(view.y)}
 		for part, j in version_parts(model, 0) {
 			constants.uv_low, constants.uv_size = part.uv_low, part.uv_size
-			constants.color, _, constants.cut, _ = part_material(models, model, 0, j)
+			material: Model_Constants
+			part_material(models, model, 0, j, &material)
+			constants.color, constants.cut = material.color, material.cut
 			gpu.cmd_push_constants(cmd, &constants)
 			gpu.cmd_draw_indexed(cmd, model.index_buffer, int(part.first_index), int(part.index_count))
 		}

@@ -279,7 +279,7 @@ float3 hangar_metal(Frame_Constants *f, Building building, Varyings input, float
 	const float WAVE = 0.28; // m
 	float3 metal = COLORS[uint(random * 255) % 6];
 	float  spots = ground_noise(f, input.relative, 16), patches = ground_noise(f, input.relative, 256);
-	shine = 0.35;
+	shine = 1;
 
 	// The corrugation runs vertically on walls, and down the slope on roofs.
 	float3 side  = cross(up, normal);
@@ -481,7 +481,7 @@ float3 greenhouse_glass(float2 at, float2 dx, float2 dy, out float shine) {
 	return lerp(float3(0.27, 0.32, 0.29), 0.55, bars);
 }
 
-float3 roof_surface(Frame_Constants *f, Building building, Varyings input, float3 up, float3 color, float random, inout float3 normal, out float shine, out float rough) {
+float3 roof_surface(Frame_Constants *f, Building building, Varyings input, float3 up, float3 color, float random, inout float3 normal, out float shine, out float3 orm) {
 	uint   cover = building.look >> 28;
 	bool   slope = input.part == SLOPE;
 	// Along the eaves and down the slope, or the axes of the building on flat roofs.
@@ -493,16 +493,15 @@ float3 roof_surface(Frame_Constants *f, Building building, Varyings input, float
 	float2 dx    = ddx(at), dy = ddy(at);
 	float  pixel = max(length(dx), length(dy));
 	float  spots = ground_noise(f, input.relative, 16), patches = ground_noise(f, input.relative, 256);
-	shine = 0;
-	rough = 0.5;
+	shine = 1;
 
 	uint material = ROOF_BITUMEN;
 	float bumps = 1;
 	switch (cover) {
 	case COVER_TILES:    material = ROOF_TILES; break;
-	case COVER_SLATE:    material = ROOF_SLATE; shine = 0.25; rough = 0.4; break;
+	case COVER_SLATE:    material = ROOF_SLATE; break;
 	case COVER_SHINGLES: material = ROOF_SLATE; bumps = 0.5; break;
-	case COVER_METAL:    material = WALL_METAL; shine = 0.5; rough = 0.35; at = at.yx; dx = dx.yx; dy = dy.yx; break;
+	case COVER_METAL:    material = WALL_METAL; at = at.yx; dx = dx.yx; dy = dy.yx; break;
 	case COVER_TERRACE: {
 		// Ceramic paving, in sections of different age between the light wells.
 		float2 section = floor(at / float2(9, 7));
@@ -513,7 +512,7 @@ float3 roof_surface(Frame_Constants *f, Building building, Varyings input, float
 		bumps  = 0.3;
 		break;
 	}
-	case COVER_GLASS: color = greenhouse_glass(at, dx, dy, shine); rough = 0.15; return color;
+	case COVER_GLASS: color = greenhouse_glass(at, dx, dy, shine); orm = float3(1, 0.15, 0); return color;
 	default: {
 		// Sheets, and on large halls gutters and expansion joints with rust stains.
 		float2 size = max(abs(dx) + abs(dy), 0.001);
@@ -528,23 +527,26 @@ float3 roof_surface(Frame_Constants *f, Building building, Varyings input, float
 	}
 	}
 	color *= 1 + 0.09 * spots + 0.13 * patches;
+	orm = mean_orm(f, material);
 	if (pixel < 1) {
 		Ground_Sample s = sample_regular(f, material, at, dx, dy);
 		float seen = saturate(2 - 2 * pixel);
 		color *= lerp(1, s.color, seen * (material == ROOF_BITUMEN ? 0.7 : 1));
+		orm    = lerp(orm, s.orm, seen);
 		normal = bent(normal, cover == COVER_METAL ? -down : along, cover == COVER_METAL ? along : -down, s.slope * bumps * seen);
 	}
 	return color;
 }
 
-float3 wall_surface(Frame_Constants *f, Building building, Varyings input, float3 up, float3 color, float random, inout float3 normal, out float shine) {
+float3 wall_surface(Frame_Constants *f, Building building, Varyings input, float3 up, float3 color, float random, inout float3 normal, out float shine, out float3 orm) {
 	uint   walls = building.look >> 24 & 15;
 	float3 along = normalize(cross(up, normal));
 	float2 at    = float2(dot(input.from, along), input.height);
 	float2 dx    = ddx(at), dy = ddy(at);
 	float  pixel = max(length(dx), length(dy));
 	float  above = input.height - ground_of(building);
-	shine = 0;
+	shine = 1;
+	orm   = float3(1, 0.25, 0);
 
 	if ((building.use & 0xFF) == GREENHOUSE) return greenhouse_glass(at, dx, dy, shine);
 
@@ -554,7 +556,7 @@ float3 wall_surface(Frame_Constants *f, Building building, Varyings input, float
 	case BRICK:    material = WALL_BRICK;    bumps = 1; break;
 	case STONE:    material = WALL_CONCRETE; bumps = 0.5; break;
 	case CONCRETE: material = WALL_CONCRETE; break;
-	case METAL:    material = WALL_METAL;    shine = 0.12; break;
+	case METAL:    material = WALL_METAL;    break;
 	case GLASS:    color = lerp(color, 0.16, 0.55); shine = 0.5; break; // metal frames
 	case WOOD: {
 		float size = max(abs(dx.y) + abs(dy.y), 0.001);
@@ -562,6 +564,7 @@ float3 wall_surface(Frame_Constants *f, Building building, Varyings input, float
 		break;
 	}
 	}
+	orm = walls == GLASS ? orm : walls == WOOD ? float3(1, 0.8, 0) : mean_orm(f, material);
 	// Rain and street dirt darken the base and the top, and the floors are marked by a ledge.
 	float spots = ground_noise(f, input.relative, 32);
 	color *= 1 - 0.18 * smoothstep(2.5, 0, above + spots) + 0.05 * spots;
@@ -576,9 +579,17 @@ float3 wall_surface(Frame_Constants *f, Building building, Varyings input, float
 		float seen = saturate(2 - 2 * pixel);
 		if (material == WALL_PLASTER) { seen *= 0.35; } // only slight irregularities
 		color *= lerp(1, s.color, seen);
+		orm    = lerp(orm, s.orm, seen);
 		normal = bent(normal, along, up, s.slope * bumps * seen);
 	}
 	return color;
+}
+
+float4 finished(Frame_Constants *f, Varyings input, float4 light, float3 inside) {
+	// SSAO only attenuates ambient light, and not emission, so this is added to the direct component.
+	light.a   *= dot(light.rgb, 1) / max(dot(light.rgb + inside, 1), 1e-20);
+	light.rgb += inside;
+	return stored(f, through_air(air_until(f, input.relative), light));
 }
 
 [shader("fragment")]
@@ -594,7 +605,8 @@ float4 fragment_main(Varyings input) : SV_Target {
 	float3 stored_color = float3(building.color & 0xFF, building.color >> 8 & 0xFF, building.color >> 16 & 0xFF) / 255;
 	float  random = (building.color >> 24) / 255.0;
 	float3 color  = stored_color * stored_color;
-	float  glass  = 0, coated = 0, rough = 0.25;
+	float  glass  = 0, coated = 0;
+	float3 orm = float3(1, 0.25, 0);
 	float3 inside = 0;
 	float  shine = 0;
 	int2   pane  = 0;
@@ -604,11 +616,11 @@ float4 fragment_main(Varyings input) : SV_Target {
 		roof = dot(normal, up) > 0.3; // arched roofs are steep at the sides
 		if (!any(color > 0)) color = float3(0.17, 0.16, 0.15);
 		color = hangar_metal(f, building, input, up, roof, random, stored_color * stored_color, normal, shine);
-		rough = 0.4;
+		orm = mean_orm(f, WALL_METAL);
 	} else if (input.part >= SKYLIGHT && input.part <= SOLAR && input.part != BOX && input.part != CHIMNEY) {
 		color = roof_part(input, up, normal, shine, glass);
 	} else if (roof) {
-		color = roof_surface(f, building, input, up, color, random, normal, shine, rough);
+		color = roof_surface(f, building, input, up, color, random, normal, shine, orm);
 	} else {
 		float3 wall_color = float3(building.look & 0xFF, building.look >> 8 & 0xFF, building.look >> 16 & 0xFF) / 255;
 		wall_color *= wall_color;
@@ -623,7 +635,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 		if (input.part == SHELL) glass = windows(f, building, input.building, input.from, input.height, up, normal, frac(random * 3.1), inside, pane);
 		bool   curtain = (building.look >> 24 & 15) == GLASS;
 		float3 flat_   = normal;
-		color = wall_surface(f, building, input, up, wall_color, random, normal, shine);
+		color = wall_surface(f, building, input, up, wall_color, random, normal, shine, orm);
 		// Homes have clear glass, and curtain walls a tinted and reflective coating.
 		float3 dark = lerp(float3(0.015, 0.02, 0.022), float3(0.035, 0.05, 0.06), frac(random * 9.1));
 		if (is_house) color = lerp(color * house.base, house.color, house.cover);
@@ -636,7 +648,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 			float2 dice = random4(uint3(input.building, pane + 4096)).xy - 0.5;
 			float  size = fwidth(dot(input.from, input.doors)) + fwidth(input.height);
 			normal = normalize(normal + (normalize(cross(up, normal)) * dice.x + up * dice.y) * (curtain ? 0.01 : 0.03) * saturate(2 - size));
-			rough  = lerp(rough, 0.12, glass);
+			orm    = lerp(orm, float3(1, 0.12, 0), glass);
 		}
 	}
 	if (dot(normal, up) > 0.3 && input.part != SOLAR) {
@@ -650,12 +662,10 @@ float4 fragment_main(Varyings input) : SV_Target {
 		light.sun *= near_shadows(f, input.relative, normal);
 		if (any(light.sun > 0)) light.sun *= far_shadows(f, input.relative);
 	}
-	Surface surface = { color, normal, rough, shine };
-	float3  mirrored = light.sky / PI;
-	if (glass > 0.02) mirrored = surroundings(f, light, input.relative, normal, up, input.position.xy, (building.look >> 24 & 15) == GLASS ? 1500 : 500);
+	color = lerp(diffuse_part(color, shine), color, glass);
+	Surface surface = { color, normal, orm.y, shine, orm.z, orm.x };
+	if (glass <= 0.02) return finished(f, input, surface_light(f, light, surface, input.relative), inside);
+	float3  mirrored = surroundings(f, light, input.relative, normal, up, input.position.xy, (building.look >> 24 & 15) == GLASS ? 1500 : 500);
 	float4  result  = surface_light(f, light, surface, input.relative, mirrored, coated);
-	// SSAO only attenuates ambient light, and not emission, so this is added to the direct component.
-	result.a   *= dot(result.rgb, 1) / max(dot(result.rgb + inside, 1), 1e-20);
-	result.rgb += inside;
-	return stored(f, through_air(air_until(f, input.relative), result));
+	return finished(f, input, result, inside);
 }

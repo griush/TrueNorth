@@ -60,6 +60,8 @@ struct Model {
 struct Part {
 	float2 uv_low, uv_size;
 	uint   color, normal;
+	uint   orm;
+	float3 average_orm;
 };
 
 struct View {
@@ -261,6 +263,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 		light.sun *= near_shadows(f, input.relative, smooth);
 		if (any(light.sun > 0)) light.sun *= far_shadows(f, input.relative);
 	}
-	Surface surface = { color, normal, 0.45, 0.6 };
+	float3  orm     = orm_at(part.orm, part.average_orm, input.uv);
+	Surface surface = { color, normal, max(orm.y, 0.05), 1, orm.z, orm.x };
 	return stored(f, through_air(air_until(f, input.relative), surface_light(f, light, surface, input.relative)));
 }

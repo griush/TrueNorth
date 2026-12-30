@@ -201,20 +201,21 @@ float4 fragment_main(Varyings input) : SV_Target {
 	const float QUAD = 19.09; // m, see ground_material.slang
 	const uint  MATERIALS[5] = { ASPHALTS, ASPHALTS, GRASSES, STONES, SOIL };
 	Ground_Sample s;
-	float roughness = 0.9;
+	uint  material = slope ? GRASSES : MATERIALS[min(constants.surface, 4)];
+	float shine    = paved && !slope ? 1 : material_shine(material);
 	if (paved && !slope) {
 		Asphalt a = asphalt_at(f, age, 0, at / QUAD, ddx(at) / QUAD, ddy(at) / QUAD);
-		s = { a.color, a.slope * (constants.surface == CONCRETE ? 0.5 : 1), 0.5 };
-		roughness = a.roughness;
+		s = { a.color, a.slope * (constants.surface == CONCRETE ? 0.5 : 1), 0.5, float3(a.occlusion, a.roughness, 0) };
 	} else {
-		s = sample_material(f, slope ? GRASSES : MATERIALS[min(constants.surface, 4)], 0, at / QUAD, ddx(at) / QUAD, ddy(at) / QUAD);
+		s = sample_material(f, material, 0, at / QUAD, ddx(at) / QUAD, ddy(at) / QUAD);
 	}
 	// Beyond the center of the slope the terrain is on top. The transition is irregular.
 	if (slope && outside > SLOPE_WIDTH / 2 * (0.55 + 0.45 * saturate(s.height + spots * 0.5))) discard;
 	float3 along  = cross(constants.up, constants.across);
 	float3 normal = normalize(constants.up - constants.across * s.slope.x - along * s.slope.y);
 
-	Surface surface = { color * s.color, normal, roughness, slope ? 0 : 1 };
+	color *= s.color;
+	Surface surface = { paved && !slope ? color : diffuse_part(color, shine), normal, s.orm.y, shine, s.orm.z, s.orm.x };
 	if (slope && constants.pavement != nullptr) {
 		const float QUADS = 256;
 		float size = long + 2 * (SLOPE_WIDTH + 2); // of its square map

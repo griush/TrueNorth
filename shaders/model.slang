@@ -28,6 +28,10 @@ struct Model_Constants {
 	Tree            *trees; // see `tree_vertex`
 	Tree_Light      *lights;
 	uint             surface;
+	uint             orm;         // see `orm_at`
+	uint             average_orm; // 8 bits each
+
+	float3 average() { return float3(average_orm & 255, average_orm >> 8 & 255, average_orm >> 16 & 255) / 255; }
 };
 static const uint FOLIAGE = 1; // as in pack.odin
 
@@ -70,7 +74,11 @@ float4 fragment_main(Varyings input) : SV_Target {
 	if (constants.normal != 0xFFFFFFFF && !leaves) {
 		normal = bumpy(normal, sample_texture(constants.normal, Sampler.Sharp_Repeat, input.uv).xy * 2 - 1, input.relative, input.uv);
 	}
-	return stored(f, tree_light(f, tree_light_at(f, input.relative), color.rgb, input.relative, normal, input.open, leaves));
+	Tree_Light light = tree_light_at(f, input.relative);
+	if (leaves) return stored(f, tree_light(f, light, color.rgb, input.relative, normal, input.open, true));
+	float3  orm     = orm_at(constants.orm, constants.average(), input.uv);
+	Surface surface = { color.rgb, normal, max(orm.y, 0.05), 1, orm.z, orm.x };
+	return stored(f, tree_light(f, light, surface, input.relative, input.open));
 }
 
 // Thin glass: the texture is the tint, and its alpha the opacity. Reflections are added on top, and hide the background according to Fresnel.
@@ -83,7 +91,7 @@ float4 glass_fragment(Varyings input) : SV_Target {
 	float  facing = -dot(normal, normalize(input.relative));
 	if (facing < 0) { normal = -normal; facing = -facing; } // the rear side is visible too
 
-	Surface mirror  = { 0, normal, 0.05, 1 };
+	Surface mirror  = { 0, normal, max(orm_at(constants.orm, constants.average(), input.uv).y, 0.05), 1, 0, 1 };
 	float4  light   = surface_light(f, color.rgb, input.relative, normal) * color.a + surface_light(f, mirror, input.relative);
 	float   opacity = lerp(color.a, 1, 0.04 + 0.96 * pow(1 - saturate(facing), 5));
 	light.rgb /= opacity;
@@ -123,8 +131,16 @@ float4 tree_fragment(Tree_Varyings input) : SV_Target {
 	Tree tree = constants.trees[input.tree];
 	if (!fade_visible(tree.fade, frac(noise + 0.5))) discard;
 	float3 normal = normalize(input.model.normal);
-	color.rgb = with_snow(color.rgb * (leaves ? tree_shade(tree) : 1), tree_snow(tree), dot(normal, f->local_up));
-	return stored(f, tree_light(f, constants.lights[input.tree], color.rgb, input.model.relative, normal, input.model.open, leaves));
+	if (!leaves && constants.normal != 0xFFFFFFFF) {
+		normal = bumpy(normal, sample_texture(constants.normal, Sampler.Sharp_Repeat, input.model.uv).xy * 2 - 1, input.model.relative, input.model.uv);
+	}
+	float  snow = tree_snow(tree);
+	color.rgb   = with_snow(color.rgb * (leaves ? tree_shade(tree) : 1), snow, dot(normal, f->local_up));
+	Tree_Light light = constants.lights[input.tree];
+	if (leaves) return stored(f, tree_light(f, light, color.rgb, input.model.relative, normal, input.model.open, true));
+	float3  orm     = orm_at(constants.orm, constants.average(), input.model.uv);
+	Surface surface = { color.rgb, normal, max(orm.y, 0.05), 0.5 * (1 - snow), orm.z, orm.x }; // bark has unresolved cavities, like loose ground
+	return stored(f, tree_light(f, light, surface, input.model.relative, input.model.open));
 }
 
 // Renders the impostor atlas of a tree, see trees.slang. Each view is an orthographic projection into one part of the atlas.

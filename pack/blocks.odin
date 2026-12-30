@@ -26,15 +26,18 @@ halve :: proc(level: []$T, size, half: [2]int) {
 
 /*
 BC1: each block of 4 x 4 texels has two RGB565 endpoints and 2 bits per texel, which select an endpoint or one of two interpolated colors. The
-endpoints are fitted along the principal axis of the block colors. `colors` are linear.
+endpoints are fitted along the principal axis of the block colors. `colors` are linear, and encoded as sRGB unless `linear` is set.
 */
-append_bc1_block :: proc(output: ^[dynamic]u8, colors: []$T, size, corner: [2]int) {
+append_bc1_block :: proc(output: ^[dynamic]u8, colors: []$T, size, corner: [2]int, linear := false) {
 	left, top := corner.x, corner.y
 	block: [16][3]f32
 	middle: [3]f32
 	for &color, i in block {
 		x, y := min(left + i % 4, size.x - 1), min(top + i / 4, size.y - 1)
-		for &channel, c in color { channel = from_linear(colors[y * size.x + x][c]) }
+		for &channel, c in color {
+			channel = colors[y * size.x + x][c]
+			if !linear { channel = from_linear(channel) }
+		}
 		middle += color / 16
 	}
 

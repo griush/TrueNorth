@@ -29,7 +29,7 @@ Ground_Materials :: struct {
 
 Pack_Material :: struct {
 	using material: pack.Material,
-	textures:       [2]int, // color and normal, indices into Models.textures
+	textures:       [3]int, // color, normal and ORM, indices into Models.textures. The last one is -1 if the values are constant.
 }
 
 // Must match Material in shaders/common/frame.slang.
@@ -39,6 +39,8 @@ Ground_Material :: struct {
 	normal:  u32,
 	repeats: f32, // see pack.Material
 	largest: f32,
+	orm:     u32, // texture index, or NO_TEXTURE
+	average_orm: [3]f32,
 	_:       u32,
 }
 
@@ -93,7 +95,12 @@ material_find :: proc(models: ^Models, wanted: string) -> (m: Pack_Material, err
 			color, has_color   := p.textures[from.color]
 			normal, has_normal := p.textures[from.normal]
 			if !has_color || !has_normal { return {}, .Corrupt }
-			m, fewest = {from, {color, normal}}, count
+			orm := -1
+			if from.orm != 0 {
+				has_orm: bool
+				if orm, has_orm = p.textures[from.orm]; !has_orm { return {}, .Corrupt }
+			}
+			m, fewest = {from, {color, normal, orm}}, count
 		}
 	}
 	return m, nil if fewest < max(int) else .Not_Found
@@ -104,17 +111,21 @@ materials_update :: proc(m: ^Ground_Materials, models: ^Models, frame: gpu.Frame
 	VISIBLE_BELOW :: 60_000 // m. Above this only flat colors are visible, so the textures are evicted.
 	table: [Ground_Kind]Ground_Material
 	for &out, kind in table {
-		out = {average = 0.2234, color = m.grey, normal = m.flat, repeats = 1} // value of GREY
+		out = {average = 0.2234, color = m.grey, normal = m.flat, repeats = 1, orm = NO_TEXTURE, average_orm = pack.DEFAULT_ORM} // value of GREY
 		from := m.list[kind].? or_continue
 		if height > VISIBLE_BELOW { continue }
 		color, normal := texture_use(models, from.textures[0]), texture_use(models, from.textures[1])
-		if color != .Ready || normal != .Ready { continue }
+		has_orm := from.textures[2] >= 0
+		orm     := texture_use(models, from.textures[2]) if has_orm else .Ready
+		if color != .Ready || normal != .Ready || orm != .Ready { continue }
 		out = {
 			average = from.average,
 			color   = models.textures[from.textures[0]].index,
 			normal  = models.textures[from.textures[1]].index,
 			repeats = from.repeats,
 			largest = from.largest,
+			orm     = models.textures[from.textures[2]].index if has_orm else NO_TEXTURE,
+			average_orm = from.average_orm,
 		}
 	}
 	buffer := m.buffers[frame.index]

@@ -87,6 +87,8 @@ Prop_Model :: struct {
 Prop_Part :: struct {
 	uv_low, uv_size: [2]f32,
 	color, normal:   u32,
+	orm:             u32,
+	average_orm:     [3]f32,
 }
 
 Prop_View :: struct {
@@ -250,7 +252,7 @@ props_update :: proc(p: ^Prop_Renderer, models: ^Models, ground: ^Ground, frame:
 		}
 		for part, i in m.parts {
 			material := m.materials[i]
-			memory.parts[parts^] = {part.uv_low, part.uv_size, models.textures[material.color].index, models.textures[material.normal].index if material.normal >= 0 else NO_TEXTURE}
+			memory.parts[parts^] = {part.uv_low, part.uv_size, models.textures[material.color].index, texture_or_none(models, material.normal), texture_or_none(models, material.orm), material.average_orm}
 			parts^ += 1
 		}
 		return true

@@ -71,6 +71,7 @@ generate_props :: proc() -> (ok: bool) {
 	options.author     = fmt.tprintf("%s by Poly Haven (polyhaven.com/a/%s), CC0", DUCT, DUCT)
 	options.scale      = DUCT_SCALE
 	options.finest     = 0.004
+	options.packed_occlusion = true
 	options.assemblies = assemblies[:]
 	if problem, failed := pack.add_gltf(&b, path, "prop roof duct", options).?; failed {
 		fmt.eprintfln("cannot import %s: %s", path, problem)
@@ -94,6 +95,7 @@ generate_props :: proc() -> (ok: bool) {
 	options.author     = fmt.tprintf("%s by Poly Haven (polyhaven.com/a/%s), CC0", AIRCON, AIRCON)
 	options.pixels     = 512
 	options.finest     = 0.004
+	options.packed_occlusion = true
 	options.opaque     = true
 	options.assemblies = units[:]
 	if problem, failed := pack.add_gltf(&b, aircon, "prop roof aircon", options).?; failed {
@@ -113,7 +115,7 @@ prop_files :: proc(name: string, materials: []string) -> (gltf: string, ok: bool
 	gltf = file(name, fmt.tprintf("%s.gltf", name), fmt.tprintf("gltf/1k/%s/%s_1k.gltf", name, name)) or_return
 	file(name, fmt.tprintf("%s.bin", name), fmt.tprintf("gltf/1k/%s/%s.bin", name, name)) or_return
 	for material in materials {
-		for kind in ([]string{"diff", "nor_gl"}) {
+		for kind in ([]string{"diff", "nor_gl", "arm"}) {
 			file(name, fmt.tprintf("textures/%s_%s_1k.jpg", material, kind), fmt.tprintf("jpg/1k/%s/%s_%s_1k.jpg", name, material, kind)) or_return
 		}
 	}

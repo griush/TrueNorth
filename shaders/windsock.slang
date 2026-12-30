@@ -183,7 +183,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 		if (inside) color *= 0.6; // less light in the interior
 		break;
 	}
-	case METAL:    color = float3(0.33, 0.34, 0.35); break;
+	case METAL:    color = float3(0.5, 0.51, 0.52); break; // weathered zinc
 	case PAINTED:  color = float3(0.6, 0.6, 0.58) * (input.at.x < 0.9 ? 0.85 : 1); break;
 	default:       color = float3(0.27, 0.26, 0.24); break;
 	}
@@ -191,7 +191,9 @@ float4 fragment_main(Varyings input) : SV_Target {
 	if (input.kind == CLOTH) {
 		light = surface_light(f, color, input.relative, normal, through);
 	} else {
-		Surface surface = { color, normal, 0.35, input.kind == CONCRETE ? 0 : 0.6 };
+		Surface surface = { color, normal, 0.4, 1, 0, 1 }; // paint
+		if (input.kind == METAL)    { surface.roughness = 0.5; surface.metalness = 1; }
+		if (input.kind == CONCRETE) { surface.roughness = 0.85; }
 		light = surface_light(f, surface, input.relative);
 	}
 	if (constants.lit != 0) {

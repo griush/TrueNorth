@@ -68,6 +68,7 @@ generate_plants :: proc() -> (ok: bool) {
 			scale         = p.scale,
 			foliage       = true,
 			low           = true,
+			packed_occlusion = true,
 			author        = fmt.tprintf("%s by Poly Haven (polyhaven.com/a/%s), CC0", p.source, p.source),
 			nodes         = names[first:][:len(p.nodes)],
 			opacity       = files[i].opacity,
@@ -91,7 +92,7 @@ plant_files :: proc(name: string) -> (gltf, opacity: string, ok: bool) {
 	}
 	gltf = file(name, fmt.tprintf("%s.gltf", name), fmt.tprintf("gltf/1k/%s/%s_1k.gltf", name, name)) or_return
 	file(name, fmt.tprintf("%s.bin", name), fmt.tprintf("gltf/1k/%s/%s.bin", name, name)) or_return
-	for kind in ([]string{"diff", "nor_gl"}) {
+	for kind in ([]string{"diff", "nor_gl", "arm"}) {
 		file(name, fmt.tprintf("textures/%s_%s_1k.jpg", name, kind), fmt.tprintf("jpg/1k/%s/%s_%s_1k.jpg", name, name, kind)) or_return
 	}
 	opacity = file(name, fmt.tprintf("textures/%s_alpha_1k.png", name), fmt.tprintf("png/1k/%s/%s_alpha_1k.png", name, name)) or_return

@@ -18,8 +18,8 @@ import "core:strings"
 glTF 2.0 importer. The scene description is JSON, with binary buffers, and .glb is the single-file container. Field names follow the
 specification: https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html
 
-Vertex data is addressed through accessors into views of buffers. Only the supported subset is parsed: no animations, and only base color, alpha
-and normal maps of materials.
+Vertex data is addressed through accessors into views of buffers. Only the supported subset is parsed: no animations, and only base color, alpha,
+normal, occlusion, roughness and metalness of materials. All textures of a material must use the same UV coordinates.
 */
 @(private)
 Gltf :: struct {
@@ -59,15 +59,26 @@ Gltf_Primitive :: struct {
 	mode:       Maybe(int),
 }
 
+// Linear albedo of the material that is assigned to primitives without one.
+DEFAULT_GREY :: 0.216
+
+// `Gltf_Source.materials` has an additional one at the end, the default.
 @(private)
 Gltf_Material :: struct {
 	name:                 string,
 	alphaMode:            string,
 	alphaCutoff:          Maybe(f32),
 	normalTexture:        Maybe(Gltf_Texture),
+	occlusionTexture:     Maybe(struct {
+		using texture: Gltf_Texture,
+		strength:      Maybe(f32),
+	}),
 	pbrMetallicRoughness: struct {
 		baseColorFactor:  Maybe([4]f32),
 		baseColorTexture: Maybe(Gltf_Texture),
+		metallicFactor:   Maybe(f32),
+		roughnessFactor:  Maybe(f32),
+		metallicRoughnessTexture: Maybe(Gltf_Texture),
 	},
 	extensions: struct {
 		// Equivalent legacy extension.
@@ -173,8 +184,15 @@ _gltf_open :: proc(path: string) -> (source: Gltf_Source, problem: Problem) {
 	}
 	for &m in source.materials {
 		old := m.extensions.KHR_materials_pbrSpecularGlossiness.? or_continue
-		m.pbrMetallicRoughness = {old.diffuseFactor, old.diffuseTexture}
+		m.pbrMetallicRoughness = {baseColorFactor = old.diffuseFactor, baseColorTexture = old.diffuseTexture}
 	}
+	materials := make([]Gltf_Material, len(source.materials) + 1)
+	copy(materials, source.materials)
+	materials[len(source.materials)] = {
+		name = "default",
+		pbrMetallicRoughness = {baseColorFactor = [4]f32{DEFAULT_GREY, DEFAULT_GREY, DEFAULT_GREY, 1}, roughnessFactor = DEFAULT_ORM.g, metallicFactor = DEFAULT_ORM.b},
+	}
+	source.materials = materials
 
 	source.bytes = make([][]u8, len(source.buffers))
 	for buffer, i in source.buffers {
@@ -329,7 +347,8 @@ _gltf_visit :: proc(source: Gltf_Source, index: int, parent: matrix[4, 4]f32, de
 @(private="file")
 _gltf_piece :: proc(source: Gltf_Source, primitive: Gltf_Primitive, transform: matrix[4, 4]f32) -> (piece: Piece, problem: Problem) {
 	material, has_material := primitive.material.?
-	if !has_material || material < 0 || material >= len(source.materials) { return piece, "a primitive has no material" }
+	last := len(source.materials) - 1 // the default one
+	if !has_material { material = last } else if material < 0 || material >= last { return piece, "invalid material index" }
 	piece.material = material
 	color, has_color := source.materials[material].pbrMetallicRoughness.baseColorTexture.?
 

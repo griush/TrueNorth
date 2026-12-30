@@ -84,15 +84,15 @@ float3 rock_color(Ground_Cover cover) {
 }
 
 // A second material is only sampled at the boundary between two rock types.
-Ground_Sample sample_rock(Frame_Constants *f, Ground_Cover cover, int2 origin, float2 at, float2 dx, float2 dy) {
+Ground_Sample sample_rock(Frame_Constants *f, Ground_Cover cover, int2 origin, float2 at, float2 dx, float2 dy, bool rough) {
 	uint  first = cover.rocks.x;
 	bool4 same  = cover.rocks == first;
-	Ground_Sample s = sample_material(f, ROCK_MATERIALS[min(first, ROCK_TYPES - 1)], origin, at, dx, dy);
+	Ground_Sample s = sample_material(f, ROCK_MATERIALS[min(first, ROCK_TYPES - 1)], origin, at, dx, dy, rough);
 	if (all(same)) return s;
 	uint  second = cover.rocks[!same.y ? 1 : !same.z ? 2 : 3];
 	float part   = dot(cover.amounts, float4(!same));
-	Ground_Sample t = sample_material(f, ROCK_MATERIALS[min(second, ROCK_TYPES - 1)], origin, at, dx, dy);
-	return { lerp(s.color, t.color, part), lerp(s.slope, t.slope, part), lerp(s.height, t.height, part) };
+	Ground_Sample t = sample_material(f, ROCK_MATERIALS[min(second, ROCK_TYPES - 1)], origin, at, dx, dy, rough);
+	return mix_samples(s, t, part);
 }
 
 // Appearance of a land cover class.
@@ -153,6 +153,9 @@ float3 field_color(Frame_Constants *f, Ground_Place on, float summer, out uint m
 	return lerp(average, color, field.visible);
 }
 
+// Visibility of the specular reflection of rough ground. At a distance it is part of the measured albedo.
+public float specular_seen(Ground_Place on) { return smoothstep(3000, 1500, length(on.relative)); }
+
 /*
 Terrain albedo.
 
@@ -163,14 +166,19 @@ Terrain albedo.
 	cover:     land cover
 	normal:    surface normal, perturbed by the normal map of the material
 	water:     output, water fraction, which is shaded separately: see `water_light`
+	orm:       output, see Ground_Sample
+	shine:     output, specular intensity
 */
 public float3 ground_color(
 	Frame_Constants *f, Ground_Place on, float3 satellite, float3 soft, float3 real, float line, Ground_Cover cover,
-	inout float3 normal, out float water
+	inout float3 normal, out float water, out float3 orm, out float shine
 ) {
 	float patches = on.patches;
 	float sin_latitude = on.up.z; /* sine of the latitude */
 	water = 0;
+	orm   = mean_orm(f, GRASSES);
+	shine = 0;
+	bool rough = specular_seen(on) > 0;
 
 	float t_height = snow_amount_at(line, on.height, on.shade, sin_latitude, patches);
 	float t_slope = smoothstep(0.4, 0.9, on.slope + patches * 0.06);
@@ -190,7 +198,7 @@ public float3 ground_color(
 	float  known = cover.detail * (1 - dot(cover.amounts, float4(cover.types == 0)));
 	if (known > 0) {
 		float  summer = 0.5 - 0.5 * f->season * sign(sin_latitude);
-		float3 color = 0;
+		float3 color = 0, sum_orm = 0;
 		float  rock = 0, snow = 0, total = 0;
 		ground_height = 0;
 		for (int i = 0; i < 4; i++) {
@@ -218,11 +226,13 @@ public float3 ground_color(
 			own = type == TOWN ? lerp(own, real, 0.9) : lerp(own, soft, f->tint * (type == CROPS ? 0.6 : 1));
 
 			/* height-based blending, for a sharper transition */
-			Ground_Sample s = sample_material(f, material, on.origin, on.at, on.dx, on.dy);
+			Ground_Sample s = sample_material(f, material, on.origin, on.at, on.dx, on.dy, rough);
 			float w = amount * (amount < 0.98 ? 0.1 + s.height * s.height * 2 : 1);
 			color += own * s.color * w;
 			bumps += s.slope * w * (type == TOWN ? 0.3 : 1);
 			ground_height += s.height * w;
+			sum_orm += s.orm * w;
+			shine   += material_shine(material) * w;
 			rock  += look.rock * w;
 			snow  += white * w;
 			total += w;
@@ -230,6 +240,8 @@ public float3 ground_color(
 		color /= total;
 		bumps *= known / total;
 		ground_height /= total;
+		orm    = lerp(orm, sum_orm / total, known);
+		shine *= known / total;
 		plants      = lerp(plants, color * (1 + patches * 0.25), known);
 		rock_amount = lerp(1, rock / total, known);
 		snow_amount = lerp(1, snow / total, known);
@@ -246,19 +258,19 @@ public float3 ground_color(
 		float  x = dot(normal, on.axis_x), y = dot(normal, on.axis_y);
 		bool   along_y = abs(x) > abs(y); /* horizontal direction along the slope */
 		float3 rock_normal = 0;
-		Ground_Sample s = { 0, 0, 0 };
+		Ground_Sample s = no_sample();
 		if (steep < 1) {
-			s = sample_rock(f, cover, on.origin, on.at, on.dx, on.dy);
-			rock_normal = -(on.axis_x * s.slope.x + on.axis_y * s.slope.y) * (1 - steep);
-			s.color *= 1 - steep; s.height *= 1 - steep;
+			Ground_Sample top = sample_rock(f, cover, on.origin, on.at, on.dx, on.dy, rough);
+			rock_normal = -(on.axis_x * top.slope.x + on.axis_y * top.slope.y) * (1 - steep);
+			add_sample(s, top, 1 - steep);
 		}
 		if (steep > 0) {
 			const float QUAD = 19.09; /* m */
 			float2 at = float2(along_y ? on.at.y : on.at.x, -on.height / QUAD);
 			float2 dx = float2(along_y ? on.dx.y : on.dx.x, -on.height_x / QUAD), dy = float2(along_y ? on.dy.y : on.dy.x, -on.height_y / QUAD);
-			Ground_Sample side = sample_rock(f, cover, int2(along_y ? on.origin.y : on.origin.x, 0), at, dx, dy);
+			Ground_Sample side = sample_rock(f, cover, int2(along_y ? on.origin.y : on.origin.x, 0), at, dx, dy, rough);
 			rock_normal -= ((along_y ? on.axis_y : on.axis_x) * side.slope.x - on.up * side.slope.y) * steep;
-			s.color += side.color * steep; s.height += side.height * steep;
+			add_sample(s, side, steep);
 		}
 		/* tinted with the surrounding albedo */
 		float3 tinted = lerp(rock_color(cover), soft, 0.5) * lerp(1, s.color, cover.detail);
@@ -267,15 +279,19 @@ public float3 ground_color(
 		color  = lerp(color, tinted, t_rock);
 		bumped = lerp(bumped, normal + rock_normal * cover.detail, t_rock);
 		ground_height = lerp(ground_height, s.height, t_rock);
+		orm   = lerp(orm, s.orm, t_rock);
+		shine = lerp(shine, LOOSE_SHINE, t_rock);
 	}
 
 	/* snow accumulates in depressions, and slides off steep slopes */
 	float t_snow = t_height * snow_amount * (1 - t_slope * rock_amount);
 	if (t_snow > 0) {
 		t_snow = lerp(t_snow, smoothstep(0.3, 0.7, t_snow + (0.5 - ground_height) * 0.4), cover.detail);
-		Ground_Sample s = sample_material(f, SNOWY, on.origin, on.at, on.dx, on.dy);
+		Ground_Sample s = sample_material(f, SNOWY, on.origin, on.at, on.dx, on.dy, rough);
 		color  = lerp(color, SNOW * lerp(1, s.color, cover.detail), t_snow);
 		bumped = lerp(bumped, normal - (on.axis_x * s.slope.x + on.axis_y * s.slope.y) * cover.detail, t_snow);
+		orm    = lerp(orm, s.orm, t_snow);
+		shine  = lerp(shine, LOOSE_SHINE, t_snow);
 	}
 	normal = normalize(bumped);
 	return color;

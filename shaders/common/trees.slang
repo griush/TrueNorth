@@ -77,6 +77,13 @@ public float4 tree_light(Frame_Constants *f, Tree_Light at, float3 color, float3
 	return through_air(at.air, float4(light.rgb * open, light.a));
 }
 
+// The same for bark and other solid parts, with a specular component.
+public float4 tree_light(Frame_Constants *f, Tree_Light at, Surface surface, float3 relative, float open) {
+	if (any(at.light.sun > 0) && dot(surface.normal, f->sun_direction) > 0) at.light.sun *= near_shadows(f, relative);
+	float4 light = surface_light(f, at.light, surface, relative);
+	return through_air(at.air, float4(light.rgb * open, light.a));
+}
+
 public float3 with_snow(float3 color, float snow, float up) {
 	return lerp(color, float3(0.75, 0.76, 0.8), snow * saturate(0.2 + up * 0.9));
 }

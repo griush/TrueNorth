@@ -74,7 +74,8 @@ Model :: struct {
 }
 
 Model_Material :: struct {
-	color, normal: int, // indices into `Models.textures`. `normal` is -1 if there is none.
+	color, normal, orm: int, // indices into `Models.textures`. The last two are -1 if there is none.
+	average_orm:   [3]f32,
 	cut:           f32,
 	surface:       pack.Surface,
 }
@@ -96,6 +97,8 @@ Model_Constants :: struct {
 	cut:             f32,
 	trees, lights:   gpu.Address, // instance data of forests, replacing `rotation` and `position`
 	surface:         pack.Surface,
+	orm:             u32,
+	average_orm:     [4]u8, // unorm, due to the size limit of push constants
 	_:               u32,
 }
 
@@ -248,7 +251,7 @@ model_use :: proc(models: ^Models, index: int) -> Load_State {
 	}
 	result := Load_State.Ready
 	for m in model.materials {
-		for texture in ([2]int{m.color, m.normal}) {
+		for texture in ([3]int{m.color, m.normal, m.orm}) {
 			if texture < 0 { continue }
 			state := texture_use(models, texture)
 			if state == .Failed { return .Failed }
@@ -295,7 +298,11 @@ model_read :: proc(owner: rawptr, index: int) {
 			if material.normal != 0 {
 				if normal, found = p.textures[material.normal]; !found { return .Not_Found }
 			}
-			model.materials[i] = {color, normal, material.cut, material.surface}
+			orm := -1
+			if material.orm != 0 {
+				if orm, found = p.textures[material.orm]; !found { return .Not_Found }
+			}
+			model.materials[i] = {color, normal, orm, material.average_orm, material.cut, material.surface}
 		}
 		model.radius = 0
 		for v in model.vertices {
@@ -361,7 +368,7 @@ models_update :: proc(models: ^Models, cmd: ^gpu.Command_Buffer, dt: f64) {
 @(private="file")
 texture_send :: proc(models: ^Models, cmd: ^gpu.Command_Buffer, t: ^Loaded_Texture) -> gpu.Error {
 	@(static, rodata)
-	FORMATS := [pack.Texture_Format]gpu.Format{.BC1 = .BC1_Srgb, .BC3 = .BC3_Srgb, .BC5 = .BC5_Unorm}
+	FORMATS := [pack.Texture_Format]gpu.Format{.BC1 = .BC1_Srgb, .BC3 = .BC3_Srgb, .BC5 = .BC5_Unorm, .BC1_Linear = .BC1_Unorm}
 	buffer := gpu.buffer_create_from(models.device, t.content.pixels) or_return
 	append(&models.uploads, Texture_Upload{buffer, models.frame})
 	t.texture = gpu.texture_create(models.device, {
@@ -400,12 +407,20 @@ version_parts :: proc(model: Model, version: int) -> []pack.Part {
 	return model.parts[v.first_part:][:v.part_count]
 }
 
-// Textures of a part returned by `version_parts`.
-part_material :: proc(models: ^Models, model: Model, version, part: int) -> (color, normal: u32, cut: f32, surface: pack.Surface) {
+// The material of a part returned by `version_parts`.
+part_material :: proc(models: ^Models, model: Model, version, part: int, constants: ^Model_Constants) {
 	v := model.versions[min(version, len(model.versions) - 1)]
 	m := model.materials[int(v.first_part) + part]
-	return models.textures[m.color].index, models.textures[m.normal].index if m.normal >= 0 else NO_TEXTURE, m.cut, m.surface
+	constants.color       = models.textures[m.color].index
+	constants.normal      = texture_or_none(models, m.normal)
+	constants.orm         = texture_or_none(models, m.orm)
+	for n, i in m.average_orm { constants.average_orm[i] = u8(clamp(n, 0, 1) * 255 + 0.5) }
+	constants.cut         = m.cut
+	constants.surface     = m.surface
 }
+
+// Descriptor index of a resident texture.
+texture_or_none :: proc(models: ^Models, index: int) -> u32 { return models.textures[index].index if index >= 0 else NO_TEXTURE }
 
 // `version` is the LOD, 0 is the most detailed. With `glass`, only the glass is drawn, which is blended and must follow all opaque geometry.
 models_draw :: proc(models: ^Models, cmd: ^gpu.Command_Buffer, frame: gpu.Address, camera: Camera, version: int, glass := false) {
@@ -434,7 +449,7 @@ models_draw :: proc(models: ^Models, cmd: ^gpu.Command_Buffer, frame: gpu.Addres
 		}
 		for part, i in version_parts(model, version) {
 			constants.uv_low, constants.uv_size = part.uv_low, part.uv_size
-			constants.color, constants.normal, constants.cut, constants.surface = part_material(models, model, version, i)
+			part_material(models, model, version, i, &constants)
 			if (constants.surface == .Glass) != glass { continue }
 			gpu.cmd_push_constants(cmd, &constants)
 			gpu.cmd_draw_indexed(cmd, model.index_buffer, int(part.first_index), int(part.index_count))

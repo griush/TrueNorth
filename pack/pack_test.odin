@@ -56,6 +56,7 @@ test_trees :: proc(t: ^testing.T) {
 				testing.expect_value(t, material_err, nil)
 				testing.expect_value(t, pack.entries[pack.by_id[material.color]].kind,  Kind.Texture)
 				if material.normal != 0 { testing.expect_value(t, pack.entries[pack.by_id[material.normal]].kind, Kind.Texture) }
+				if material.orm != 0 { testing.expect_value(t, pack.entries[pack.by_id[material.orm]].kind, Kind.Texture) }
 			}
 			testing.expect(t, count <= last && count > 0) // equal if the source is within the budget of several LODs
 			last = count
@@ -158,7 +159,8 @@ test_broken_gltf :: proc(t: ^testing.T) {
 	try(t, `{"scenes": [{"nodes": [7]}]}`, "invalid node index")
 	try(t, `{"scenes": [{"nodes": [0]}], "nodes": [{"children": [0]}]}`, "invalid node hierarchy")
 	try(t, START + `"meshes": [{"primitives": [{"mode": 1}]}]}`, "only triangle lists")
-	try(t, START + `"meshes": [{"primitives": [{}]}]}`, "no material")
+	try(t, START + `"meshes": [{"primitives": [{}]}]}`, "no vertices")
+	try(t, START + `"meshes": [{"primitives": [{"material": 0}]}]}`, "invalid material index")
 	MATERIAL :: START + `"materials": [{"name": "m", "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}], "meshes": [{"primitives": [` +
 		`{"material": 0, "attributes": {"POSITION": 0, "TEXCOORD_0": 0}}]}], `
 	try(t, MATERIAL + `"accessors": []}`, "invalid vertex accessor")
@@ -353,4 +355,131 @@ test_broken :: proc(t: ^testing.T) {
 	entries[1] = entry
 	entries[1].offset = max(u64)
 	testing.expect_value(t, try(t, bytes), Pack_Error.Corrupt)
+}
+
+// Occlusion, roughness and metalness of glTF materials, with their factors and defaults.
+@(test)
+test_orm :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	POINTS := [?][3]f32{{0, 2, 0}, {-1, 0, 0}, {1, 0, 0}}
+	UVS    := [?][2]f32{{0, 0}, {1, 0}, {0, 1}}
+	points, _ := base64.encode(slice.to_bytes(POINTS[:]), allocator = context.temp_allocator)
+	uvs, _    := base64.encode(slice.to_bytes(UVS[:]),    allocator = context.temp_allocator)
+	// 1 x 1 pixel with the values 51, 102 and 204: 0.2, 0.4 and 0.8.
+	PIXEL :: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMwTjsDAAI1AWaKkkQyAAAAAElFTkSuQmCC"
+	Case :: struct { material: string, packed, has_texture: bool, orm: [3]f32 }
+	for c in ([]Case{
+		{`"pbrMetallicRoughness": {}`, false, false, {1, 1, 1}}, // defaults of the specification
+		{`"pbrMetallicRoughness": {"roughnessFactor": 0.3, "metallicFactor": 0}`, false, false, {1, 0.3, 0}},
+		{`"pbrMetallicRoughness": {"roughnessFactor": 0.5, "metallicRoughnessTexture": {"index": 0}}`, false, true, {1, 0.2, 0.8}},
+		{`"pbrMetallicRoughness": {"metallicRoughnessTexture": {"index": 0}}`, true, true, {0.2, 0.4, 0.8}},
+		{`"pbrMetallicRoughness": {"metallicRoughnessTexture": {"index": 0}}, "occlusionTexture": {"index": 0, "strength": 0.5}`, false, true, {0.6, 0.4, 0.8}},
+		{`"pbrMetallicRoughness": {"metallicFactor": 0}, "occlusionTexture": {"index": 0}`, false, true, {0.2, 1, 0}},
+	}) {
+		file := temporary_path(t, "truenorth-*.gltf")
+		defer os.remove(file)
+		testing.expect_value(t, os.write_entire_file(file, strings.concatenate({`{"asset": {"copyright": "Someone"}, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0, "name": "Pane"}],`,
+			`"materials": [{"name": "m", `, c.material, `}], "textures": [{"source": 0}], "images": [{"uri": "data:image/png;base64,`, PIXEL, `"}],`,
+			`"meshes": [{"primitives": [{"material": 0, "attributes": {"POSITION": 0, "TEXCOORD_0": 1}}]}],`,
+			`"buffers": [{"uri": "data:;base64,`, points, `", "byteLength": 36}, {"uri": "data:;base64,`, uvs, `", "byteLength": 24}],`,
+			`"bufferViews": [{"buffer": 0, "byteLength": 36}, {"buffer": 1, "byteLength": 24}],`,
+			`"accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}, {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC2"}]}`},
+			context.temp_allocator)), nil)
+		b := builder_create()
+		defer builder_destroy(&b)
+		options := IMPORT_NORMAL
+		options.packed_occlusion = c.packed
+		if !testing.expect_value(t, add_gltf(&b, file, "", options), nil) { continue }
+		path := temporary_path(t, "truenorth-*.pack")
+		defer os.remove(path)
+		testing.expect_value(t, builder_write(&b, path), nil)
+		pack, err := open(path)
+		if !testing.expect_value(t, err, nil) { return }
+		defer close(&pack)
+		id, _ := find(pack, .Material, "m")
+		material, material_err := read_material(pack, id)
+		testing.expect_value(t, material_err, nil)
+		testing.expect_value(t, material.orm != 0, c.has_texture)
+		testing.expectf(t, linalg.distance(material.average_orm, c.orm) < 0.01, "%s: got %v", c.material, material.average_orm)
+	}
+}
+
+// The variance of the normals that the mipmaps lose is added to the roughness, and only that.
+@(test)
+test_roughness_mipmaps :: proc(t: ^testing.T) {
+	SIZE :: 8
+	last_roughness :: proc(slope: f32) -> f32 {
+		orm, normals: [SIZE * SIZE][4]f32
+		for &p, i in orm {
+			p = {1, 0.4, 0, 0}
+			normals[i].xyz = linalg.normalize([3]f32{slope if i % 2 == 0 else -slope, 0, 1})
+		}
+		out: [dynamic]u8
+		defer delete(out)
+		append_orm_mipmaps(&out, orm[:], normals[:], SIZE)
+		block := out[len(out) - 8:] // the last mip level is a single texel
+		return from_565(u16(block[0]) | u16(block[1]) << 8).g
+	}
+	testing.expect(t, abs(last_roughness(0) - 0.4) < 0.02)
+	expected := math.pow(math.pow(f32(0.4), 4) + 0.3 * 0.3, 0.25)
+	testing.expectf(t, abs(last_roughness(0.3) - expected) < 0.02, "got %v, expected %v", last_roughness(0.3), expected)
+}
+
+// Materials of older versions are shorter.
+@(test)
+test_old_material :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	b := builder_create()
+	defer builder_destroy(&b)
+	material := Material{average = {1, 2, 3}, cut = 0.5, surface = .Cutout, average_orm = {0.1, 0.2, 0.3}}
+	bytes := mem.ptr_to_bytes(&material)
+	_, err_1 := builder_add(&b, .Material, "1", "nobody", bytes[:offset_of(Material, surface)], 4)
+	_, err_3 := builder_add(&b, .Material, "3", "nobody", bytes[:offset_of(Material, orm)], 4)
+	testing.expect(t, err_1 == nil && err_3 == nil)
+	path := temporary_path(t, "truenorth-*.pack")
+	defer os.remove(path)
+	testing.expect_value(t, builder_write(&b, path), nil)
+	pack, err := open(path)
+	if !testing.expect_value(t, err, nil) { return }
+	defer close(&pack)
+	for surface in ([]Surface{.Foliage, .Cutout}) {
+		id, _ := find(pack, .Material, "1" if surface == .Foliage else "3")
+		read, read_err := read_material(pack, id)
+		testing.expect_value(t, read_err, nil)
+		testing.expect_value(t, read.surface, surface)
+		testing.expect_value(t, read.orm, 0)
+		testing.expect_value(t, read.average_orm, DEFAULT_ORM)
+	}
+}
+
+// Primitives without a material get a gray one, which is shared by all models.
+@(test)
+test_default_material :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	POINTS := [?][3]f32{{0, 2, 0}, {-1, 0, 0}, {1, 0, 0}}
+	points, _ := base64.encode(slice.to_bytes(POINTS[:]), allocator = context.temp_allocator)
+	b := builder_create()
+	defer builder_destroy(&b)
+	for name in ([]string{"a", "b"}) {
+		file := temporary_path(t, "truenorth-*.gltf")
+		defer os.remove(file)
+		testing.expect_value(t, os.write_entire_file(file, strings.concatenate({`{"asset": {"copyright": "Someone"}, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0, "name": "`, name, `"}],`,
+			`"meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}], "buffers": [{"uri": "data:;base64,`, points, `", "byteLength": 36}],`,
+			`"bufferViews": [{"buffer": 0, "byteLength": 36}], "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}]}`}, context.temp_allocator)), nil)
+		testing.expect_value(t, add_gltf(&b, file), nil)
+	}
+	testing.expect_value(t, len(b.entries), 4) // two models, a material and its color
+	path := temporary_path(t, "truenorth-*.pack")
+	defer os.remove(path)
+	testing.expect_value(t, builder_write(&b, path), nil)
+	pack, err := open(path)
+	if !testing.expect_value(t, err, nil) { return }
+	defer close(&pack)
+	id, found := find(pack, .Material, "default")
+	testing.expect(t, found)
+	material, material_err := read_material(pack, id)
+	testing.expect_value(t, material_err, nil)
+	testing.expect_value(t, material.surface, Surface.Opaque)
+	testing.expect_value(t, material.average_orm, DEFAULT_ORM)
+	testing.expect(t, linalg.distance(material.average, [3]f32{DEFAULT_GREY, DEFAULT_GREY, DEFAULT_GREY}) < 1e-4)
 }

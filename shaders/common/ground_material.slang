@@ -17,11 +17,35 @@ public static const uint ASPHALT_NEW = 8; // followed by worn and old, see aspha
 public static const uint ROCKS_VOLCANIC = 11, SAND_DESERT = 12;
 public static const uint ROOF_TILES = 13, ROOF_SLATE = 14, ROOF_BITUMEN = 15, WALL_BRICK = 16, WALL_PLASTER = 17, WALL_CONCRETE = 18, WALL_METAL = 19;
 
+/*
+Specular intensity. Vegetation shadows its own reflections at grazing angles, so it has none, like the leaves of the models. Loose ground has cavities that
+the normal maps don't resolve.
+*/
+public static const float LOOSE_SHINE = 0.5;
+public float material_shine(uint material) { return material == GRASSES || material == SHRUBS ? 0 : LOOSE_SHINE; }
+
 public struct Ground_Sample {
 	public float3 color;  // relative to the mean, 1 is neutral
 	public float2 slope;  // normal map slope along both texture axes
 	public float  height; // 0 to 1
+	public float3 orm;    // occlusion relative to the mean, roughness and metalness
 };
+
+// Adds `s` with a weight. Start with an empty sample.
+public Ground_Sample no_sample() { return { 0, 0, 0, 0 }; }
+public void add_sample(inout Ground_Sample sum, Ground_Sample s, float weight) {
+	sum.color  += s.color  * weight;
+	sum.slope  += s.slope  * weight;
+	sum.height += s.height * weight;
+	sum.orm    += s.orm    * weight;
+}
+
+public Ground_Sample mix_samples(Ground_Sample a, Ground_Sample b, float part) {
+	return { lerp(a.color, b.color, part), lerp(a.slope, b.slope, part), lerp(a.height, b.height, part), lerp(a.orm, b.orm, part) };
+}
+
+// Mean values of a material, with a neutral occlusion.
+public float3 mean_orm(Frame_Constants *f, uint material) { return float3(1, f->materials[material].average_orm.yz); }
 
 /*
 Tiling is hidden by dividing the ground into irregular patches, each with a different offset of the texture. The patches are the contour bands of a
@@ -34,7 +58,7 @@ static const int   NOISE_SIZE  = 128; // as in noise.slang
 // Asphalt aggregate has no discernible features, and is not worth the cost.
 static const uint  UNIFORM = 7u << ASPHALT_NEW;
 
-Ground_Sample sample_offset(Material m, float2 uv, float2 dx, float2 dy, float2 offset) {
+Ground_Sample sample_offset(Material m, float2 uv, float2 dx, float2 dy, float2 offset, bool rough = true) {
 	float4 color  = sample_texture_gradient(m.color,  Sampler.Sharp_Repeat, uv + offset, dx, dy);
 	float2 normal = sample_texture_gradient(m.normal, Sampler.Sharp_Repeat, uv + offset, dx, dy).xy * 2 - 1;
 
@@ -42,6 +66,11 @@ Ground_Sample sample_offset(Material m, float2 uv, float2 dx, float2 dy, float2 
 	s.color  = color.rgb / m.average;
 	s.slope  = normal / max(sqrt(saturate(1 - dot(normal, normal))), 0.35) * float2(1, -1); // texture rows run downwards, while the normal map uses y up
 	s.height = color.a;
+	s.orm    = float3(1, m.average_orm.yz);
+	if (rough && m.orm != 0xFFFFFFFF) {
+		s.orm    = sample_texture_gradient(m.orm, Sampler.Sharp_Repeat, uv + offset, dx, dy).rgb;
+		s.orm.x /= max(m.average_orm.x, 0.05);
+	}
 	return s;
 }
 
@@ -60,51 +89,44 @@ float2 band_offset(float band) { return frac(band * float2(0.7548777, 0.5698403)
 	at:     position in the tile, in the same quads
 	dx, dy: its screen-space derivatives
 */
-Ground_Sample sample_size(Frame_Constants *f, Material m, uint material, int2 origin, float2 at, float2 dx, float2 dy, float larger) {
+Ground_Sample sample_size(Frame_Constants *f, Material m, uint material, int2 origin, float2 at, float2 dx, float2 dy, float larger, bool rough) {
 	float  repeats = m.repeats * exp2(-2 * larger);
 	float2 uv      = frac(float2(origin) * repeats) + at * repeats;
 	dx *= repeats;
 	dy *= repeats;
-	if ((UNIFORM >> material & 1) != 0) return sample_offset(m, uv, dx, dy, 0);
+	if ((UNIFORM >> material & 1) != 0) return sample_offset(m, uv, dx, dy, 0, rough);
 
 	float  cells = repeats / PATCH_CELL;
 	float2 p     = frac(float2(origin) * cells / NOISE_SIZE) + at * cells / NOISE_SIZE;
 	float  bands = sample_volume(f->noise, Sampler.Linear_Repeat, float3(p, (material * 5 + larger + 0.5) / NOISE_SIZE), 0).x * PATCH_BANDS;
 	float  band  = floor(bands);
 	float  part  = saturate((bands - band - 0.5) / PATCH_BLEND + 0.5); // weight of the next band
-	Ground_Sample s = sample_offset(m, uv, dx, dy, band_offset(part >= 1 ? band + 1 : band));
+	Ground_Sample s = sample_offset(m, uv, dx, dy, band_offset(part >= 1 ? band + 1 : band), rough);
 	if (part > 0 && part < 1) {
 		// Height-based blending, for a transition along the features of the material.
-		Ground_Sample t = sample_offset(m, uv, dx, dy, band_offset(band + 1));
+		Ground_Sample t = sample_offset(m, uv, dx, dy, band_offset(band + 1), rough);
 		float a = (1 - part) * (0.05 + s.height * s.height), b = part * (0.05 + t.height * t.height);
-		part = b / (a + b);
-		s.color  = lerp(s.color,  t.color,  part);
-		s.slope  = lerp(s.slope,  t.slope,  part);
-		s.height = lerp(s.height, t.height, part);
+		s = mix_samples(s, t, b / (a + b));
 	}
 	return s;
 }
 
-public Ground_Sample sample_material(Frame_Constants *f, uint material, int2 origin, float2 at, float2 dx, float2 dy) {
+// Without `rough`, `orm` only contains the mean values.
+public Ground_Sample sample_material(Frame_Constants *f, uint material, int2 origin, float2 at, float2 dx, float2 dy, bool rough = true) {
 	Material m     = f->materials[material];
 	float    pixel = min(length(dx), length(dy)) * m.repeats * 1024; // pixel footprint in texels
 	float    seen  = saturate(2 - pixel * exp2(-2 * m.largest) / 24); // fades to the mean color beyond the largest scale
-	if (seen == 0) return { 1, 0, 0.5 };
+	Ground_Sample mean = { 1, 0, 0.5, float3(1, m.average_orm.yz) };
+	if (seen == 0) return mean;
 	float    size  = clamp(log2(max(pixel, 1)) / 2, 0, m.largest);
 	float    small = floor(size);
 	float    next  = smoothstep(0.6, 1, size - small);
 
-	Ground_Sample s = sample_size(f, m, material, origin, at, dx, dy, small);
+	Ground_Sample s = sample_size(f, m, material, origin, at, dx, dy, small, rough);
 	if (next > 0) {
-		Ground_Sample l = sample_size(f, m, material, origin, at, dx, dy, small + 1);
-		s.color  = lerp(s.color,  l.color,  next);
-		s.slope  = lerp(s.slope,  l.slope,  next);
-		s.height = lerp(s.height, l.height, next);
+		s = mix_samples(s, sample_size(f, m, material, origin, at, dx, dy, small + 1, rough), next);
 	}
-	s.color   = lerp(1, s.color, seen);
-	s.slope  *= seen;
-	s.height  = lerp(0.5, s.height, seen);
-	return s;
+	return mix_samples(mean, s, seen);
 }
 
 float random(int3 at) {

@@ -41,6 +41,7 @@ Import_Options :: struct {
 	foliage:       bool, // materials with alpha are foliage. Otherwise they are cutouts or glass, according to their alpha mode.
 	low:           bool, // foliage that starts at the ground, as opposed to the crown of a tree. Affects the shading.
 	assemblies:    []Assembly, // builds these models out of nodes of the file, in place of its own
+	packed_occlusion: bool, // the red channel of the roughness texture is the occlusion, even if the file doesn't reference it
 	opaque:        bool, // omits parts with transparent materials, such as grilles
 	finest:        f32, // m, omits smaller details of solid models. After scaling.
 	opacity:       string, // path of a separate opacity map for the materials with alpha, for files with JPEG textures
@@ -200,15 +201,63 @@ _add_gltf_material :: proc(b: ^Builder, source: Gltf_Source, index: int, notice:
 	bytes  := _encode_tested(color, material.cut) if is_tested else _encode(color, format)
 	material.color = _add_texture(b, fmt.aprintf("%s color", name), notice, bytes, format, size) or_return
 	// Leaves are shaded with the smoothed normals of the crown, where normal maps would only add noise.
+	normal: Image
 	if bumps, has_bumps := from.normalTexture.?; has_bumps && surface != .Foliage {
-		normal := _gltf_image(source, bumps) or_return
+		normal = _gltf_image(source, bumps) or_return
 		for &p in normal.pixels { p = p * 2 - 1 }
 		normal = _resize(normal, options.pixels)
 		material.normal = _add_texture(b, fmt.aprintf("%s normal", name), notice, _encode(normal, .BC5), .BC5, normal.size) or_return
 	}
+	_add_orm(b, source, from, surface, normal, name, notice, options, &material) or_return
 	added, err := builder_add(b, .Material, name, notice, mem.ptr_to_bytes(&material), 4)
 	if err != nil { return 0, fmt.aprintf("cannot add the material: %v", err) }
 	return added, nil
+}
+
+/*
+Occlusion, roughness and metalness. Constant values are stored in the material instead of a texture. Foliage has no specular reflection, and therefore no
+texture either.
+*/
+@(private="file")
+_add_orm :: proc(b: ^Builder, source: Gltf_Source, from: Gltf_Material, surface: Surface, normal: Image, name, notice: string, options: Import_Options, material: ^Material) -> (problem: Problem) {
+	pbr := from.pbrMetallicRoughness
+	if _, is_legacy := from.extensions.KHR_materials_pbrSpecularGlossiness.?; is_legacy {
+		material.average_orm = DEFAULT_ORM
+		return nil
+	}
+	factor := [3]f32{1, clamp(pbr.roughnessFactor.? or_else 1, 0, 1), clamp(pbr.metallicFactor.? or_else 1, 0, 1)}
+	material.average_orm = factor
+	if surface == .Foliage { return nil }
+
+	rough, has_rough := pbr.metallicRoughnessTexture.?
+	open, has_open   := from.occlusionTexture.?
+	if !has_rough && !has_open { return nil }
+	orm: Image
+	if has_rough {
+		orm = _gltf_image(source, rough) or_return
+		if !has_open && !options.packed_occlusion { for &p in orm.pixels { p.r = 1 } } // the red channel is undefined
+		orm = _resize(orm, options.pixels)
+	}
+	if has_open && (!has_rough || open.index != rough.index) {
+		occlusion := _resize(_gltf_image(source, open.texture) or_return, options.pixels)
+		if !has_rough {
+			orm = occlusion
+			for &p in orm.pixels { p.g, p.b = 1, 1 }
+		} else {
+			for &p, i in orm.pixels { // nearest, as the sizes usually match
+				at := [2]int{i % orm.size.x, i / orm.size.x} * occlusion.size / orm.size
+				p.r = occlusion.pixels[at.y * occlusion.size.x + at.x].r
+			}
+		}
+	}
+	strength := clamp(open.strength.? or_else 1, 0, 1) if has_open else 1
+	for &p in orm.pixels { p = {1 + (p.r - 1) * strength, p.g * factor.g, p.b * factor.b, 0} }
+	material.average_orm = average_orm(orm.pixels)
+
+	blocks := make([dynamic]u8)
+	append_orm_mipmaps(&blocks, orm.pixels, normal.pixels if normal.size == orm.size else nil, orm.size)
+	material.orm = _add_texture(b, fmt.aprintf("%s orm", name), notice, blocks[:], .BC1_Linear, orm.size) or_return
+	return nil
 }
 
 average_color :: proc(pixels: [][4]f32) -> [3]f32 {
@@ -233,7 +282,7 @@ builder_add_texture :: proc(b: ^Builder, name, notice: string, blocks: []u8, for
 	defer delete(data)
 	copy(data, mem.ptr_to_bytes(&header))
 	copy(data[size_of(header):], blocks)
-	return builder_add(b, .Texture, name, notice, data, 8 if format == .BC1 else 16)
+	return builder_add(b, .Texture, name, notice, data, block_size(format))
 }
 
 mipmap_count :: proc(size: [2]int) -> (count: int) {
@@ -295,6 +344,52 @@ append_mipmaps :: proc(out: ^[dynamic]u8, pixels: [][4]f32, full: [2]int, format
 	}
 }
 
+/*
+The same for occlusion, roughness and metalness, in BC1_Linear.
+
+The mipmaps of a normal map are smoother than the surface that they represent. The lost variance of the slopes is therefore added to the roughness, as in
+"Specular Lobe-Aware Filtering" by Tokuyoshi and Kaplanyan: in terms of the GGX parameter a, the square of the roughness, a² increases by twice the
+variance per axis. `normals` have the same size, are -1 to 1, and optional.
+*/
+append_orm_mipmaps :: proc(out: ^[dynamic]u8, orm, normals: [][4]f32, full: [2]int) {
+	assert(normals == nil || len(normals) == len(orm))
+	level   := make([][4]f32, len(orm)) // with a² in place of the roughness
+	slopes  := make([][4]f32, len(orm)) // x, y, and the sum of their squares
+	encoded := make([][4]f32, len(orm))
+	defer { delete(level); delete(slopes); delete(encoded) }
+	for p, i in orm {
+		a := p.g * p.g
+		level[i] = {p.r, a * a, p.b, 0}
+		if normals != nil {
+			slope    := normals[i].xy / max(normals[i].z, 0.35) // limited as in ground_material.slang
+			slopes[i] = {slope.x, slope.y, linalg.dot(slope, slope), 0}
+		}
+	}
+	size := full
+	for mipmap in 0..<mipmap_count(full) {
+		if mipmap > 0 {
+			half := [2]int{max(size.x / 2, 1), max(size.y / 2, 1)}
+			halve(level,  size, half)
+			halve(slopes, size, half)
+			size = half
+		}
+		count := size.x * size.y
+		for p, i in level[:count] {
+			s    := slopes[i]
+			lost := max(s.z - s.x * s.x - s.y * s.y, 0) // sum of both axes
+			encoded[i] = {p.r, math.pow(min(p.g + lost, 1), 0.25), p.b, 0}
+		}
+		append_blocks(out, encoded[:count], size, .BC1_Linear)
+	}
+}
+
+average_orm :: proc(pixels: [][4]f32) -> [3]f32 {
+	sum: [3]f64
+	for p in pixels { sum += {f64(p.r), f64(p.g), f64(p.b)} }
+	sum /= f64(max(len(pixels), 1))
+	return {f32(sum.r), f32(sum.g), f32(sum.b)}
+}
+
 append_blocks :: proc(out: ^[dynamic]u8, pixels: [][4]f32, size: [2]int, format: Texture_Format) {
 	for top := 0; top < size.y; top += 4 {
 		for left := 0; left < size.x; left += 4 {
@@ -307,6 +402,8 @@ append_blocks :: proc(out: ^[dynamic]u8, pixels: [][4]f32, size: [2]int, format:
 			case .BC5:
 				append_bc4_block(out, pixels, size, {left, top}, 0, 0.5, 0.5)
 				append_bc4_block(out, pixels, size, {left, top}, 1, 0.5, 0.5)
+			case .BC1_Linear:
+				append_bc1_block(out, pixels, size, {left, top}, linear = true)
 			}
 		}
 	}
