@@ -18,7 +18,7 @@ OUR_AIRPORTS   :: "https://davidmegginson.github.io/ourairports-data"
 AIRPORTS_CACHE :: "ourairports"
 
 generate_world_airports :: proc() -> (ok: bool) {
-	PATH :: "assets/earth/airports.txt"
+	path := essential("earth/airports.txt")
 	list := our_airports() or_return
 	b := strings.builder_make()
 	runways := 0
@@ -26,11 +26,11 @@ generate_world_airports :: proc() -> (ok: bool) {
 		runways += len(airport.runways)
 		airports.write(&b, airport)
 	}
-	if err := os.write_entire_file(PATH, strings.to_string(b)); err != nil {
-		fmt.eprintfln("cannot write %s: %v", PATH, err)
+	if err := os.write_entire_file(path, strings.to_string(b)); err != nil {
+		fmt.eprintfln("cannot write %s: %v", path, err)
 		return
 	}
-	fmt.printfln("%s: %d airports with %d runways, %.1f MB", PATH, len(list), runways, f64(strings.builder_len(b)) / 1e6)
+	fmt.printfln("%s: %d airports with %d runways, %.1f MB", path, len(list), runways, f64(strings.builder_len(b)) / 1e6)
 	return true
 }
 

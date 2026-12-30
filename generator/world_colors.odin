@@ -14,7 +14,7 @@ import "core:time"
 Global land albedo from NASA's Blue Marble: cloud-free composites from the Terra satellite, one per month of 2004. Snow and sea are removed, as they are
 rendered at runtime.
 */
-COLORS_FILE   :: "assets/earth/world_colors.bin"
+COLORS_FILE   :: "earth/world_colors.bin"
 COLORS_CACHE  :: "blue-marble"
 COLORS_SERVER :: "https://assets.science.nasa.gov/content/dam/science/esd/eo/images/bmng/bmng-base"
 MONTHS        := [12]string{
@@ -90,11 +90,11 @@ generate_world_colors :: proc(land: []bool) -> (ok: bool) {
 	compressed, err := terrain.world_colors_compress(blocks[:])
 	defer delete(compressed)
 	if err != nil { return }
-	if write_err := os.write_entire_file(COLORS_FILE, compressed); write_err != nil {
-		fmt.eprintfln("cannot write %s: %v", COLORS_FILE, write_err)
+	if write_err := os.write_entire_file(essential(COLORS_FILE), compressed); write_err != nil {
+		fmt.eprintfln("cannot write %s: %v", essential(COLORS_FILE), write_err)
 		return
 	}
-	fmt.printfln("%s: %.1f MB, in %.0f s", COLORS_FILE, f64(len(compressed)) / 1e6, time.duration_seconds(time.tick_since(start)))
+	fmt.printfln("%s: %.1f MB, in %.0f s", essential(COLORS_FILE), f64(len(compressed)) / 1e6, time.duration_seconds(time.tick_since(start)))
 	return true
 }
 

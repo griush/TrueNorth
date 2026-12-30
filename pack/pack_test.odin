@@ -10,7 +10,7 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 
-@(private="file") PATH :: #directory + "../assets/packs/default.pack"
+@(private="file") PATH :: #directory + "../data/packs/default.pack"
 
 // Assets are in a separate repository and optional.
 @(private="file")

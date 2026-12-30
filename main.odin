@@ -276,7 +276,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		if .Graphics    in panels { graphics_panel(ui, &graphics) }
 		if .Airports    in panels { airports_panel(ui, &sim, &ground.airports) }
 		if .Models      in panels { models_panel(ui, &sim, &ground, &models, &scene.forests, editor) }
-		if .Assets      in panels { asset_manager_window(ui, &manager, editor) }
+		if .Assets      in panels { asset_manager_window(ui, &manager) }
 		debug_ui.end(ui)
 		camera.fov_y = math.to_radians(graphics.field_of_view)
 		typing := debug_ui.wants_keyboard(ui)

@@ -6,8 +6,6 @@ rem        build.bat bundle             (portable distribution in build\fsim\)
 setlocal
 cd /d "%~dp0"
 if not exist build\shaders mkdir build\shaders
-rem Provided by the submodule in assets\. Optional at runtime.
-set assets=devices\logitech_x52_pro.ini devices\sony_gamepad.ini earth\world.terrain earth\world_colors.bin earth\world_lights.bin earth\airports.txt earth\plants.txt earth\timezones.txt sky\stars.bin sky\moon.jpg packs\default.pack
 
 if "%~1"=="test" (
 	for %%p in (flight earth astronomy terrain airports roads buildings weather vegetation folders source pack asset_manager) do (
@@ -36,7 +34,6 @@ goto next
 
 :build
 if not exist data\terrain mkdir data\terrain
-call :make_data data || exit /b 1
 call :build_game build/fsim-dev.exe || exit /b 1
 if not defined run exit /b
 rem Use the data directory of the repository. setlocal limits this to the child process.
@@ -49,48 +46,16 @@ if not "%~2"=="" (
 	echo unknown argument: %~2
 	exit /b 1
 )
-rem Only replaces distributed files, and preserves user data such as terrain and settings.
+rem Preserves data, which contains installed assets, terrain and settings.
 if exist build\fsim\fsim.exe del build\fsim\fsim.exe
 if exist build\fsim\terrain.exe del build\fsim\terrain.exe
-for %%f in (%assets% index.txt) do if exist build\fsim\data\%%f del build\fsim\data\%%f
-call :make_data build\fsim\data || exit /b 1
-rem A distribution must be complete.
-if defined missing exit /b 1
+if not exist build\fsim mkdir build\fsim
 copy /y README.md build\fsim >nul || exit /b 1
 rem The windows subsystem prevents a console window.
 set flags=-o:speed -define:BUNDLE=true -subsystem:windows
 call :build_game build/fsim/fsim.exe || exit /b 1
 echo Bundle created in build\fsim
-if exist build\fsim\data\terrain echo The bundle contains user data in data\terrain. Remove it before distribution.
-if exist build\fsim\data\settings echo The bundle contains user data in data\settings. Remove it before distribution.
-if exist build\fsim\data\cache echo The bundle contains user data in data\cache. Remove it before distribution.
-exit /b 0
-
-rem Creates the data directory. Regional terrain is generated separately, see the README.
-:make_data
-for %%d in (devices earth sky packs) do if not exist %1\%%d mkdir %1\%%d
-rem Embedded in the executable since.
-if exist %1\devices\keyboard.ini del %1\devices\keyboard.ini
-set missing=
-for %%f in (%assets%) do call :copy_asset %1 %%f || exit /b 1
-if defined missing (
-	echo Missing in assets\:%missing%
-	echo Install git-lfs, then run: git lfs install, git submodule update --init, git -C assets lfs pull
-	echo Alternatively, install them at runtime with the Asset Manager, F8.
-	exit /b 0
-)
-rem Installed versions, for `fsim assets`.
-copy /y assets\index.txt %1\index.txt >nul || exit /b 1
-exit /b 0
-
-rem Without Git LFS, large files are pointer files.
-:copy_asset
-if not exist assets\%2 goto no_asset
-findstr /b /c:"version https://git-lfs" assets\%2 >nul && goto no_asset
-copy /y assets\%2 %1\%2 >nul || exit /b 1
-exit /b 0
-:no_asset
-set missing=%missing% %2
+if exist build\fsim\data echo build\fsim\data contains installed assets and user data. Remove it before distribution.
 exit /b 0
 
 rem Builds the executable %1 with %flags%. The flags are not passed as an argument, as cmd splits -define:BUNDLE=true at the =.

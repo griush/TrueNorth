@@ -7,9 +7,9 @@ import "core:testing"
 @(test)
 test_places :: proc(t: ^testing.T) {
 	PINE, FIR, JACARANDA :: "tree pine mediterranean temperate", "tree fir cold", "tree jacaranda yungas gardens" // as in default.pack
-	text, err := os.read_entire_file(#directory + "../assets/earth/plants.txt", context.allocator)
+	text, err := os.read_entire_file(#directory + "../data/earth/plants.txt", context.allocator)
 	if err != nil { // assets are in a separate repository and optional
-		log.warn("Skipped, file not found: assets/earth/plants.txt")
+		log.warn("Skipped, file not found: data/earth/plants.txt")
 		return
 	}
 	defer delete(text)

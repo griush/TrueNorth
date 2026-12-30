@@ -11,7 +11,7 @@ import "core:time"
 import "../folders"
 
 // This endpoint resolves Git LFS objects. FSIM_ASSETS_URL overrides it, for mirrors and tests.
-SERVER   :: "https://github.com/griush/fsim-assets/raw/main"
+SERVER   :: "https://github.com/griush/essentials/raw/main"
 VARIABLE :: "FSIM_ASSETS_URL"
 
 State :: enum {
@@ -64,7 +64,7 @@ compare :: proc(text, data: string) -> (list: List, problem: Problem) {
 	defer if problem != nil { list_destroy(&list) }
 	allocator := virtual.arena_allocator(&list.arena)
 	assets, wrong_line := index_parse(strings.clone(text, allocator), allocator)
-	if wrong_line != 0 { return list, fmt.tprintf("syntax error in the index of fsim-assets, line %d. This version of fsim may be outdated", wrong_line) }
+	if wrong_line != 0 { return list, fmt.tprintf("syntax error in the index of essentials, line %d. This version of fsim may be outdated", wrong_line) }
 	here := installed(data, allocator)
 
 	entries := make([dynamic]Entry, allocator)
@@ -116,7 +116,7 @@ stage :: proc(work: ^Work, list: List, paths: []string, data: string) -> (staged
 	total: i64
 	for path in paths {
 		i, found := find(list.entries, path)
-		if !found || list.entries[i].state == .Dropped { return staged, fmt.tprintf("%s is not in the index of fsim-assets", path) }
+		if !found || list.entries[i].state == .Dropped { return staged, fmt.tprintf("%s is not in the index of essentials", path) }
 		total += list.entries[i].size
 	}
 	sync.atomic_store(&work.total, total)

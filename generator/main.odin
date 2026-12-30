@@ -36,16 +36,16 @@ roads, buildings and parking lots. The source data is downloaded and cached.
 		Regenerates the region if there are changes, or if it has an older format version.
 
 	fsim terrain world
-		Generates assets/earth/world.terrain and world_colors.bin, the global terrain. Requires the source directory.
+		Generates earth/world.terrain and world_colors.bin, the global terrain. Requires FSIM_ESSENTIALS, see below.
 
 	fsim terrain lights
-		Generates assets/earth/world_lights.bin, the global night lights. Requires the source directory.
+		Generates earth/world_lights.bin, the global night lights. Requires FSIM_ESSENTIALS, see below.
 
 	fsim terrain airports
-		Generates assets/earth/airports.txt, the global airport list. Requires the source directory.
+		Generates earth/airports.txt, the global airport list. Requires FSIM_ESSENTIALS, see below.
 
 	fsim terrain materials
-		Regenerates the ground materials in assets/packs/default.pack, and preserves its other entries. Requires the source directory.
+		Regenerates the ground materials in packs/default.pack, and preserves its other entries. Requires FSIM_ESSENTIALS, see below.
 
 	fsim terrain plants
 	fsim terrain props
@@ -53,6 +53,8 @@ roads, buildings and parking lots. The source data is downloaded and cached.
 
 	fsim terrain info <file> [<latitude> <longitude>]
 		Prints the contents of a region file, and optionally elevation and land cover at a location.
+
+FSIM_ESSENTIALS is the path of a checkout of the essentials repository, which world, lights, airports, materials, plants and props modify.
 `
 
 CACHE         :: "copernicus-30m"
@@ -65,6 +67,9 @@ MAX_LEVEL :: 13
 // Root of the download cache. The CACHE constants are subdirectories.
 cache_folder: string
 
+// Checkout of the essentials repository, or "".
+essentials_folder: string
+
 // `args` are the arguments after `fsim terrain`. The process must exit afterwards, as resources are not released.
 command :: proc(args: []string) -> (ok: bool) {
 	folder, found := folders.cache()
@@ -73,6 +78,17 @@ command :: proc(args: []string) -> (ok: bool) {
 		return false
 	}
 	cache_folder = strings.clone(folder)
+	if len(args) == 1 {
+		switch args[0] {
+		case "world", "lights", "airports", "materials", "plants", "props":
+			essentials, has_essentials := folders.essentials()
+			if !has_essentials {
+				fmt.eprintln(folders.essentials_problem())
+				return false
+			}
+			essentials_folder = strings.clone(essentials)
+		}
+	}
 	understood: bool
 	ok, understood = run(args)
 	if !understood { fmt.eprint(USAGE) }
@@ -124,6 +140,11 @@ run :: proc(args: []string) -> (ok, understood: bool) {
 // Path of a file in the cache.
 cached :: proc(name: string) -> string {
 	return fmt.tprintf("%s/%s", cache_folder, name)
+}
+
+// Path of a file in the essentials repository. Persistent allocation, as generation clears the temporary allocator.
+essential :: proc(name: string) -> string {
+	return fmt.aprintf("%s/%s", essentials_folder, name)
 }
 
 // Bare file names refer to the terrain directory.

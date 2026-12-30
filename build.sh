@@ -20,31 +20,6 @@ compile_shader() {
 		-warnings-as-errors all -warnings-disable 41012
 }
 
-# Provided by the submodule in assets/. Optional at runtime.
-ASSETS="devices/logitech_x52_pro.ini devices/sony_gamepad.ini earth/world.terrain earth/world_colors.bin earth/world_lights.bin earth/airports.txt earth/plants.txt earth/timezones.txt sky/stars.bin sky/moon.jpg packs/default.pack"
-
-# Creates the data directory. Regional terrain is generated separately, see the README.
-make_data() {
-	mkdir -p "$1/devices" "$1/earth" "$1/sky" "$1/packs"
-	rm -f "$1/devices/keyboard.ini" # embedded in the executable since
-	missing=""
-	for file in $ASSETS; do
-		# Without Git LFS, large files are pointer files.
-		if [ ! -f "assets/$file" ] || head -c 40 "assets/$file" | grep -aq "^version https://git-lfs"; then
-			missing="$missing $file"
-		else
-			cp "assets/$file" "$1/$file"
-		fi
-	done
-	if [ -z "$missing" ]; then
-		cp assets/index.txt "$1/index.txt" # installed versions, for `fsim assets`
-	else
-		echo "Missing in assets/:$missing" >&2
-		echo "Install git-lfs, then run: git lfs install && git submodule update --init && git -C assets lfs pull" >&2
-		echo "Alternatively, install them at runtime with the Asset Manager (F8)." >&2
-	fi
-}
-
 # build_game FILE FLAGS...
 build_game() {
 	out="$1"
@@ -64,20 +39,12 @@ no_arguments() {
 
 bundle() {
 	if [ -f build/fsim ]; then rm build/fsim; fi # executable of the previous layout
-	# Only replaces distributed files, and preserves user data such as terrain.
 	rm -f build/fsim/fsim build/fsim/terrain # the second is the former standalone generator
-	for file in $ASSETS index.txt; do rm -f "build/fsim/data/$file"; done
-	make_data build/fsim/data
-	if [ -n "$missing" ]; then exit 1; fi # a distribution must be complete
+	mkdir -p build/fsim
 	cp README.md build/fsim/
 	build_game build/fsim/fsim -o:speed -define:BUNDLE=true
 	echo "Bundle created in build/fsim. To run it without installation: FSIM_DATA=\"$PWD/build/fsim\" build/fsim/fsim"
-	for folder in build/fsim/data/*/; do
-		case "$(basename "$folder")" in
-			devices|earth|sky|packs) ;;
-			*) echo "The bundle contains user data in $folder. Remove it before distribution." ;;
-		esac
-	done
+	if [ -d build/fsim/data ]; then echo "build/fsim/data contains installed assets and user data. Remove it before distribution."; fi
 }
 
 find_prefix() {
@@ -90,34 +57,25 @@ find_prefix() {
 }
 
 install_bundle() {
-	mkdir -p "$to/bin" "$to/share/fsim/data/devices" "$to/share/fsim/data/earth" "$to/share/fsim/data/sky" "$to/share/fsim/data/packs" "$to/share/applications" "$to/share/icons/hicolor/scalable/apps"
+	mkdir -p "$to/bin" "$to/share/applications" "$to/share/icons/hicolor/scalable/apps"
 	install -m 755 build/fsim/fsim "$to/bin/fsim"
 	rm -f "$to/bin/fsim-terrain" # former standalone generator
-	rm -f "$to/share/fsim/data/devices/keyboard.ini" # embedded in the executable since
-	for file in $ASSETS index.txt; do install -m 644 "build/fsim/data/$file" "$to/share/fsim/data/$file"; done
 	# Absolute path, as ~/.local/bin is not in the search path of all desktop environments.
 	sed "s|@PREFIX@|$PREFIX|" linux/fsim.desktop > "$to/share/applications/fsim.desktop"
 	chmod 644 "$to/share/applications/fsim.desktop"
 	install -m 644 linux/fsim.svg "$to/share/icons/hicolor/scalable/apps/fsim.svg"
 	echo "Installed in $to"
-	case "$PREFIX" in
-		"$HOME/.local"|/usr/local|/usr) ;;
-		*) echo "$PREFIX/share/fsim is not a default data location. Set FSIM_DATA=\"$PREFIX/share/fsim\"." >&2 ;;
-	esac
 	case ":$PATH:" in
 		*":$PREFIX/bin:"*) ;;
 		*) echo "$PREFIX/bin is not in PATH. The desktop entry is not affected." ;;
 	esac
 }
 
-# Removes installed files only. Generated terrain and settings are preserved.
+# Assets, generated terrain and settings are preserved.
 uninstall() {
 	rm -f "$to/bin/fsim" "$to/bin/fsim-terrain" "$to/share/applications/fsim.desktop" "$to/share/icons/hicolor/scalable/apps/fsim.svg"
-	rm -f "$to/share/fsim/data/devices/keyboard.ini" # of previous versions
-	for file in $ASSETS index.txt; do rm -f "$to/share/fsim/data/$file"; done
-	for folder in fsim/data/devices fsim/data/earth fsim/data/sky fsim/data/packs fsim/data fsim; do rmdir "$to/share/$folder" 2>/dev/null || true; done # only if empty
 	echo "Uninstalled from $to"
-	if [ -d "$to/share/fsim" ]; then echo "$to/share/fsim was preserved, as it contains user files."; fi
+	if [ -d "$to/share/fsim" ]; then echo "$to/share/fsim was preserved. It contains installed assets and generated terrain."; fi
 }
 
 case "${1:-}" in
@@ -161,7 +119,6 @@ for arg in "$@"; do
 done
 
 mkdir -p data/terrain
-make_data data
 build_game build/fsim-dev $flags
 
 if [ -n "$run" ]; then

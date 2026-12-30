@@ -15,6 +15,9 @@ import "core:strings"
 // Parent directory of data/. If set, there is no fallback.
 VARIABLE :: "FSIM_DATA"
 
+// Development only: a git checkout of the essentials repository.
+ESSENTIALS_VARIABLE :: "FSIM_ESSENTIALS"
+
 // The existing data directory. It is optional: without it, only embedded defaults are used.
 data :: proc() -> (folder: string, ok: bool) {
 	if root := variable(); root != "" { return data_in({root}) }
@@ -109,13 +112,14 @@ cache :: proc() -> (folder: string, ok: bool) {
 	return fmt.tprintf("%s/cache", folder), true
 }
 
-// The assets repository in development, where the variable refers to the source directory. The build copies its files to the data directory, so changes
-// must be applied to both.
-assets :: proc() -> (folder: string, ok: bool) {
-	root := variable()
-	if root == "" { return "", false }
-	folder = fmt.tprintf("%s/assets", root)
-	return folder, os.is_directory(folder)
+// The checkout of the essentials repository, for tools that modify its files.
+essentials :: proc() -> (folder: string, ok: bool) {
+	folder = os.get_env(ESSENTIALS_VARIABLE, context.temp_allocator)
+	return folder, folder != "" && os.is_directory(folder)
+}
+
+essentials_problem :: proc() -> string {
+	return fmt.tprintf("%s must be set to a checkout of the essentials repository", ESSENTIALS_VARIABLE)
 }
 
 // Installed: the data directory may be read-only.

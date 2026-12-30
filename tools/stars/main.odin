@@ -1,9 +1,9 @@
 /*
-Converts the Yale Bright Star Catalogue, 5th edition (Hoffleit & Warren, 1991), to assets/sky/stars.bin. It contains all stars visible to the naked
+Converts the Yale Bright Star Catalogue, 5th edition (Hoffleit & Warren, 1991), to sky/stars.bin of the essentials repository. It contains all stars visible to the naked
 eye. Only required to regenerate that file:
 
 	curl -O http://tdc-www.harvard.edu/catalogs/bsc5.dat.gz && gunzip bsc5.dat.gz
-	odin run tools/stars -- bsc5.dat assets/sky/stars.bin
+	odin run tools/stars -- bsc5.dat ../essentials/sky/stars.bin
 */
 package stars
 

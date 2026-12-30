@@ -51,11 +51,6 @@ test_variable :: proc(t: ^testing.T) {
 	testing.expect(t, ok)
 	testing.expect_value(t, found, ROOT + "/data")
 	testing.expect(t, !installed())
-	_, developing := assets()
-	testing.expect(t, !developing)
-	testing.expect(t, os.make_directory_all(ROOT + "/assets") == nil)
-	_, developing = assets()
-	testing.expect(t, developing)
 
 	// No fallback, even if the game is installed.
 	testing.expect(t, os.set_env(VARIABLE, ROOT + "/wrong") == nil)

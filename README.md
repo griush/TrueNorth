@@ -2,16 +2,15 @@
 
 An open source flight simulator for Linux and Windows, written in Odin.
 
-Requirements: [Odin](https://odin-lang.org), [slangc](https://github.com/shader-slang/slang), [Git LFS](https://git-lfs.com), GLFW (included with Odin on Windows), and a GPU with Vulkan 1.3. On Windows, Odin also requires the Microsoft C++ build tools.
+Requirements: [Odin](https://odin-lang.org), [slangc](https://github.com/shader-slang/slang), GLFW (included with Odin on Windows), and a GPU with Vulkan 1.3. On Windows, Odin also requires the Microsoft C++ build tools.
 
-The engine, [Forge](https://github.com/griush/forge), is a git submodule in `forge/`. Global terrain, celestial data and 3D models are in a second one, [fsim-assets](https://github.com/griush/fsim-assets), in `assets/`:
+The engine, [Forge](https://github.com/griush/forge), is a git submodule in `forge/`:
 
 ```sh
-git lfs install               # once
 git submodule update --init   # after cloning, and after pulling submodule updates
 ```
 
-The assets are optional. Without them, the planet is rendered as sea only, without stars, and joysticks and gamepads have no default bindings. To fetch only the engine: `git submodule update --init forge`.
+Global terrain, celestial data, 3D models and input device profiles are in a separate repository, [essentials](https://github.com/griush/essentials), and are installed at runtime with the Asset Manager (F8) or `fsim assets install all`. They are optional. Without them, the planet is rendered as sea only, without stars, and joysticks and gamepads have no default bindings.
 
 ## Building
 
@@ -21,17 +20,17 @@ The assets are optional. Without them, the planet is rendered as sea only, witho
 ./build.sh test          # run the tests
 ```
 
-To create a self-contained distribution:
+To create a distribution, without assets:
 
 ```sh
 ./build.sh bundle    # in build/fsim
 ```
 
-Installation on Linux includes a desktop entry. The default `PREFIX` is `~/.local`. `/usr/local` and `/usr` are also supported, and other prefixes require `FSIM_DATA`. To run a bundle without installation, set `FSIM_DATA` to its directory.
+Installation on Linux includes a desktop entry. The default `PREFIX` is `~/.local`. To run a bundle without installation, set `FSIM_DATA` to its directory.
 
 ```sh
 ./build.sh install
-./build.sh uninstall    # preserves generated terrain and settings
+./build.sh uninstall    # preserves assets, generated terrain and settings
 ```
 
 On Windows, `build.bat` accepts the same arguments, except for `install` and `uninstall`: the bundle is portable, and stores all data in its own directory. To upgrade, copy `data\terrain` and `data\settings` to the new bundle.
@@ -56,16 +55,16 @@ The development executable is `build/fsim-dev`.
 
 Contents:
 
-- `data/devices`: default input bindings of joysticks and gamepads, copied from `assets/devices`. Each device is a separate asset. Those of the keyboard are embedded in the executable, from `keyboard.ini`. Bindings saved in the simulator are written to `~/.config/fsim/devices` (`data/settings/devices` on Windows), and take precedence.
-- `data/packs`: ground materials and 3D models with their textures. All `.pack` files are loaded. `default.pack` is copied from `assets/packs` and overwritten by updates, so custom models should use a separate pack. Packs can be inspected and edited with F7, including glTF import. Imported models without foliage get continuous LOD, computed on import. In development builds, changes are also written to `assets/packs`.
-- `data/earth` and `data/sky`: global terrain, airport database, vegetation zones, star catalogue and lunar map, copied from `assets/`.
+- `data/devices`: default input bindings of joysticks and gamepads. Each device is a separate asset. Those of the keyboard are embedded in the executable, from `keyboard.ini`. Bindings saved in the simulator are written to `~/.config/fsim/devices` (`data/settings/devices` on Windows), and take precedence.
+- `data/packs`: ground materials and 3D models with their textures. All `.pack` files are loaded. `default.pack` is overwritten by updates, so custom models should use a separate pack. Packs can be inspected and edited with F7, including glTF import. Imported models without foliage get continuous LOD, computed on import. If `FSIM_ESSENTIALS` is set, changes are also written to that checkout.
+- `data/earth` and `data/sky`: global terrain, airport database, vegetation zones, star catalogue and lunar map.
 - `data/index.txt`: installed asset versions, used by the Asset Manager.
 - `data/terrain`: detailed terrain regions, see below. On Linux, `~/.local/share/fsim/terrain` is also searched, and is the output directory of installed builds.
 - `data/cache`: download cache of the terrain generator (`~/.cache/fsim` for installed builds). It can be deleted safely.
 
 ## Assets
 
-The Asset Manager (F8) installs and updates the files of [fsim-assets](https://github.com/griush/fsim-assets) without git. It requires `curl`. "Fetch" retrieves the index and compares it to the installed files, which can then be installed, updated or removed individually or in bulk. Changes are applied at runtime, including those of input devices. Locally modified files are never overwritten by updates, only by an explicit replacement. If the data directory is not writable, authentication is requested through polkit on Linux.
+The Asset Manager (F8) installs and updates the files of [essentials](https://github.com/griush/essentials) without git. It requires `curl`. "Fetch" retrieves the index and compares it to the installed files, which can then be installed, updated or removed individually or in bulk. Changes are applied at runtime, including those of input devices. Locally modified files are never overwritten by updates, only by an explicit replacement. If the data directory is not writable, authentication is requested through polkit on Linux.
 
 The same functionality is available on the command line:
 
@@ -77,6 +76,13 @@ fsim assets remove stars.bin
 ```
 
 `FSIM_ASSETS_URL` overrides the source, for example with a local mirror (`file:///...`).
+
+To modify the essentials, clone the repository separately (requires [Git LFS](https://git-lfs.com)), and set `FSIM_ESSENTIALS` to its path. The model editor (F7), the generators of global data and `fsim assets index` write to this checkout. To install from it:
+
+```sh
+export FSIM_ESSENTIALS=/path/to/essentials
+FSIM_ASSETS_URL="file://$FSIM_ESSENTIALS" ./build.sh run
+```
 
 ## Terrain
 
@@ -110,7 +116,7 @@ Generating Catalonia requires about 3 GB of downloads, of which 1.2 GB are satel
 
 OpenStreetMap data is © OpenStreetMap contributors, under the Open Database License. The license also applies to the coastlines, airports, roads, buildings and parking lots in distributed `.terrain` files.
 
-The global data sets are included in the assets. They are regenerated with `fsim terrain world` (requires `unzip`), `lights` and `airports`, and the ground materials, low vegetation and roof equipment in `default.pack` with `fsim terrain materials`, `plants` and `props`.
+The global data sets are included in the essentials. With `FSIM_ESSENTIALS` set, they are regenerated with `fsim terrain world` (requires `unzip`), `lights` and `airports`, and the ground materials, low vegetation and roof equipment in `default.pack` with `fsim terrain materials`, `plants` and `props`.
 
 ### Buildings
 
@@ -118,7 +124,7 @@ Buildings are from OpenStreetMap, with these tags: `building` (including `greenh
 
 ### Vegetation
 
-Forests are placed according to the WorldCover land cover. Species are selected by matching the tags of each model against the vegetation zones in `assets/earth/plants.txt`. The draw distance is set in the Graphics panel (F5).
+Forests are placed according to the WorldCover land cover. Species are selected by matching the tags of each model against the vegetation zones in `earth/plants.txt` of the essentials. The draw distance is set in the Graphics panel (F5).
 
 ### Airports
 

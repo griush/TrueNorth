@@ -15,7 +15,7 @@ import "forge:input"
 import mu "vendor:microui"
 
 /*
-Asset manager, F8: lists the contents of the fsim-assets repository, and installs, updates and removes them. Network and disk I/O run on a
+Asset manager, F8: lists the contents of the essentials repository, and installs, updates and removes them. Network and disk I/O run on a
 worker thread. The main thread then closes all files, replaces them and reloads the world. Input profiles are applied without reloading the world.
 See package asset_manager.
 */
@@ -162,7 +162,7 @@ asset_manager_update :: proc(manager: ^Asset_Manager, world: World, editor: ^Pac
 	return nil
 }
 
-asset_manager_window :: proc(ui: ^debug_ui.State, manager: ^Asset_Manager, editor: ^Pack_Editor) {
+asset_manager_window :: proc(ui: ^debug_ui.State, manager: ^Asset_Manager) {
 	ctx := &ui.ctx
 	visible := mu.window(ctx, "Asset Manager", {340, 60, 640, 420}, {.NO_CLOSE}) // scope-deferred: the window ends with this procedure
 	if !visible { return }
@@ -176,8 +176,7 @@ asset_manager_window :: proc(ui: ^debug_ui.State, manager: ^Asset_Manager, edito
 	}
 
 	mu.layout_row(ctx, {-1})
-	mu.text(ctx, "Source: github.com/griush/fsim-assets")
-	if editor.developing { mu.text(ctx, "Development build: the next build overwrites these files with those in assets/.") }
+	mu.text(ctx, "Source: github.com/griush/essentials")
 	if job == nil {
 		mu.layout_row(ctx, {120, 150, 170})
 		if .SUBMIT in mu.button(ctx, "Fetch") { job_start(manager, .Fetch, nil) }

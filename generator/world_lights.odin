@@ -11,7 +11,7 @@ import "core:time"
 Global night lights from NASA's Black Marble: an annual composite from the Suomi NPP satellite, without clouds, moonlight and fires. The grayscale
 version only contains artificial light.
 */
-LIGHTS_FILE  :: "assets/earth/world_lights.bin"
+LIGHTS_FILE  :: "earth/world_lights.bin"
 LIGHTS_CACHE :: "black-marble"
 LIGHTS_URL   :: "https://assets.science.nasa.gov/content/dam/science/esd/eo/images/imagerecords/144000/144897/BlackMarble_2016_3km_gray.jpg"
 
@@ -42,10 +42,10 @@ generate_world_lights :: proc() -> (ok: bool) {
 	compressed, err := terrain.world_colors_compress(blocks[:])
 	defer delete(compressed)
 	if err != nil { return }
-	if write_err := os.write_entire_file(LIGHTS_FILE, compressed); write_err != nil {
-		fmt.eprintfln("cannot write %s: %v", LIGHTS_FILE, write_err)
+	if write_err := os.write_entire_file(essential(LIGHTS_FILE), compressed); write_err != nil {
+		fmt.eprintfln("cannot write %s: %v", essential(LIGHTS_FILE), write_err)
 		return
 	}
-	fmt.printfln("%s: %.1f MB, in %.0f s", LIGHTS_FILE, f64(len(compressed)) / 1e6, time.duration_seconds(time.tick_since(start)))
+	fmt.printfln("%s: %.1f MB, in %.0f s", essential(LIGHTS_FILE), f64(len(compressed)) / 1e6, time.duration_seconds(time.tick_since(start)))
 	return true
 }

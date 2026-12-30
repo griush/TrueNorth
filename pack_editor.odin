@@ -23,7 +23,7 @@ and reloads all packs.
 Pack_Editor :: struct {
 	using inspector: Inspector,
 	edit:            ^Pack_Edit, // the most recent one, or nil
-	developing:      bool, // running from the source directory
+	developing:      bool, // changes are also written to a checkout of the essentials repository
 
 	// State of the import form.
 	adding:          bool,
@@ -75,7 +75,7 @@ Remove_Entry :: struct { id: u32 }
 pack_editor_create :: proc() -> ^Pack_Editor {
 	editor := new(Pack_Editor)
 	editor.scale = 1
-	folder, developing := folders.assets()
+	folder, developing := folders.essentials()
 	editor.developing = developing
 	if developing { folder = fmt.tprintf("%s/models", folder) }
 	if !developing || !os.is_directory(folder) { folder, _ = os.user_home_dir(context.temp_allocator) }
@@ -152,8 +152,8 @@ edit_start :: proc(editor: ^Pack_Editor, file: string, is_new: bool, what: strin
 	edit.pack    = strings.clone(file)
 	edit.path    = fmt.aprintf("%s/packs/%s", data, file)
 	edit.is_new  = is_new
-	if assets, developing := folders.assets(); developing {
-		source := fmt.tprintf("%s/packs/%s", assets, file)
+	if essentials, developing := folders.essentials(); developing {
+		source := fmt.tprintf("%s/packs/%s", essentials, file)
 		if is_new || os.exists(source) { edit.source = strings.clone(source) }
 	}
 	change := change
@@ -191,7 +191,7 @@ edit_do :: proc(edit: ^Pack_Edit) -> pack.Problem {
 		if err != nil { return fmt.tprintf("cannot read %s: %v", edit.path, err) }
 		// Both copies will be replaced.
 		if edit.source != "" && !same_content(edit.path, edit.source) {
-			return "assets/packs and data/packs contain different versions of this pack. Rebuild first."
+			return fmt.tprintf("%s and %s are different versions of this pack. Synchronize them first", edit.source, edit.path)
 		}
 	}
 

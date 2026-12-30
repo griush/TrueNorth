@@ -10,14 +10,14 @@ import "core:time"
 Generates the shrub and herb models in default.pack from glTF files by Poly Haven. The files have JPEG textures, so the opacity of the leaves is a
 separate download.
 */
-DEFAULT_PACK  :: "assets/packs/default.pack"
+DEFAULT_PACK  :: "packs/default.pack"
 PLANTS_CACHE  :: "plants"
 PLANTS_SERVER :: "https://dl.polyhaven.org/file/ph-assets/Models"
 
 Plant :: struct {
 	source:  string,
 	nodes:   []string, // the variants to include, as suffixes of `source`
-	tags:    string,   // the layer in forests.odin of the game, followed by the genus and native biome, see assets/earth/plants.txt
+	tags:    string,   // the layer in forests.odin of the game, followed by the genus and native biome, see earth/plants.txt of the essentials repository
 	details: [3]pack.Detail,
 	scale:   f32,
 }
@@ -101,30 +101,30 @@ plant_files :: proc(name: string) -> (gltf, opacity: string, ok: bool) {
 default_pack_without :: proc(kind: pack.Kind, names: []string) -> (b: pack.Builder, ok: bool) {
 	b = pack.builder_create()
 	defer if !ok { pack.builder_destroy(&b) }
-	if !os.exists(DEFAULT_PACK) { return b, true }
-	old, err := pack.open(DEFAULT_PACK)
+	if !os.exists(essential(DEFAULT_PACK)) { return b, true }
+	old, err := pack.open(essential(DEFAULT_PACK))
 	if err == nil { err = pack.builder_add_pack(&b, old) }
 	if err != nil {
-		fmt.eprintfln("cannot read %s: %v", DEFAULT_PACK, err)
+		fmt.eprintfln("cannot read %s: %v", essential(DEFAULT_PACK), err)
 		return
 	}
 	defer pack.close(&old)
 	ids := make([dynamic]u32, context.temp_allocator)
 	for name in names { append(&ids, pack.find(old, kind, name) or_continue) }
 	if problem, failed := pack.builder_remove(&b, old, ..ids[:]).?; failed {
-		fmt.eprintfln("cannot replace the entries of %s: %s", DEFAULT_PACK, problem)
+		fmt.eprintfln("cannot replace the entries of %s: %s", essential(DEFAULT_PACK), problem)
 		return
 	}
 	return b, true
 }
 
 default_pack_write :: proc(b: ^pack.Builder, start: time.Tick) -> (ok: bool) {
-	if err := pack.builder_write(b, DEFAULT_PACK); err != nil {
-		fmt.eprintfln("cannot write %s: %v", DEFAULT_PACK, err)
+	if err := pack.builder_write(b, essential(DEFAULT_PACK)); err != nil {
+		fmt.eprintfln("cannot write %s: %v", essential(DEFAULT_PACK), err)
 		return
 	}
 	size: i64
-	if info, err := os.stat(DEFAULT_PACK, context.temp_allocator); err == nil { size = info.size }
-	fmt.printfln("%s: %.1f MB, in %.0f s", DEFAULT_PACK, f64(size) / 1e6, time.duration_seconds(time.tick_since(start)))
+	if info, err := os.stat(essential(DEFAULT_PACK), context.temp_allocator); err == nil { size = info.size }
+	fmt.printfln("%s: %.1f MB, in %.0f s", essential(DEFAULT_PACK), f64(size) / 1e6, time.duration_seconds(time.tick_since(start)))
 	return true
 }

@@ -6,8 +6,8 @@ import "core:strings"
 import "folders"
 
 /*
-Loads files of the fsim-assets repository: the global terrain, the star catalogue and others. The build copies them to the data directory,
-and asset_manager.odin downloads them.
+Loads files of the essentials repository: the global terrain, the star catalogue and others. The Asset
+Manager installs them in the data directory.
 
 All of them are optional and may be corrupt, so every caller must provide a fallback.
 */

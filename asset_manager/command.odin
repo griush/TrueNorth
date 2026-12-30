@@ -8,7 +8,7 @@ import "core:strings"
 import "core:time"
 import "../folders"
 
-USAGE :: `Manages the assets from the fsim-assets repository in the data directory. Equivalent to the Asset Manager (F8).
+USAGE :: `Manages the assets from the essentials repository in the data directory. Equivalent to the Asset Manager (F8).
 
 	fsim assets
 		Lists all assets and their status.
@@ -24,7 +24,7 @@ USAGE :: `Manages the assets from the fsim-assets repository in the data directo
 		Removes assets from the data directory.
 
 	fsim assets index
-		Regenerates assets/index.txt after a change in assets/. Requires the source directory.
+		Regenerates index.txt of the essentials repository. FSIM_ESSENTIALS must be set to a checkout.
 `
 
 // `args` are the arguments after `fsim assets`.
@@ -114,8 +114,8 @@ describe :: proc(e: Entry) -> string {
 // Development only: regenerates the repository index from the working tree.
 @(private="file")
 write_index :: proc() -> Problem {
-	folder, developing := folders.assets()
-	if !developing { return fmt.tprintf("%s must be set to the source directory, which contains assets/", folders.VARIABLE) }
+	folder, developing := folders.essentials()
+	if !developing { return folders.essentials_problem() }
 	path := fmt.tprintf("%s/%s", folder, INDEX)
 	old: []Asset
 	if text, err := os.read_entire_file(path, context.temp_allocator); err == nil {
@@ -129,14 +129,14 @@ write_index :: proc() -> Problem {
 	assets := make([dynamic]Asset, context.temp_allocator)
 	for sub in FOLDERS {
 		files, err := os.read_all_directory_by_path(fmt.tprintf("%s/%s", folder, sub), context.temp_allocator)
-		if err != nil { return fmt.tprintf("cannot read assets/%s: %v", sub, err) }
+		if err != nil { return fmt.tprintf("cannot read %s/%s: %v", folder, sub, err) }
 		slice.sort_by(files, proc(a, b: os.File_Info) -> bool { return a.name < b.name })
 		for file in files {
 			asset := Asset{path = fmt.tprintf("%s/%s", sub, file.name), date = today, size = file.size, name = file.name}
 			if file.type != .Regular || !is_safe_path(asset.path) { continue }
 			if file.size < 1000 {
 				start, _ := os.read_entire_file(file.fullpath, context.temp_allocator)
-				if strings.has_prefix(string(start), "version https://git-lfs") { return fmt.tprintf("%s is a Git LFS pointer. Run: git -C assets lfs pull", asset.path) }
+				if strings.has_prefix(string(start), "version https://git-lfs") { return fmt.tprintf("%s is a Git LFS pointer. Run: git -C %s lfs pull", asset.path, folder) }
 			}
 			asset.hash = file_hash(file.fullpath)
 			if asset.hash == "" { return fmt.tprintf("cannot read %s", asset.path) }

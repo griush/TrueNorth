@@ -13,7 +13,7 @@ Global terrain at low resolution, which is included in the game. Regions provide
 Elevation is from ETOPO 2022 by NOAA: land, ice surface and bathymetry at 1 arcminute, or 1.9 km. As land can lie below sea level, the land mask is
 derived from Natural Earth coastlines.
 */
-WORLD_FILE      :: "assets/earth/world.terrain"
+WORLD_FILE      :: "earth/world.terrain"
 WORLD_MAX_LEVEL :: terrain.WORLD_MAX_LEVEL
 WORLD_HEIGHTS   :: "etopo-2022/ETOPO_2022_v1_60s_N90W180_surface.tif"
 WORLD_COASTS    :: "natural-earth/ne_10m_land.zip"
@@ -60,7 +60,7 @@ generate_world :: proc() -> (ok: bool) {
 			}
 		}
 	}
-	return write_region(WORLD_FILE, {
+	return write_region(essential(WORLD_FILE), {
 		min_level     = 0,
 		max_level     = WORLD_MAX_LEVEL,
 		// Quantized to 3 m, to limit the file size. 0 is represented exactly, as in regions.

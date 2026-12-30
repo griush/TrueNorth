@@ -167,9 +167,9 @@ earth_without_land :: proc(t: ^testing.T) {
 // Assets are in a separate repository and optional.
 @(private="file")
 asset :: proc(name: string) -> (path: string, found: bool) {
-	path = strings.concatenate({#directory + "../assets/", name}, context.temp_allocator)
+	path = strings.concatenate({#directory + "../data/", name}, context.temp_allocator)
 	if os.is_file(path) { return path, true }
-	log.warnf("Skipped, file not found: assets/%s", name)
+	log.warnf("Skipped, file not found: data/%s", name)
 	return "", false
 }
 

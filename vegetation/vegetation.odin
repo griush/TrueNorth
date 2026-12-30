@@ -6,7 +6,7 @@ import "core:strings"
 
 /*
 Species distribution. Plant models and geographic areas both have tags, and a plant occurs in areas with at least one common tag. New models
-therefore only need appropriate tags. The areas are defined in assets/earth/plants.txt, which documents its format.
+therefore only need appropriate tags. The areas are defined in earth/plants.txt of the essentials repository, which documents its format.
 */
 Area :: struct {
 	ground:                   Ground,
