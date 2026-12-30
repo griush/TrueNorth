@@ -32,6 +32,7 @@ Pack_Editor :: struct {
 	new_pack:        bool,
 	name, author:    Text_Field,
 	scale:           f64,
+	foliage:         bool,
 	folder:          Text_Field, // current directory of the file browser
 	file:            Text_Field, // selected file
 	files:           []os.File_Info, // entries of `folder`
@@ -364,6 +365,9 @@ pack_editor_add_form :: proc(ui: ^debug_ui.State, editor: ^Pack_Editor, forests:
 	text_row(ui, "Author, license", editor.author.bytes[:], &editor.author.size)
 	mu.text(ctx, "If empty, name and author are read from the file.")
 	debug_ui.slider(ui, "Scale", &editor.scale, 0.01, 10, "%.2f")
+	mu.layout_row(ctx, {-1})
+	mu.checkbox(ctx, "Foliage", &editor.foliage)
+	mu.text(ctx, "Foliage: materials with alpha are leaves, with translucency and crown normals. Otherwise, alpha mode MASK is a cutout and BLEND is glass.")
 
 	file := field_text(&editor.file)
 	name := strings.trim_space(string(editor.pack[:editor.pack_size]))
@@ -377,6 +381,7 @@ pack_editor_add_form :: proc(ui: ^debug_ui.State, editor: ^Pack_Editor, forests:
 	case .SUBMIT in mu.button(ctx, fmt.tprintf("Import %s", filepath.base(file)), opt = {}):
 		options := pack.IMPORT_NORMAL
 		options.name, options.author, options.scale = field_text(&editor.name), field_text(&editor.author), f32(editor.scale)
+		options.foliage = editor.foliage
 		pack_file := fmt.tprintf("%s.pack", name) if editor.new_pack else name
 		edit_start(editor, pack_file, editor.new_pack, fmt.tprintf("Importing %s into %s", filepath.base(file), pack_file),
 			Add_Model{file, field_text(&editor.tags), options})

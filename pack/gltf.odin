@@ -75,6 +75,7 @@ Gltf_Material :: struct {
 			diffuseFactor:  Maybe([4]f32),
 			diffuseTexture: Maybe(Gltf_Texture),
 		}),
+		KHR_materials_transmission: struct { transmissionFactor: f32 },
 	},
 }
 

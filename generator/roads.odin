@@ -204,7 +204,7 @@ roads_load :: proc(area: terrain.Area, files: []Osm_File, airport_areas: []Airpo
 	ids:  []i64
 	{
 		for &file in files {
-			some, good := osm_ways(&file, Way_Kind, road_kind)
+			some, good := osm_ways(&file, Way_Kind, road_kind, only_near = true)
 			if !good {
 				print_broken(file.path)
 				return

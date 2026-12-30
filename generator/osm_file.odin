@@ -27,6 +27,8 @@ Osm_File :: struct {
 	path:   string,
 	data:   []u8,
 	blocks: []Osm_Block,
+	near:   []i64,      // sorted IDs of the nodes in the area, including OSM_MARGIN
+	tagged: []Osm_Node, // those with tags
 
 	time:    u32,    // Unix timestamp of the data
 	updates: string, // URL of the daily diffs, see osm_changes.odin
@@ -35,11 +37,20 @@ Osm_File :: struct {
 
 Osm_Block :: struct {
 	content:       []u8,
-	has_nodes:     bool, // block types present, valid after `osm_ways` or `osm_relations`
+	first, last:   i64, // range of the node IDs. Empty if there are none.
 	has_ways:      bool,
 	has_relations: bool,
-	known:         bool,
 }
+
+// Node with tags.
+Osm_Node :: struct {
+	id:    i64,
+	place: [2]f64, // longitude and latitude in degrees
+	tags:  []Osm_Tag,
+}
+
+// m around the area. Must exceed the margin of the buildings (0.2 degrees), and the distance of the volcanoes that are relevant for rocks.odin.
+OSM_MARGIN :: 25_000.0
 
 Osm_Tag :: struct { key, value: string }
 
@@ -147,7 +158,7 @@ osm_files_load :: proc(area: terrain.Area, heights: Source) -> (files: []Osm_Fil
 			_ = os.change_times(fresh, time.now(), time.now())
 			if os.rename(fresh, path) != nil { return }
 		}
-		files[i] = osm_open(path) or_return
+		files[i] = osm_open(path, area) or_return
 		if files[i].time > 0 { osm_oldest = min(osm_oldest, files[i].time) if osm_oldest > 0 else files[i].time }
 	}
 	return files, true
@@ -219,7 +230,8 @@ unpack :: proc(block: []u8) -> (content: []u8, ok: bool) {
 	return out[:], true
 }
 
-osm_open :: proc(path: string) -> (file: Osm_File, ok: bool) {
+// Also indexes the blocks and the nodes near the area, as the other procedures would otherwise decompress the entire file for each kind of element.
+osm_open :: proc(path: string, area: terrain.Area) -> (file: Osm_File, ok: bool) {
 	defer if !ok { print_broken(path) }
 	file.path = path
 	err: os.Error
@@ -259,31 +271,202 @@ osm_open :: proc(path: string) -> (file: Osm_File, ok: bool) {
 		}
 	}
 	file.blocks = blocks[:]
+	osm_index(&file, area) or_return
 	return file, true
 }
 
 osm_close :: proc(file: ^Osm_File) {
 	delete(file.data)
 	delete(file.blocks)
+	delete(file.near)
+	for node in file.tagged {
+		for tag in node.tags { delete(tag.key); delete(tag.value) }
+		delete(node.tags)
+	}
+	delete(file.tagged)
 	file^ = {}
 }
 
-// All ways for which `parse` returns true, and those with an ID in `also`, which must be sorted. Tags are only valid during `parse`.
-osm_ways :: proc(file: ^Osm_File, $Info: typeid, parse: proc(tags: []Osm_Tag) -> (info: Info, wanted: bool), also: []i64 = nil) -> (ways: []Osm_Way(Info), ok: bool) {
-	Job :: struct {
-		file:   ^Osm_File,
-		parse:  proc(tags: []Osm_Tag) -> (info: Info, wanted: bool),
-		also:   []i64,
-		ways:   [dynamic]Osm_Way(Info),
-		failed: bool,
-		mutex:  sync.Mutex,
+// Iterates over the elements of a decompressed block. `failed` is set if it is corrupt.
+@(private="file")
+Elements :: struct {
+	rest, group: []u8,
+	failed:      bool,
+}
+
+@(private="file") DENSE_NODES :: 2 // values of `kind`. Geofabrik only uses the dense encoding for nodes.
+@(private="file") WAY         :: 3
+@(private="file") RELATION    :: 4
+
+@(private="file")
+next_element :: proc(e: ^Elements) -> (kind: int, element: []u8, ok: bool) {
+	defer e.failed ||= !ok && len(e.rest) + len(e.group) > 0
+	for len(e.group) == 0 {
+		field, _, content := next_field(&e.rest) or_return
+		if field == 2 { e.group = content }
 	}
-	job := Job{file = file, parse = parse, also = also}
+	kind, _, element = next_field(&e.group) or_return
+	return kind, element, true
+}
+
+// String table of a block, which tags and roles refer to.
+@(private="file")
+texts_of_block :: proc(content: []u8) -> (texts: []string, ok: bool) {
+	list := make([dynamic]string, context.temp_allocator)
+	for rest := content; len(rest) > 0; {
+		field, _, table := next_field(&rest) or_return
+		if field != 1 { continue }
+		for len(table) > 0 {
+			_, _, text := next_field(&table) or_return
+			append(&list, string(text))
+		}
+		break
+	}
+	return list[:], true
+}
+
+@(private="file")
+read_tags :: proc(keys, values: []u8, texts: []string, tags: ^[dynamic]Osm_Tag) -> (ok: bool) {
+	keys, values := keys, values
+	clear(tags)
+	for len(keys) > 0 {
+		key, value := take_varint(&keys) or_return, take_varint(&values) or_return
+		if key >= u64(len(texts)) || value >= u64(len(texts)) { return }
+		append(tags, Osm_Tag{texts[key], texts[value]})
+	}
+	return true
+}
+
+// Iterates over the nodes of a DENSE_NODES element. Coordinates are relative to the block offset, in units of 1e-9 degrees.
+@(private="file")
+Dense_Nodes :: struct {
+	ids, latitudes, longitudes: []u8,
+	tags:   []u8, // key and value indices, terminated by 0 per node. Empty if no node has tags.
+	id:     i64,
+	at:     [2]i64,
+	step:   f64,
+	corner: [2]f64,
+}
+
+@(private="file")
+dense_nodes :: proc(block, element: []u8) -> (nodes: Dense_Nodes, ok: bool) {
+	nodes.step = 100
+	for rest := block; len(rest) > 0; {
+		field, value, _ := next_field(&rest) or_return
+		switch field {
+		case 17: nodes.step     = f64(value)
+		case 19: nodes.corner.y = f64(i64(value))
+		case 20: nodes.corner.x = f64(i64(value))
+		}
+	}
+	for rest := element; len(rest) > 0; {
+		part, _, bytes := next_field(&rest) or_return
+		switch part {
+		case 1:  nodes.ids        = bytes
+		case 8:  nodes.latitudes  = bytes
+		case 9:  nodes.longitudes = bytes
+		case 10: nodes.tags       = bytes
+		}
+	}
+	return nodes, true
+}
+
+// Longitude and latitude in degrees.
+@(private="file")
+next_node :: proc(n: ^Dense_Nodes) -> (place: [2]f64, ok: bool) {
+	take_delta(&n.ids, &n.id)          or_return
+	take_delta(&n.latitudes, &n.at.y)  or_return
+	take_delta(&n.longitudes, &n.at.x) or_return
+	return (n.corner + n.step * [2]f64{f64(n.at.x), f64(n.at.y)}) * 1e-9, true
+}
+
+@(private="file")
+osm_index :: proc(file: ^Osm_File, area: terrain.Area) -> (ok: bool) {
+	Found :: struct { near: [dynamic]i64, tagged: [dynamic]Osm_Node }
+	Job :: struct {
+		file:      ^Osm_File,
+		low, high: [2]f64,
+		found:     []Found, // per block
+		failed:    bool,
+	}
+	margin := OSM_MARGIN / earth.meters_per_degree(math.to_radians(max(abs(area.south), abs(area.north))))
+	job := Job{
+		file  = file,
+		low   = [2]f64{area.west, area.south} - margin,
+		high  = [2]f64{area.east, area.north} + margin,
+		found = make([]Found, len(file.blocks)),
+	}
+	defer delete(job.found)
+	index_block :: proc(job: ^Job, block: ^Osm_Block, found: ^Found) -> (ok: bool) {
+		content := unpack(block.content) or_return
+		texts   := texts_of_block(content) or_return
+		tags    := make([dynamic]Osm_Tag, context.temp_allocator)
+		block.first, block.last = max(i64), min(i64)
+		elements := Elements{rest = content}
+		for {
+			kind, element := next_element(&elements) or_break
+			block.has_ways      ||= kind == WAY
+			block.has_relations ||= kind == RELATION
+			if kind != DENSE_NODES { continue }
+			nodes := dense_nodes(content, element) or_return
+			for len(nodes.ids) > 0 {
+				place := next_node(&nodes) or_return
+				block.first, block.last = min(block.first, nodes.id), max(block.last, nodes.id)
+				clear(&tags)
+				for len(nodes.tags) > 0 {
+					key := take_varint(&nodes.tags) or_return
+					if key == 0 { break }
+					value := take_varint(&nodes.tags) or_return
+					if key >= u64(len(texts)) || value >= u64(len(texts)) { return }
+					append(&tags, Osm_Tag{texts[key], texts[value]})
+				}
+				if place.x < job.low.x || place.y < job.low.y || place.x > job.high.x || place.y > job.high.y { continue }
+				append(&found.near, nodes.id)
+				if len(tags) == 0 { continue }
+				for &tag in tags { tag = {strings.clone(tag.key), strings.clone(tag.value)} }
+				append(&found.tagged, Osm_Node{nodes.id, place, slice.clone(tags[:])})
+			}
+		}
+		return !elements.failed
+	}
 	parallel(len(file.blocks), os.get_processor_core_count(), &job, proc(job: ^Job, index: int) {
-		block := &job.file.blocks[index]
-		if block.known && !block.has_ways { return }
+		if !index_block(job, &job.file.blocks[index], &job.found[index]) { sync.atomic_store(&job.failed, true) }
+	})
+	near:   [dynamic]i64
+	tagged: [dynamic]Osm_Node
+	for found in job.found {
+		append(&near,   ..found.near[:])
+		append(&tagged, ..found.tagged[:])
+		delete(found.near)
+		delete(found.tagged)
+	}
+	if !slice.is_sorted(near[:]) { slice.sort(near[:]) }
+	file.near, file.tagged = near[:], tagged[:]
+	return !job.failed
+}
+
+/*
+All ways for which `parse` returns true, and those with an ID in `also`, which must be sorted. With `only_near`, ways without a node near the area are
+omitted. Not applicable to large polygons, as they can enclose the area. Tags are only valid during `parse`.
+*/
+osm_ways :: proc(
+	file: ^Osm_File, $Info: typeid, parse: proc(tags: []Osm_Tag) -> (info: Info, wanted: bool), also: []i64 = nil, only_near := false,
+) -> (ways: []Osm_Way(Info), ok: bool) {
+	Job :: struct {
+		file:      ^Osm_File,
+		parse:     proc(tags: []Osm_Tag) -> (info: Info, wanted: bool),
+		also:      []i64,
+		only_near: bool,
+		ways:      [dynamic]Osm_Way(Info),
+		failed:    bool,
+		mutex:     sync.Mutex,
+	}
+	job := Job{file = file, parse = parse, also = also, only_near = only_near}
+	parallel(len(file.blocks), os.get_processor_core_count(), &job, proc(job: ^Job, index: int) {
+		block := job.file.blocks[index]
+		if !block.has_ways { return }
 		found := make([dynamic]Osm_Way(Info), context.temp_allocator)
-		good  := ways_in_block(block, Info, job.parse, job.also, &found)
+		good  := ways_in_block(block, Info, job.parse, job.also, job.file.near if job.only_near else nil, &found)
 		sync.guard(&job.mutex)
 		if !good { job.failed = true }
 		append(&job.ways, ..found[:])
@@ -291,59 +474,46 @@ osm_ways :: proc(file: ^Osm_File, $Info: typeid, parse: proc(tags: []Osm_Tag) ->
 	return job.ways[:], !job.failed
 }
 
+// `near` is nil to include all ways.
 @(private="file")
-ways_in_block :: proc(block: ^Osm_Block, $Info: typeid, parse: proc(tags: []Osm_Tag) -> (info: Info, wanted: bool), also: []i64, found: ^[dynamic]Osm_Way(Info)) -> (ok: bool) {
-	texts := make([dynamic]string, context.temp_allocator)
-	tags  := make([dynamic]Osm_Tag, context.temp_allocator)
-	all   := unpack(block.content) or_return
-	for rest := all; len(rest) > 0; {
-		field, _, group := next_field(&rest) or_return
-		if field == 1 { // string table, which precedes the elements
-			for len(group) > 0 {
-				_, _, text := next_field(&group) or_return
-				append(&texts, string(text))
+ways_in_block :: proc(
+	block: Osm_Block, $Info: typeid, parse: proc(tags: []Osm_Tag) -> (info: Info, wanted: bool), also, near: []i64, found: ^[dynamic]Osm_Way(Info),
+) -> (ok: bool) {
+	content := unpack(block.content) or_return
+	texts   := texts_of_block(content) or_return
+	tags    := make([dynamic]Osm_Tag, context.temp_allocator)
+	list    := make([dynamic]i64, context.temp_allocator)
+	elements := Elements{rest = content}
+	for {
+		kind, way := next_element(&elements) or_break
+		if kind != WAY { continue }
+		id: i64
+		keys, values, nodes: []u8
+		for len(way) > 0 {
+			part, value, bytes := next_field(&way) or_return
+			switch part {
+			case 1: id     = i64(value)
+			case 2: keys   = bytes
+			case 3: values = bytes
+			case 8: nodes  = bytes
 			}
 		}
-		if field != 2 { continue }
-		for len(group) > 0 {
-			kind, _, way := next_field(&group) or_return
-			block.has_nodes     ||= kind == 1 || kind == 2
-			block.has_ways      ||= kind == 3
-			block.has_relations ||= kind == 4
-			if kind != 3 { continue }
-			id: i64
-			keys, values, nodes: []u8
-			for len(way) > 0 {
-				part, value, bytes := next_field(&way) or_return
-				switch part {
-				case 1: id     = i64(value)
-				case 2: keys   = bytes
-				case 3: values = bytes
-				case 8: nodes  = bytes
-				}
-			}
-			clear(&tags)
-			for len(keys) > 0 {
-				key, value := take_varint(&keys) or_return, take_varint(&values) or_return
-				if key >= u64(len(texts)) || value >= u64(len(texts)) { return }
-				append(&tags, Osm_Tag{texts[key], texts[value]})
-			}
-			info, wanted := parse(tags[:])
-			if !wanted {
-				if len(also) == 0 { continue }
-				if _, is_also := slice.binary_search(also, id); !is_also { continue }
-			}
-			list: [dynamic]i64
-			last: i64
-			for len(nodes) > 0 {
-				take_delta(&nodes, &last) or_return
-				append(&list, last)
-			}
-			if len(list) >= 2 { append(found, Osm_Way(Info){id, list[:], info, wanted}) } else { delete(list) }
+		read_tags(keys, values, texts, &tags) or_return
+		info, wanted := parse(tags[:])
+		if !wanted {
+			if _, is_also := slice.binary_search(also, id); !is_also { continue }
 		}
+		clear(&list)
+		last: i64
+		is_near := near == nil
+		for len(nodes) > 0 {
+			take_delta(&nodes, &last) or_return
+			append(&list, last)
+			if !is_near { _, is_near = slice.binary_search(near, last) }
+		}
+		if len(list) >= 2 && is_near { append(found, Osm_Way(Info){id, slice.clone(list[:]), info, wanted}) }
 	}
-	block.known = true
-	return true
+	return !elements.failed
 }
 
 // All relations for which `parse` returns true. See `osm_ways`.
@@ -357,8 +527,8 @@ osm_relations :: proc(file: ^Osm_File, $Info: typeid, parse: proc(tags: []Osm_Ta
 	}
 	job := Job{file = file, parse = parse}
 	parallel(len(file.blocks), os.get_processor_core_count(), &job, proc(job: ^Job, index: int) {
-		block := &job.file.blocks[index]
-		if block.known && !block.has_relations { return }
+		block := job.file.blocks[index]
+		if !block.has_relations { return }
 		found := make([dynamic]Osm_Relation(Info), context.temp_allocator)
 		good  := relations_in_block(block, Info, job.parse, &found)
 		sync.guard(&job.mutex)
@@ -369,58 +539,40 @@ osm_relations :: proc(file: ^Osm_File, $Info: typeid, parse: proc(tags: []Osm_Ta
 }
 
 @(private="file")
-relations_in_block :: proc(block: ^Osm_Block, $Info: typeid, parse: proc(tags: []Osm_Tag) -> (info: Info, wanted: bool), found: ^[dynamic]Osm_Relation(Info)) -> (ok: bool) {
-	texts := make([dynamic]string, context.temp_allocator)
-	tags  := make([dynamic]Osm_Tag, context.temp_allocator)
-	all   := unpack(block.content) or_return
-	for rest := all; len(rest) > 0; {
-		field, _, group := next_field(&rest) or_return
-		if field == 1 {
-			for len(group) > 0 {
-				_, _, text := next_field(&group) or_return
-				append(&texts, string(text))
+relations_in_block :: proc(block: Osm_Block, $Info: typeid, parse: proc(tags: []Osm_Tag) -> (info: Info, wanted: bool), found: ^[dynamic]Osm_Relation(Info)) -> (ok: bool) {
+	content := unpack(block.content) or_return
+	texts   := texts_of_block(content) or_return
+	tags    := make([dynamic]Osm_Tag, context.temp_allocator)
+	elements := Elements{rest = content}
+	for {
+		kind, relation := next_element(&elements) or_break
+		if kind != RELATION { continue }
+		id: i64
+		keys, values, roles, members, types: []u8
+		for len(relation) > 0 {
+			part, value, bytes := next_field(&relation) or_return
+			switch part {
+			case 1:  id      = i64(value)
+			case 2:  keys    = bytes
+			case 3:  values  = bytes
+			case 8:  roles   = bytes
+			case 9:  members = bytes
+			case 10: types   = bytes
 			}
 		}
-		if field != 2 { continue }
-		for len(group) > 0 {
-			kind, _, relation := next_field(&group) or_return
-			block.has_nodes     ||= kind == 1 || kind == 2
-			block.has_ways      ||= kind == 3
-			block.has_relations ||= kind == 4
-			if kind != 4 { continue }
-			id: i64
-			keys, values, roles, members, types: []u8
-			for len(relation) > 0 {
-				part, value, bytes := next_field(&relation) or_return
-				switch part {
-				case 1:  id      = i64(value)
-				case 2:  keys    = bytes
-				case 3:  values  = bytes
-				case 8:  roles   = bytes
-				case 9:  members = bytes
-				case 10: types   = bytes
-				}
-			}
-			clear(&tags)
-			for len(keys) > 0 {
-				key, value := take_varint(&keys) or_return, take_varint(&values) or_return
-				if key >= u64(len(texts)) || value >= u64(len(texts)) { return }
-				append(&tags, Osm_Tag{texts[key], texts[value]})
-			}
-			info := parse(tags[:]) or_continue
-			list: [dynamic]Osm_Member
-			last: i64
-			for len(members) > 0 {
-				take_delta(&members, &last) or_return
-				type, role := take_varint(&types) or_return, take_varint(&roles) or_return
-				if role >= u64(len(texts)) { return }
-				if type == 1 { append(&list, Osm_Member{last, texts[role] == "inner"}) }
-			}
-			append(found, Osm_Relation(Info){id, list[:], info})
+		read_tags(keys, values, texts, &tags) or_return
+		info := parse(tags[:]) or_continue
+		list: [dynamic]Osm_Member
+		last: i64
+		for len(members) > 0 {
+			take_delta(&members, &last) or_return
+			type, role := take_varint(&types) or_return, take_varint(&roles) or_return
+			if role >= u64(len(texts)) { return }
+			if type == 1 { append(&list, Osm_Member{last, texts[role] == "inner"}) }
 		}
+		append(found, Osm_Relation(Info){id, list[:], info})
 	}
-	block.known = true
-	return true
+	return !elements.failed
 }
 
 Osm_Point :: struct($Info: typeid) {
@@ -429,92 +581,13 @@ Osm_Point :: struct($Info: typeid) {
 	info:  Info,
 }
 
-// All tagged nodes for which `parse` returns true. See `osm_ways`.
-osm_points :: proc(file: ^Osm_File, $Info: typeid, parse: proc(tags: []Osm_Tag) -> (info: Info, wanted: bool)) -> (points: []Osm_Point(Info), ok: bool) {
-	Job :: struct {
-		file:   ^Osm_File,
-		parse:  proc(tags: []Osm_Tag) -> (info: Info, wanted: bool),
-		points: [dynamic]Osm_Point(Info),
-		failed: bool,
-		mutex:  sync.Mutex,
+// All tagged nodes near the area for which `parse` returns true.
+osm_points :: proc(file: Osm_File, $Info: typeid, parse: proc(tags: []Osm_Tag) -> (info: Info, wanted: bool)) -> []Osm_Point(Info) {
+	points: [dynamic]Osm_Point(Info)
+	for node in file.tagged {
+		if info, wanted := parse(node.tags); wanted { append(&points, Osm_Point(Info){node.id, node.place, info}) }
 	}
-	job := Job{file = file, parse = parse}
-	parallel(len(file.blocks), os.get_processor_core_count(), &job, proc(job: ^Job, index: int) {
-		block := job.file.blocks[index]
-		if block.known && !block.has_nodes { return }
-		found := make([dynamic]Osm_Point(Info), context.temp_allocator)
-		good  := points_in_block(block, Info, job.parse, &found)
-		sync.guard(&job.mutex)
-		if !good { job.failed = true }
-		append(&job.points, ..found[:])
-	})
-	return job.points[:], !job.failed
-}
-
-@(private="file")
-points_in_block :: proc(block: Osm_Block, $Info: typeid, parse: proc(tags: []Osm_Tag) -> (info: Info, wanted: bool), found: ^[dynamic]Osm_Point(Info)) -> (ok: bool) {
-	all   := unpack(block.content) or_return
-	texts := make([dynamic]string, context.temp_allocator)
-	tags  := make([dynamic]Osm_Tag, context.temp_allocator)
-	step, corner := map_of_block(all) or_return
-	for rest := all; len(rest) > 0; {
-		field, _, group := next_field(&rest) or_return
-		if field == 1 {
-			for len(group) > 0 {
-				_, _, text := next_field(&group) or_return
-				append(&texts, string(text))
-			}
-		}
-		if field != 2 { continue }
-		for len(group) > 0 {
-			kind, _, nodes := next_field(&group) or_return
-			if kind != 2 { continue }
-			id_bytes, latitudes, longitudes, tag_bytes: []u8
-			for len(nodes) > 0 {
-				part, _, bytes := next_field(&nodes) or_return
-				switch part {
-				case 1:  id_bytes   = bytes
-				case 8:  latitudes  = bytes
-				case 9:  longitudes = bytes
-				case 10: tag_bytes  = bytes // key and value indices, terminated by 0 per node
-				}
-			}
-			id, latitude, longitude: i64
-			for len(id_bytes) > 0 && len(tag_bytes) > 0 {
-				take_delta(&id_bytes, &id)          or_return
-				take_delta(&latitudes, &latitude)   or_return
-				take_delta(&longitudes, &longitude) or_return
-				clear(&tags)
-				for {
-					key := take_varint(&tag_bytes) or_return
-					if key == 0 { break }
-					value := take_varint(&tag_bytes) or_return
-					if key >= u64(len(texts)) || value >= u64(len(texts)) { return }
-					append(&tags, Osm_Tag{texts[key], texts[value]})
-				}
-				if len(tags) == 0 { continue }
-				if info, wanted := parse(tags[:]); wanted {
-					append(found, Osm_Point(Info){id, (corner + step * [2]f64{f64(longitude), f64(latitude)}) * 1e-9, info})
-				}
-			}
-		}
-	}
-	return true
-}
-
-// Coordinates are relative to the block offset, in units of 1e-9 degrees.
-@(private="file")
-map_of_block :: proc(content: []u8) -> (step: f64, corner: [2]f64, ok: bool) {
-	step = 100
-	for rest := content; len(rest) > 0; {
-		field, value, _ := next_field(&rest) or_return
-		switch field {
-		case 17: step     = f64(value)
-		case 19: corner.y = f64(i64(value))
-		case 20: corner.x = f64(i64(value))
-		}
-	}
-	return step, corner, true
+	return points[:]
 }
 
 // Resolves node IDs to longitude and latitude in degrees. `ids` must be sorted. Positions of nodes missing from this file are not modified.
@@ -527,44 +600,31 @@ osm_nodes :: proc(file: Osm_File, ids: []i64, places: [][2]f64) -> (ok: bool) {
 	}
 	job := Job{file, ids, places, false}
 	parallel(len(file.blocks), os.get_processor_core_count(), &job, proc(job: ^Job, index: int) {
-		block := job.file.blocks[index]
-		if block.has_nodes && !nodes_in_block(block, job.ids, job.places) { sync.atomic_store(&job.failed, true) }
+		if !nodes_in_block(job.file.blocks[index], job.ids, job.places) { sync.atomic_store(&job.failed, true) }
 	})
 	return !job.failed
 }
 
 @(private="file")
 nodes_in_block :: proc(block: Osm_Block, ids: []i64, places: [][2]f64) -> (ok: bool) {
-	all := unpack(block.content) or_return
-	step, corner := map_of_block(all) or_return
-	for rest := all; len(rest) > 0; {
-		field, _, group := next_field(&rest) or_return
-		if field != 2 { continue }
-		for len(group) > 0 {
-			kind, _, nodes := next_field(&group) or_return
-			if kind != 2 { continue } // only DenseNodes, as used by Geofabrik
-			id_bytes, latitudes, longitudes: []u8
-			for len(nodes) > 0 {
-				part, _, bytes := next_field(&nodes) or_return
-				switch part {
-				case 1: id_bytes   = bytes
-				case 8: latitudes  = bytes
-				case 9: longitudes = bytes
-				}
-			}
-			id, latitude, longitude, before: i64
-			next := 0
-			for len(id_bytes) > 0 {
-				take_delta(&id_bytes, &id)          or_return
-				take_delta(&latitudes, &latitude)   or_return
-				take_delta(&longitudes, &longitude) or_return
-				// Merge of two sorted lists.
-				if id < before || next == 0 { next, _ = slice.binary_search(ids, id) }
-				before = id
-				for next < len(ids) && ids[next] < id { next += 1 }
-				if next < len(ids) && ids[next] == id { places[next] = (corner + step * [2]f64{f64(longitude), f64(latitude)}) * 1e-9 }
-			}
+	start, _ := slice.binary_search(ids, block.first)
+	if start == len(ids) || ids[start] > block.last { return true } // none of them, so there is no need to decompress it
+	content  := unpack(block.content) or_return
+	elements := Elements{rest = content}
+	for {
+		kind, element := next_element(&elements) or_break
+		if kind != DENSE_NODES { continue }
+		nodes  := dense_nodes(content, element) or_return
+		next   := start
+		before := min(i64)
+		for len(nodes.ids) > 0 {
+			place := next_node(&nodes) or_return
+			// Merge of two sorted lists.
+			if nodes.id < before { next, _ = slice.binary_search(ids, nodes.id) }
+			before = nodes.id
+			for next < len(ids) && ids[next] < nodes.id { next += 1 }
+			if next < len(ids) && ids[next] == nodes.id { places[next] = place }
 		}
 	}
-	return true
+	return !elements.failed
 }

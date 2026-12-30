@@ -231,6 +231,51 @@ test_add_and_remove :: proc(t: ^testing.T) {
 	testing.expect(t, found && id == small)
 }
 
+// Alpha alone doesn't imply foliage.
+@(test)
+test_surfaces :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	POINTS := [?][3]f32{{0, 2, 0}, {-1, 0, 0}, {1, 0, 0}}
+	data, _ := base64.encode(slice.to_bytes(POINTS[:]), allocator = context.temp_allocator)
+	Case :: struct { material: string, foliage: bool, surface: Surface, cut: f32 }
+	for c in ([]Case{
+		{`"alphaMode": "BLEND"`, false, .Glass, 0},
+		{`"alphaMode": "MASK", "alphaCutoff": 0.25`, false, .Cutout, 0.25},
+		{`"alphaMode": "BLEND"`, true, .Foliage, 0.5},
+		{`"alphaMode": "MASK"`, true, .Foliage, 0.5},
+		{`"alphaMode": "OPAQUE"`, true, .Opaque, 0},
+		{`"extensions": {"KHR_materials_transmission": {"transmissionFactor": 0.9}}`, false, .Glass, 0},
+	}) {
+		file := temporary_path(t, "truenorth-*.gltf")
+		defer os.remove(file)
+		testing.expect_value(t, os.write_entire_file(file, strings.concatenate({`{"asset": {"copyright": "Someone"}, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0, "name": "Pane"}],`,
+			`"materials": [{"name": "m", `, c.material, `, "pbrMetallicRoughness": {"baseColorFactor": [0.1, 0.2, 0.3, 0.6]}}], "meshes": [{"primitives": [{"material": 0, "attributes": {"POSITION": 0}}]}],`,
+			`"buffers": [{"uri": "data:;base64,`, data, `", "byteLength": 36}], "bufferViews": [{"buffer": 0, "byteLength": 36}],`,
+			`"accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}]}`}, context.temp_allocator)), nil)
+		b := builder_create()
+		defer builder_destroy(&b)
+		options := IMPORT_NORMAL
+		options.foliage = c.foliage
+		testing.expect_value(t, add_gltf(&b, file, "", options), nil)
+		path := temporary_path(t, "truenorth-*.pack")
+		defer os.remove(path)
+		testing.expect_value(t, builder_write(&b, path), nil)
+		pack, err := open(path)
+		if !testing.expect_value(t, err, nil) { return }
+		defer close(&pack)
+		id, _ := find(pack, .Material, "m")
+		material, material_err := read_material(pack, id)
+		testing.expect_value(t, material_err, nil)
+		testing.expect_value(t, material.surface, c.surface)
+		testing.expect_value(t, material.cut, c.cut)
+		model_id, _ := find(pack, .Model, "Pane")
+		model, model_err := read_model(pack, model_id)
+		testing.expect_value(t, model_err, nil)
+		testing.expect_value(t, len(model.clusters) == 0, c.surface != .Opaque) // clusters are always rendered as opaque
+		delete(model.data)
+	}
+}
+
 // An undulating square: simplification must preserve shape and boundary.
 @(test)
 test_simplify :: proc(t: ^testing.T) {

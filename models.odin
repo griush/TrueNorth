@@ -18,6 +18,7 @@ Models :: struct {
 	device:    ^gpu.Device,
 	loader:    ^Loader,
 	pipeline:  gpu.Pipeline,
+	glass:     gpu.Pipeline,
 	packs:     [dynamic]Loaded_Pack,
 	list:      [dynamic]Model,          // across all packs. This and `textures` are only resized in `models_open`, as loader threads access them.
 	textures:  [dynamic]Loaded_Texture, // see `list`
@@ -75,6 +76,7 @@ Model :: struct {
 Model_Material :: struct {
 	color, normal: int, // indices into `Models.textures`. `normal` is -1 if there is none.
 	cut:           f32,
+	surface:       pack.Surface,
 }
 
 Placed_Model :: struct {
@@ -93,18 +95,23 @@ Model_Constants :: struct {
 	color, normal:   u32,
 	cut:             f32,
 	trees, lights:   gpu.Address, // instance data of forests, replacing `rotation` and `position`
+	surface:         pack.Surface,
+	_:               u32,
 }
 
 models_create :: proc(models: ^Models, device: ^gpu.Device, loader: ^Loader) -> gpu.Error {
 	models.device   = device
 	models.loader   = loader
-	models.pipeline = gpu.pipeline_create(device, {
+	desc := gpu.Pipeline_Desc{
 		shader        = #load("build/shaders/model.spv", []u32),
 		color_formats = {WORLD_FORMAT},
 		depth_format  = .D32_Float,
 		depth_compare = .Greater,
 		depth_write   = true,
-	}) or_return
+	}
+	models.pipeline = gpu.pipeline_create(device, desc) or_return
+	desc.fragment_entry, desc.depth_write, desc.blend = "glass_fragment", false, .Alpha
+	models.glass = gpu.pipeline_create(device, desc) or_return
 	models_open(models)
 	return nil
 }
@@ -288,7 +295,7 @@ model_read :: proc(owner: rawptr, index: int) {
 			if material.normal != 0 {
 				if normal, found = p.textures[material.normal]; !found { return .Not_Found }
 			}
-			model.materials[i] = {color, normal, material.cut}
+			model.materials[i] = {color, normal, material.cut, material.surface}
 		}
 		model.radius = 0
 		for v in model.vertices {
@@ -394,18 +401,27 @@ version_parts :: proc(model: Model, version: int) -> []pack.Part {
 }
 
 // Textures of a part returned by `version_parts`.
-part_material :: proc(models: ^Models, model: Model, version, part: int) -> (color, normal: u32, cut: f32) {
+part_material :: proc(models: ^Models, model: Model, version, part: int) -> (color, normal: u32, cut: f32, surface: pack.Surface) {
 	v := model.versions[min(version, len(model.versions) - 1)]
 	m := model.materials[int(v.first_part) + part]
-	return models.textures[m.color].index, models.textures[m.normal].index if m.normal >= 0 else NO_TEXTURE, m.cut
+	return models.textures[m.color].index, models.textures[m.normal].index if m.normal >= 0 else NO_TEXTURE, m.cut, m.surface
 }
 
-// `version` is the LOD, 0 is the most detailed.
-models_draw :: proc(models: ^Models, cmd: ^gpu.Command_Buffer, frame: gpu.Address, camera: Camera, version: int) {
-	models.triangles = 0
+// `version` is the LOD, 0 is the most detailed. With `glass`, only the glass is drawn, which is blended and must follow all opaque geometry.
+models_draw :: proc(models: ^Models, cmd: ^gpu.Command_Buffer, frame: gpu.Address, camera: Camera, version: int, glass := false) {
+	if !glass { models.triangles = 0 }
 	if len(models.placed) == 0 { return }
-	gpu.cmd_set_pipeline(cmd, models.pipeline)
-	for placed in models.placed {
+	gpu.cmd_set_pipeline(cmd, models.glass if glass else models.pipeline)
+	order := slice.clone(models.placed[:], context.temp_allocator)
+	if glass { // back to front
+		eye := camera.position
+		context.user_ptr = &eye
+		slice.sort_by(order, proc(a, b: Placed_Model) -> bool {
+			eye := (^[3]f64)(context.user_ptr)^
+			return linalg.distance(a.position, eye) > linalg.distance(b.position, eye)
+		})
+	}
+	for placed in order {
 		if model_use(models, placed.model) != .Ready { continue }
 		model := models.list[placed.model]
 		constants := Model_Constants{
@@ -418,7 +434,8 @@ models_draw :: proc(models: ^Models, cmd: ^gpu.Command_Buffer, frame: gpu.Addres
 		}
 		for part, i in version_parts(model, version) {
 			constants.uv_low, constants.uv_size = part.uv_low, part.uv_size
-			constants.color, constants.normal, constants.cut = part_material(models, model, version, i)
+			constants.color, constants.normal, constants.cut, constants.surface = part_material(models, model, version, i)
+			if (constants.surface == .Glass) != glass { continue }
 			gpu.cmd_push_constants(cmd, &constants)
 			gpu.cmd_draw_indexed(cmd, model.index_buffer, int(part.first_index), int(part.index_count))
 			models.triangles += int(part.index_count) / 3

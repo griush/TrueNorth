@@ -74,8 +74,7 @@ rocks_load :: proc(area: terrain.Area, files: []Osm_File, satellite: Satellite_S
 	defer delete(volcanoes)
 	for &file in files {
 		osm_rings(&file, &rings, rock_tags) or_return
-		points := osm_points(&file, struct{}, volcano_tags) or_return
-		for p in points { append(&volcanoes, earth.position(earth.location_degrees(p.place.y, p.place.x, 0))) }
+		for p in osm_points(file, struct{}, volcano_tags) { append(&volcanoes, earth.position(earth.location_degrees(p.place.y, p.place.x, 0))) }
 	}
 	rocks.tagged = make([]Maybe_Rock, rocks.size.x * rocks.size.y * POINTS * POINTS)
 	for ring in rings { ring_into_grid(rocks, ring) }

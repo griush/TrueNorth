@@ -133,6 +133,7 @@ NOISE_SIZE   :: 128
 
 Scene :: struct {
 	device:             ^gpu.Device,
+	screen_format:      gpu.Format,
 	plane_pipeline:     gpu.Pipeline,
 	propeller_pipeline: gpu.Pipeline, // as above with alpha blending
 	sky_pipeline:       gpu.Pipeline,
@@ -175,6 +176,7 @@ Scene :: struct {
 // No cleanup on failure, as destroying the device releases everything.
 scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format, models: ^Models) -> (scene: Scene, err: gpu.Error) {
 	scene.device = device
+	scene.screen_format = screen_format
 
 	desc := gpu.Pipeline_Desc{
 		color_formats = {WORLD_FORMAT},
@@ -435,7 +437,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	}
 
 	gpu.cmd_time(cmd, "Sea")
-	sea_draw(&scene.sea, cmd, frame_address)
+	if ground_sees_sea(ground, camera, aspect_ratio(frame.size), scene.sea.reach) { sea_draw(&scene.sea, cmd, frame_address) }
 
 	gpu.cmd_time(cmd, "Lights")
 	lights_draw(&scene.lights, ground, cmd, frame_address, camera, aspect_ratio(frame.size))
@@ -447,8 +449,10 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	clouds_draw(&scene.clouds, frame, scene.picture.image, scene.depth, frame_address, real_camera)
 
 	// Transparent passes last, as they blend with the background.
-	gpu.cmd_time(cmd, "Propeller")
+	gpu.cmd_time(cmd, "Models")
 	gpu.cmd_begin_rendering(cmd, frame.size, {{texture = scene.picture.image, load_op = .Load}}, gpu.Depth_Target{texture = scene.depth, load_op = .Load})
+	models_draw(view.models, cmd, frame_address, camera, view.model_version, glass = true)
+	gpu.cmd_time(cmd, "Propeller")
 	plane_constants.vertices += gpu.Address(plane.solid * size_of(Plane_Vertex))
 	gpu.cmd_set_pipeline(cmd, scene.propeller_pipeline)
 	gpu.cmd_push_constants(cmd, &plane_constants)
@@ -468,6 +472,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 		scene.antialias.has_last = false
 	}
 	picture_draw(&scene.picture, screen, image, frame.size, view.graphics, view.dt, view.jumped)
+	when BENCH { bench_end(&scene.picture, screen, ground, image, frame.size, scene.screen_format, view.graphics) or_return }
 	if scene.screen_depth != {} { picture_draw_depth(&scene.picture, screen, scene.depth, scene.screen_depth) }
 	return nil
 }
@@ -490,10 +495,14 @@ lunar_eclipse :: proc(c: ^Frame_Constants, table: ^Shadow_Table, now: astronomy.
 
 	// As in `frame_constants_make`, lunar radiance must be consistent with the exposure. As moonlight fades, adaptation increases up to its limit, and in
 	// totality it follows the residual illumination of the Moon.
-	night := math.smoothstep(0.02, -0.22, f64(linalg.dot(c.sun_direction, c.local_up)))
+	night := night_adaptation(f64(linalg.dot(c.sun_direction, c.local_up)))
 	stops := min(-math.log2(average), 5.5) + math.log2(brightest)
 	c.moon_brightness *= f32(math.pow(2, -stops * night))
 }
+
+// From 0 by day to 1 at night, by the sine of the solar elevation.
+@(private="file")
+night_adaptation :: proc(sun_height: f64) -> f64 { return math.smoothstep(0.02, -0.22, sun_height) }
 
 // All computations that require f64 are done here, so that shaders only receive values of small magnitude.
 frame_constants_make :: proc(camera: Camera, now: astronomy.Time, screen: [2]int) -> (c: Frame_Constants) {
@@ -549,7 +558,7 @@ frame_constants_make :: proc(camera: Camera, now: astronomy.Time, screen: [2]int
 	c.moon_rotation  = quaternion_f32(conj(astronomy.moon_orientation(now)))
 	// The luminance of the lunar surface is constant in reality. The eye adapts locally to the Moon and the landscape, but global exposure would
 	// saturate the lunar disk at night.
-	night := math.smoothstep(0.02, -0.22, linalg.dot(sun, here.up))
+	night := night_adaptation(linalg.dot(sun, here.up))
 	c.moon_brightness = f32(1.2 * math.pow(2, -11 * night))
 	// Phase function of the Moon. A half Moon has only about a tenth of the illuminance of a full Moon, due to shadowing by the surface relief.
 	full        := (1 - linalg.dot(sun, moon)) / 2

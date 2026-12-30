@@ -163,7 +163,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 	swapchain := gpu.swapchain_create(device, {
 		window = platform.native_window(window),
 		size   = window.size,
-		vsync  = true,
+		vsync  = !BENCH,
 	}) or_return
 	defer gpu.swapchain_destroy(swapchain)
 
@@ -241,6 +241,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 	title_age: f64
 	last_tick := time.tick_now()
 
+	when BENCH { bench_create(device) or_return }
 	for !window.should_close {
 		defer free_all(context.temp_allocator)
 		dt := time.duration_seconds(time.tick_lap_time(&last_tick))
@@ -294,7 +295,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		}
 
 		if last_start == sim.starts { sim.controls = flight_controls(controls, sim.controls) }
-		simulation_advance(&sim, &ground, world_time(&ground, dt))
+		simulation_advance(&sim, &ground, world_time(&ground, dt) when !BENCH else 0)
 		plane := simulation_blend(sim)
 
 		jumped := last_start != sim.starts
@@ -322,6 +323,12 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		}
 		camera_stay_above(&camera, &ground, sea_state(sim.weather))
 		if !free_camera { camera_aim(&camera, plane) }
+		when BENCH {
+			more: bool
+			jumped, more = bench_begin(&sim, &ground, &camera, dt - waited, swapchain.timings[:])
+			if !more { break }
+			dt = 1.0 / 30
+		}
 
 		// Joystick input doesn't reset the idle timer of the desktop. Inhibit the screen lock, except when the aircraft is stationary.
 		platform.window_keep_screen_on(window, !sim.stopped && linalg.length(sim.current.velocity) > 1)

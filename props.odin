@@ -1,7 +1,6 @@
 package truenorth
 
 import "core:log"
-import "core:math"
 import "core:math/linalg"
 import "core:mem"
 import "core:strings"
@@ -210,7 +209,7 @@ props_update :: proc(p: ^Prop_Renderer, models: ^Models, ground: ^Ground, frame:
 	}
 	for draw in ground.draws {
 		quadrant := ground.slots[draw.slot].quadrants[draw.quadrant]
-		if draw.distance - quadrant.radius > PROP_REACH { break } // sorted by distance
+		if draw.distance - quadrant.radius > PROP_REACH { continue }
 		index, from, blocks := building_blocks(ground, draw)
 		if index < 0 { continue }
 		slot := &ground.slots[index]
@@ -348,10 +347,4 @@ draw_view :: proc(p: ^Prop_Renderer, cmd: ^gpu.Command_Buffer, frame: int, pipel
 	gpu.cmd_set_pipeline(cmd, pipeline)
 	gpu.cmd_push_constants(cmd, &constants)
 	gpu.cmd_draw_indexed_indirect(cmd, p.indices, p.commands, view * size_of(Prop_Command))
-}
-
-// Radius of the horizontal extent around the origin of the model.
-prop_reach :: proc(type: Prop_Type) -> f64 {
-	far := linalg.max(linalg.abs(type.low.xy), linalg.abs(type.low.xy + type.size.xy))
-	return math.sqrt(f64(far.x * far.x + far.y * far.y))
 }

@@ -39,7 +39,7 @@ airport_marks_load :: proc(files: []Osm_File) -> (marks: Airport_Marks, ok: bool
 	leads:  [dynamic]Lead
 	points: [dynamic]Osm_Point(Mark)
 	for &file in files {
-		ways := osm_ways(&file, Mark, mark_tags) or_return
+		ways := osm_ways(&file, Mark, mark_tags, only_near = true) or_return
 		ids: [dynamic]i64
 		for way in ways { append(&ids, ..way.nodes) }
 		slice.sort(ids[:])
@@ -63,8 +63,7 @@ airport_marks_load :: proc(files: []Osm_File) -> (marks: Airport_Marks, ok: bool
 			case .Windsock:
 			}
 		}
-		some := osm_points(&file, Mark, mark_tags) or_return
-		append(&points, ..some)
+		append(&points, ..osm_points(file, Mark, mark_tags))
 	}
 	slice.sort_by(leads[:], proc(a, b: Lead) -> bool { return a.id < b.id })
 	slice.sort_by(points[:], proc(a, b: Osm_Point(Mark)) -> bool { return a.id < b.id })

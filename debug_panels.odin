@@ -917,12 +917,13 @@ material_details :: proc(ui: ^debug_ui.State, models: ^Models, p: ^Loaded_Pack, 
 		return
 	}
 	mu.layout_row(ctx, {180, 180}, 180)
-	texture_image(ui, models, p, material.color, material.cut > 0)
+	texture_image(ui, models, p, material.color, material.surface != .Opaque)
 	if material.normal != 0 { texture_image(ui, models, p, material.normal, false) }
 	mu.layout_row(ctx, {-1})
 	entry_button(ctx, p^, inspector.source, material.color, inspector)
 	if material.normal != 0 { entry_button(ctx, p^, inspector.source, material.normal, inspector) }
 	debug_ui.value(ui, "Average albedo", "%.2f, %.2f, %.2f", material.average.r, material.average.g, material.average.b)
+	debug_ui.value(ui, "Surface", "%v", material.surface)
 	if material.cut > 0 { debug_ui.value(ui, "Alpha cutoff", "%.2f", material.cut) }
 	if material.repeats > 0 {
 		debug_ui.value(ui, "Tiling", "%.1f m, up to %.0f m at a distance", UNIT_SIZE / material.repeats, UNIT_SIZE / material.repeats * power_of_4(material.largest))

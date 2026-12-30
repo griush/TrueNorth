@@ -22,9 +22,9 @@ for importing models, import.odin.
 */
 
 MAGIC   :: [4]u8{'F', 'S', 'P', 'K'}
-VERSION :: 2 // must be incremented with every format change
+VERSION :: 3 // must be incremented with every format change
 
-// Version 2 added clusters. Older versions are otherwise compatible.
+// Version 2 added clusters, and version 3 `Material.surface`. Older versions are otherwise compatible.
 OLDEST_VERSION :: 1
 
 Header :: struct #packed {
@@ -93,10 +93,19 @@ Vertex :: struct #packed {
 // Material of a model or of the ground. Ground materials are opaque, so the alpha channel of `color` stores a height map from 0 to 1.
 Material :: struct #packed {
 	color, normal: u32,    // entry IDs of textures. `normal` can be 0.
-	cut:           f32,    // alpha test threshold for foliage, or 0 if opaque
+	cut:           f32,    // alpha test threshold for foliage and cutouts, otherwise 0
 	average:       [3]f32, // mean linear albedo
 	repeats:       f32,    // ground only: repetitions per 19 m, a power of 2. 0 for models, which have UVs.
 	largest:       f32,    // ground only: maximum number of times the tiling scale is multiplied by 4 with distance
+	surface:       Surface,
+}
+
+// How the alpha channel and the light are handled.
+Surface :: enum u32 {
+	Opaque,
+	Foliage, // alpha-tested and translucent, with the normals of the crown
+	Cutout,  // alpha-tested, otherwise like Opaque: grilles, fences
+	Glass,   // blended, with reflections
 }
 
 Texture_Header :: struct #packed {
@@ -246,8 +255,15 @@ read_model :: proc(pack: Pack, id: u32, allocator := context.allocator) -> (mode
 read_material :: proc(pack: Pack, id: u32) -> (material: Material, err: Error) {
 	entry := _find(pack, id, .Material) or_return
 	data  := _read(pack, entry, context.temp_allocator) or_return
+	if len(data) == int(offset_of(Material, surface)) { // before version 3, when all transparent materials were foliage
+		mem.copy(&material, raw_data(data), len(data))
+		material.surface = .Foliage if material.cut > 0 else .Opaque
+		return
+	}
 	if len(data) != size_of(Material) { return {}, .Corrupt }
-	return (^Material)(raw_data(data))^, nil
+	material = (^Material)(raw_data(data))^
+	if material.surface > max(Surface) { return {}, .Corrupt }
+	return
 }
 
 // The caller must free `data`. `pixels` is a view into it with the full mip chain, largest first.

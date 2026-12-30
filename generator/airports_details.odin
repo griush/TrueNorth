@@ -40,12 +40,7 @@ airports_details :: proc(list: []airports.Airport, area: terrain.Area, files: []
 			print_broken(file.path)
 			return
 		}
-		some, good := osm_points(&file, Navigation, navigation_tags)
-		if !good {
-			print_broken(file.path)
-			return
-		}
-		append(&points, ..some)
+		append(&points, ..osm_points(file, Navigation, navigation_tags))
 	}
 	// Extracts overlap, and the thread order is not deterministic.
 	slice.sort_by(rings[:], proc(a, b: Osm_Ring(Ring_Kind)) -> bool { return a.id < b.id if a.id != b.id else a.order < b.order })
@@ -169,12 +164,15 @@ ring_tags :: proc(tags: []Osm_Tag) -> (kind: Ring_Kind, wanted: bool) {
 }
 
 // Closed ways and multipolygons for which `parse` returns true. See `osm_ways`.
-osm_rings :: proc(file: ^Osm_File, rings: ^[dynamic]Osm_Ring($Kind), parse: proc(tags: []Osm_Tag) -> (kind: Kind, wanted: bool)) -> (ok: bool) {
+osm_rings :: proc(file: ^Osm_File, rings: ^[dynamic]Osm_Ring($Kind), parse: proc(tags: []Osm_Tag) -> (kind: Kind, wanted: bool), only_near := false) -> (ok: bool) {
 	relations := osm_relations(file, Kind, parse) or_return
 	members: [dynamic]i64
 	for relation in relations { for m in relation.members { append(&members, m.way) } }
 	slice.sort(members[:])
-	ways := osm_ways(file, Kind, parse, members[:]) or_return
+	ways := osm_ways(file, Kind, parse, members[:], only_near) or_return
+	by_id := make(map[i64]int, len(ways))
+	defer delete(by_id)
+	for way, i in ways { by_id[way.id] = i }
 
 	ids: [dynamic]i64
 	for way in ways { append(&ids, ..way.nodes) }
@@ -192,7 +190,7 @@ osm_rings :: proc(file: ^Osm_File, rings: ^[dynamic]Osm_Ring($Kind), parse: proc
 		pieces: [2][dynamic][]i64 // outer and inner rings
 		for &list in pieces { list.allocator = context.temp_allocator }
 		for m in relation.members {
-			for way in ways { if way.id == m.way { append(&pieces[int(m.inner)], way.nodes) } }
+			if i, found := by_id[m.way]; found { append(&pieces[int(m.inner)], ways[i].nodes) }
 		}
 		holes := make([dynamic][]buildings.Point, context.temp_allocator)
 		for nodes in join_pieces_of_rings(pieces[1][:]) { if ring, good := ring_on_map(nodes, numbers, places); good { append(&holes, slice.clone(ring)) } }

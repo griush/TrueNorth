@@ -203,13 +203,23 @@ to_line :: proc(l: Line, p: Point) -> f64 {
 is_free :: proc(lot: ^Lot, row: Row, rows: []Row, for_space: bool) -> bool {
 	unit   := to_unit(row)
 	middle := row.at + (row.along + row.depth) / 2
+	// Most obstacles are far away, so the distance to a circle around the rectangle is tested first.
+	circle :: proc(row: Row) -> f64 { return (linalg.length(row.along) + linalg.length(row.depth)) / 2 }
+	radius := circle(row)
+	hits :: proc(row: Row, unit: matrix[2, 2]f64, middle: Point, radius: f64, ring: []Point, margin: [2]f64) -> bool {
+		for p, i in ring {
+			q := ring[(i + 1) % len(ring)]
+			if to_line({p, q, 0}, middle) < radius && segment_hits(unit, row.at, p, q, margin) { return true }
+		}
+		return false
+	}
 	within := OVERHANG if lot.accuracy == .Rough else MARGIN
 	margin := linalg.min([2]f64{within / linalg.length(row.along), within / linalg.length(row.depth)}, 0.45)
 	for ring, r in lot.rings {
-		if buildings.inside(ring, middle) != (r == 0) { return false }
-		for p, i in ring { if segment_hits(unit, row.at, p, ring[(i + 1) % len(ring)], margin) { return false } }
+		if buildings.inside(ring, middle) != (r == 0) || hits(row, unit, middle, radius, ring, margin) { return false }
 	}
-	near :: proc(row: Row, unit: matrix[2, 2]f64, margin: [2]f64, line: Line) -> bool {
+	near :: proc(row: Row, unit: matrix[2, 2]f64, middle: Point, radius: f64, margin: [2]f64, line: Line) -> bool {
+		if to_line(line, middle) > radius + line.half { return false }
 		if segment_hits(unit, row.at, line.from, line.to, margin) { return true }
 		for c in corners_of(row) { if to_line(line, c) < line.half - MARGIN { return true } }
 		return false
@@ -217,18 +227,19 @@ is_free :: proc(lot: ^Lot, row: Row, rows: []Row, for_space: bool) -> bool {
 	margin = {MARGIN / linalg.length(row.along), MARGIN / linalg.length(row.depth)}
 	if lot.accuracy == .Full {
 		for wall in lot.walls {
-			if buildings.inside(wall, middle) { return false }
-			for p, i in wall { if segment_hits(unit, row.at, p, wall[(i + 1) % len(wall)], margin) { return false } }
+			if buildings.inside(wall, middle) || hits(row, unit, middle, radius, wall, margin) { return false }
 		}
-		for street in lot.streets { if near(row, unit, margin, street) { return false } }
+		for street in lot.streets { if near(row, unit, middle, radius, margin, street) { return false } }
 	}
 	if for_space {
 		half := AISLE / 2 if lot.accuracy != .Rough else 1.5
 		for aisle in lot.aisles {
-			for p, i in aisle[:len(aisle) - 1] { if near(row, unit, margin, {p, aisle[i + 1], half}) { return false } }
+			for p, i in aisle[:len(aisle) - 1] { if near(row, unit, middle, radius, margin, {p, aisle[i + 1], half}) { return false } }
 		}
 	}
-	for other in rows { if overlap(row, other, MARGIN) { return false } }
+	for other in rows {
+		if linalg.distance(middle, other.at + (other.along + other.depth) / 2) < radius + circle(other) && overlap(row, other, MARGIN) { return false }
+	}
 	return true
 }
 
@@ -488,7 +499,7 @@ simplify_line :: proc(points: []Point, tolerance: f64, out: ^[dynamic]Point) { /
 
 parking_load :: proc(area: terrain.Area, files: []Osm_File, roads: Road_Ways, outlines: []Outline, max_level: u8) -> (parking: Parking, ok: bool) {
 	rings: [dynamic]Osm_Ring(Parking_Tags)
-	for &file in files { osm_rings(&file, &rings, parking_tags) or_return }
+	for &file in files { osm_rings(&file, &rings, parking_tags, only_near = true) or_return }
 	slice.sort_by(rings[:], proc(a, b: Osm_Ring(Parking_Tags)) -> bool { return a.id < b.id if a.id != b.id else a.order < b.order })
 	unique := slice.unique_proc(rings[:], proc(a, b: Osm_Ring(Parking_Tags)) -> bool { return a.id == b.id && a.order == b.order })
 

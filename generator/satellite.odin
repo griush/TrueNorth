@@ -40,19 +40,27 @@ satellite_name :: proc(row, column: int) -> string {
 	return fmt.tprintf("%s%02d%s%03d", "N" if south >= 0 else "S", abs(south), "E" if west >= 0 else "W", abs(west))
 }
 
+@(private="file")
+Satellite_Wanted :: struct {
+	square: ^Satellite_Square,
+	name:   string,
+	corner: [2]f64, // degrees from longitude -180 and from the north pole
+	file:   []u8,
+	tiffs:  [SATELLITE_MIPS]Tiff,
+}
+
 satellite_load :: proc(source: Satellite_Source, area: terrain.Area, level: u8) -> (ok: bool) {
-	Wanted :: struct {
-		square: ^Satellite_Square,
-		name:   string,
-	}
+	Block :: struct { wanted, mip, index: int }
 	Job :: struct {
-		wanted: [dynamic]Wanted,
+		wanted: [dynamic]Satellite_Wanted,
+		blocks: [dynamic]Block,
 		failed: bool,
 	}
 	job: Job
 	defer {
-		for w in job.wanted { delete(w.name) }
+		for w in job.wanted { delete(w.name); delete(w.file) }
 		delete(job.wanted)
+		delete(job.blocks)
 	}
 
 	margin := margin_around(area, level)
@@ -71,17 +79,38 @@ satellite_load :: proc(source: Satellite_Source, area: terrain.Area, level: u8) 
 			if !strings.contains(string(list), fmt.tprintf("_%s_", name)) { continue } // sea
 			twice := false // duplicate, for areas that span all longitudes
 			for w in job.wanted { twice ||= w.square == square }
-			if !twice { append(&job.wanted, Wanted{square, strings.clone(name)}) }
+			if !twice { append(&job.wanted, Satellite_Wanted{square = square, name = strings.clone(name), corner = {f64(c), f64(row)}}) }
 		}
 	}
 
 	fmt.printfln("Fetching %d satellite image cells, up to 180 MB each and 290 MB in memory...", len(job.wanted))
 	parallel(len(job.wanted), 4, &job, proc(job: ^Job, index: int) {
-		w := job.wanted[index]
+		w := &job.wanted[index]
 		if satellite_download(w.name) {
-			if satellite_read(w.square, satellite_path(w.name)) { return }
+			if satellite_open(w) { return }
 			print_broken(satellite_path(w.name))
 		}
+		sync.atomic_store(&job.failed, true)
+	})
+	if job.failed { return }
+
+	// Only the blocks in the area are decompressed. The others remain without data.
+	low  := [2]f64{area.west + 180, 90 - area.north} - margin
+	high := [2]f64{area.east + 180, 90 - area.south} + margin
+	for w, index in job.wanted {
+		for tiff, mip in w.tiffs {
+			size := f64(SATELLITE_BLOCK) / f64(tiff.size.x) // degrees
+			for block in 0..<tiff.offsets.count {
+				corner := w.corner + size * [2]f64{f64(block % tiff.across.x), f64(block / tiff.across.x)}
+				if corner.x <= high.x && corner.y <= high.y && corner.x + size >= low.x && corner.y + size >= low.y { append(&job.blocks, Block{index, mip, block}) }
+			}
+		}
+	}
+	parallel(len(job.blocks), os.get_processor_core_count(), &job, proc(job: ^Job, index: int) {
+		block := job.blocks[index]
+		w     := &job.wanted[block.wanted]
+		if satellite_read_block(w.square, w.tiffs[block.mip], block.mip, block.index) { return }
+		print_broken(satellite_path(w.name))
 		sync.atomic_store(&job.failed, true)
 	})
 	return !job.failed
@@ -111,32 +140,33 @@ satellite_download :: proc(name: string) -> (ok: bool) {
 }
 
 @(private="file")
-satellite_read :: proc(square: ^Satellite_Square, path: string) -> (ok: bool) {
-	file, err := os.read_entire_file(path, context.allocator)
+satellite_open :: proc(w: ^Satellite_Wanted) -> (ok: bool) {
+	err: os.Error
+	w.file, err = os.read_entire_file(satellite_path(w.name), context.allocator)
 	if err != nil { return }
-	defer delete(file)
-	bytes: [dynamic]u8
-	defer delete(bytes)
+	for &tiff, mip in w.tiffs {
+		size := SATELLITE_PIXELS >> uint(mip)
+		tiff  = tiff_open(w.file, size, size, SATELLITE_BLOCK, .Colors, mip + 1) or_return
+		w.square.mips[mip] = make([][3]u16, size * size)
+	}
+	return true
+}
 
+@(private="file")
+satellite_read_block :: proc(square: ^Satellite_Square, tiff: Tiff, mip, block: int) -> (ok: bool) {
 	CHANNELS :: 4 // red, green, blue and near infrared
-	for &mip, m in square.mips {
-		size := SATELLITE_PIXELS >> uint(m)
-		tiff := tiff_open(file, size, size, SATELLITE_BLOCK, .Colors, m + 1) or_return
-		mip   = make([][3]u16, size * size)
-		for block in 0..<tiff.offsets.count {
-			tiff_block(tiff, block, &bytes) or_return
-			left, top := block % tiff.across.x * SATELLITE_BLOCK, block / tiff.across.x * SATELLITE_BLOCK
-			for y in 0..<min(SATELLITE_BLOCK, size - top) {
-				// Horizontal differencing.
-				pixel: [CHANNELS]u16
-				for x in 0..<min(SATELLITE_BLOCK, size - left) {
-					for &channel, c in pixel {
-						i := ((y * SATELLITE_BLOCK + x) * CHANNELS + c) * 2
-						channel += u16(bytes[i]) | u16(bytes[i + 1]) << 8
-					}
-					mip[(top + y) * size + left + x] = pixel.rgb
-				}
+	bytes := make([dynamic]u8, context.temp_allocator)
+	tiff_block(tiff, block, &bytes) or_return
+	left, top := block % tiff.across.x * SATELLITE_BLOCK, block / tiff.across.x * SATELLITE_BLOCK
+	for y in 0..<min(SATELLITE_BLOCK, tiff.size.y - top) {
+		// Horizontal differencing.
+		pixel: [CHANNELS]u16
+		for x in 0..<min(SATELLITE_BLOCK, tiff.size.x - left) {
+			for &channel, c in pixel {
+				i := ((y * SATELLITE_BLOCK + x) * CHANNELS + c) * 2
+				channel += u16(bytes[i]) | u16(bytes[i + 1]) << 8
 			}
+			square.mips[mip][(top + y) * tiff.size.x + left + x] = pixel.rgb
 		}
 	}
 	return true

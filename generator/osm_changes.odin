@@ -85,7 +85,7 @@ osm_file_changes :: proc(region: terrain.Region, path: string) -> (changed, ok: 
 			fmt.printfln("  roads, buildings and parking: the cached %s is newer than this region", name)
 			return true, true
 		}
-		file := osm_open(file_path) or_return
+		file := osm_open(file_path, area) or_return
 		defer osm_close(&file)
 		until := count_changes(&file, area, &counts) or_return
 		newest = max(newest, until)

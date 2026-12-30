@@ -66,6 +66,7 @@ generate_plants :: proc() -> (ok: bool) {
 			pixels        = 512,
 			leaves_pixels = 1024,
 			scale         = p.scale,
+			foliage       = true,
 			low           = true,
 			author        = fmt.tprintf("%s by Poly Haven (polyhaven.com/a/%s), CC0", p.source, p.source),
 			nodes         = names[first:][:len(p.nodes)],

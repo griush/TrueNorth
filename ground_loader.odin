@@ -1,11 +1,13 @@
 package truenorth
 
+@(require) import "base:intrinsics"
 import "core:log"
 import "core:math"
 import "core:math/linalg"
 import "core:os"
 import "core:slice"
 import "core:strings"
+@(require) import "core:time"
 import "earth"
 import "folders"
 import "terrain"
@@ -64,6 +66,10 @@ ground_open_world :: proc(ground: ^Ground) -> terrain.Region {
 
 // Runs on loader threads.
 ground_load :: proc(owner: rawptr, index: int) {
+	when BENCH {
+		start := time.tick_now()
+		defer intrinsics.atomic_add(&bench.loads, i64(time.tick_since(start)))
+	}
 	ground := (^Ground)(owner)
 	slot   := &ground.slots[index]
 	room   := &ground.rooms[slot.room]
@@ -166,6 +172,13 @@ ground_read_tile :: proc(ground: ^Ground, slot: ^Slot, out: ^Terrain_Tile, color
 			for y in corner.y..=corner.y + QUADRANT_QUADS {
 				for s in shore[terrain.sample_index(corner.x, y):][:QUADRANT_QUADS + 1] { coast ||= abs(s) < f32(spacing) }
 			}
+		}
+	}
+	slot.sea = {}
+	for i in 0..<len(slot.blocks) {
+		corner := block_corner(i)
+		for y in corner.y..=corner.y + BLOCK_QUADS {
+			if slice.min(shore[terrain.sample_index(corner.x, y):][:BLOCK_QUADS + 1]) < 0 { slot.sea += {i}; break }
 		}
 	}
 

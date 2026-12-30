@@ -313,21 +313,41 @@ building_cover :: proc(covered: []u8, b: terrain.Building, axes: matrix[2, 2]f64
 	low, high := outline[0], outline[0]
 	for c in outline { low, high = linalg.min(low, c), linalg.max(high, c) }
 	reach := i32(COVERED_FREE / math.sqrt(abs(linalg.determinant(axes)))) // quantized units
-	from  := linalg.max((low - reach) / CELL, 0)
-	to    := linalg.min((high + reach) / CELL, COVERED - 1)
+	cells :: proc(low, high: [2]i32) -> (from, to: [2]i32) { return linalg.max(low / CELL, 0), linalg.min(high / CELL, COVERED - 1) }
+	from, to := cells(low - reach, high + reach)
+	size := to - from + 1
+	if size.x <= 0 || size.y <= 0 { return }
+
+	inside := make([]bool, size.x * size.y, context.temp_allocator)
+	near   := make([]bool, size.x * size.y, context.temp_allocator)
+	for c, i in outline {
+		next := outline[(i + 1) % len(outline)]
+		p, q := linalg.array_cast(c, f64), linalg.array_cast(next, f64)
+		step := q - p
+		// Even-odd rule: an edge toggles all cells to its left.
+		for y in from.y..=to.y {
+			at := (f64(y) + 0.5) * CELL
+			if (p.y > at) == (q.y > at) { continue }
+			crossing := p.x + step.x * (at - p.y) / step.y
+			for x in from.x..=to.x {
+				if (f64(x) + 0.5) * CELL >= crossing { break }
+				cell := &inside[(y - from.y) * size.x + x - from.x]
+				cell^ = !cell^
+			}
+		}
+		first, last := cells(linalg.min(c, next) - reach - CELL, linalg.max(c, next) + reach + CELL)
+		for y in max(first.y, from.y)..=min(last.y, to.y) {
+			for x in max(first.x, from.x)..=min(last.x, to.x) {
+				at    := (linalg.array_cast([2]i32{x, y}, f64) + 0.5) * CELL
+				along := clamp(linalg.dot(at - p, step) / max(linalg.dot(step, step), 1), 0, 1)
+				near[(y - from.y) * size.x + x - from.x] ||= linalg.length(at - p - step * along) < f64(reach) + CELL / 2
+			}
+		}
+	}
 	for y in from.y..=to.y {
 		for x in from.x..=to.x {
-			at     := (linalg.array_cast([2]i32{x, y}, f64) + 0.5) * CELL
-			inside := false
-			near   := false
-			for c, i in outline {
-				p, q := linalg.array_cast(c, f64), linalg.array_cast(outline[(i + 1) % len(outline)], f64)
-				if (p.y > at.y) != (q.y > at.y) && at.x < p.x + (q.x - p.x) * (at.y - p.y) / (q.y - p.y) { inside = !inside }
-				step  := q - p
-				along := clamp(linalg.dot(at - p, step) / max(linalg.dot(step, step), 1), 0, 1)
-				near ||= linalg.length(at - p - step * along) < f64(reach) + CELL / 2
-			}
-			if inside || near { covered[y * COVERED / 8 + x / 8] |= 1 << uint(x % 8) }
+			i := (y - from.y) * size.x + x - from.x
+			if inside[i] || near[i] { covered[y * COVERED / 8 + x / 8] |= 1 << uint(x % 8) }
 		}
 	}
 }

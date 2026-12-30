@@ -38,6 +38,7 @@ Import_Options :: struct {
 	name:          string, // overrides the name in the file
 	author:        string, // overrides the author and license in the file
 	nodes:         []string, // names of the root nodes to import, or empty for all
+	foliage:       bool, // materials with alpha are foliage. Otherwise they are cutouts or glass, according to their alpha mode.
 	low:           bool, // foliage that starts at the ground, as opposed to the crown of a tree. Affects the shading.
 	assemblies:    []Assembly, // builds these models out of nodes of the file, in place of its own
 	opaque:        bool, // omits parts with transparent materials, such as grilles
@@ -87,7 +88,7 @@ _add_gltf :: proc(b: ^Builder, path, tags: string, options: Import_Options) -> (
 	if options.opaque {
 		for &model in models {
 			kept := make([dynamic]Piece)
-			for piece in model.pieces { if !_has_holes(source.materials[piece.material]) { append(&kept, piece) } }
+			for piece in model.pieces { if _surface_of(source.materials[piece.material], options) == .Opaque { append(&kept, piece) } }
 			model.pieces = kept[:]
 		}
 	}
@@ -115,7 +116,7 @@ _add_gltf :: proc(b: ^Builder, path, tags: string, options: Import_Options) -> (
 	}
 	for model in models {
 		is_solid := true
-		for piece in model.pieces { is_solid &&= !_has_holes(source.materials[piece.material]) }
+		for piece in model.pieces { is_solid &&= _surface_of(source.materials[piece.material], options) == .Opaque }
 		data := _solid_model_make(model, materials, options) if is_solid else _model_make(model, source, materials, options)
 		if _, err := builder_add(b, .Model, model.name, notice, data, 16, tags); err != nil { return fmt.aprintf("cannot add the model: %v", err) }
 	}
@@ -146,7 +147,16 @@ _assemble :: proc(models: []Source_Model, options: Import_Options) -> (result: [
 }
 
 @(private="file")
-_has_holes :: proc(m: Gltf_Material) -> bool { return m.alphaMode == "MASK" || m.alphaMode == "BLEND" }
+_surface_of :: proc(m: Gltf_Material, options: Import_Options) -> Surface {
+	has_alpha := m.alphaMode == "MASK" || m.alphaMode == "BLEND"
+	switch {
+	case has_alpha && options.foliage:                          return .Foliage
+	case m.extensions.KHR_materials_transmission.transmissionFactor > 0: return .Glass
+	case m.alphaMode == "MASK":                                 return .Cutout
+	case m.alphaMode == "BLEND":                                return .Glass
+	}
+	return .Opaque
+}
 
 @(private="file")
 _add_gltf_material :: proc(b: ^Builder, source: Gltf_Source, index: int, notice: string, options: Import_Options) -> (id: u32, problem: Problem) {
@@ -158,35 +168,39 @@ _add_gltf_material :: proc(b: ^Builder, source: Gltf_Source, index: int, notice:
 		name = fmt.aprintf("%s %d", first, n)
 	}
 
-	holes := _has_holes(from)
-	most  := options.leaves_pixels if holes else options.pixels
+	surface   := _surface_of(from, options)
+	has_alpha := surface != .Opaque
+	is_tested := surface == .Foliage || surface == .Cutout
+	most      := options.leaves_pixels if surface == .Foliage else options.pixels
 	color := Image{4, make([][4]f32, 16)} // white, for untextured materials
 	for &p in color.pixels { p = 1 }
 	if texture, has_image := from.pbrMetallicRoughness.baseColorTexture.?; has_image { color = _gltf_image(source, texture) or_return }
-	if holes && options.opacity != "" {
+	if has_alpha && options.opacity != "" {
 		bytes, read_err := os.read_entire_file(options.opacity, context.allocator)
 		if read_err != nil { return 0, fmt.aprintf("cannot read %s: %v", options.opacity, read_err) }
 		opacity := _image_decode(bytes, options.opacity) or_return
 		if opacity.size != color.size { return 0, fmt.aprintf("the size of the opacity map %s differs from the texture", options.opacity) }
 		for &p, i in color.pixels { p.a = opacity.pixels[i].r }
 	}
-	factor := from.pbrMetallicRoughness.baseColorFactor.? or_else 1
+	factor   := from.pbrMetallicRoughness.baseColorFactor.? or_else 1
+	factor.a *= 1 - from.extensions.KHR_materials_transmission.transmissionFactor if surface == .Glass else 1
 	alpha: f32
 	for &p in color.pixels {
 		for c in 0..<3 { p[c] = to_linear(p[c]) * factor[c] }
 		p.a   *= factor.a
 		alpha += p.a / f32(len(color.pixels))
 	}
-	if holes && alpha > 0.999 { return 0, fmt.aprintf("the material %q is transparent, but its texture has no alpha channel. Use PNG instead of JPEG", name) }
+	if has_alpha && alpha > 0.999 { return 0, fmt.aprintf("the material %q is transparent, but its texture has no alpha channel. Use PNG instead of JPEG", name) }
 	color = _resize(color, most)
-	material := Material{cut = from.alphaCutoff.? or_else 0.5 if holes else 0}
+	material := Material{surface = surface, cut = from.alphaCutoff.? or_else 0.5 if is_tested else 0}
 	material.average = average_color(color.pixels)
 
-	size  := [2]int{color.size.x, color.size.y}
-	bytes := _encode_leaves(color, material.cut) if holes else _encode(color, .BC1)
-	material.color = _add_texture(b, fmt.aprintf("%s color", name), notice, bytes, .BC3 if holes else .BC1, size) or_return
+	size   := [2]int{color.size.x, color.size.y}
+	format := Texture_Format.BC3 if has_alpha else .BC1
+	bytes  := _encode_tested(color, material.cut) if is_tested else _encode(color, format)
+	material.color = _add_texture(b, fmt.aprintf("%s color", name), notice, bytes, format, size) or_return
 	// Leaves are shaded with the smoothed normals of the crown, where normal maps would only add noise.
-	if bumps, has_bumps := from.normalTexture.?; has_bumps && !holes {
+	if bumps, has_bumps := from.normalTexture.?; has_bumps && surface != .Foliage {
 		normal := _gltf_image(source, bumps) or_return
 		for &p in normal.pixels { p = p * 2 - 1 }
 		normal = _resize(normal, options.pixels)
@@ -300,7 +314,7 @@ append_blocks :: proc(out: ^[dynamic]u8, pixels: [][4]f32, size: [2]int, format:
 
 // Additional processing for alpha-tested textures.
 @(private="file")
-_encode_leaves :: proc(image: Image, cut: f32) -> []u8 {
+_encode_tested :: proc(image: Image, cut: f32) -> []u8 {
 	// Texels outside of the leaves have arbitrary colors, which would bleed into the mipmaps. They are filled with the color of the nearest leaves, taken
 	// from the coarser mip levels.
 	levels := make([dynamic]Image)
@@ -358,22 +372,24 @@ _encode_leaves :: proc(image: Image, cut: f32) -> []u8 {
 
 @(private="file")
 _model_make :: proc(model: Source_Model, source: Gltf_Source, materials: map[int]u32, options: Import_Options) -> []u8 {
-	is_leaves :: proc(source: Gltf_Source, p: Piece) -> bool { return _has_holes(source.materials[p.material]) }
+	is_leaves :: proc(source: Gltf_Source, options: Import_Options, p: Piece) -> bool { return _surface_of(source.materials[p.material], options) == .Foliage }
 	// The triangle budget is distributed by surface area, separately for solid and foliage parts. The original triangle count is not a useful
 	// weight.
 	total: [2]f32
 	areas := make([]f32, len(model.pieces))
 	for p, i in model.pieces {
 		for t := 0; t < len(p.corners); t += 3 { areas[i] += _area(p, t) }
-		total[int(is_leaves(source, p))] += areas[i]
+		total[int(is_leaves(source, options, p))] += areas[i]
 	}
 
 	all: [len(options.details)][]Piece
 	for detail, v in options.details {
 		all[v] = make([]Piece, len(model.pieces))
 		for p, i in model.pieces {
-			if is_leaves(source, p) {
+			if is_leaves(source, options, p) {
 				all[v][i] = _simplify_leaves(p, max(int(f32(detail.leaves) * areas[i] / total[1]), 50))
+			} else if total[1] == 0 {
+				all[v][i] = _simplify_solid(p, max(len(p.corners) / 3 >> uint(2 * v), 120)) // the budgets are for trunks and branches
 			} else {
 				all[v][i] = _simplify_solid(p, max(int(f32(detail.solid) * areas[i] / total[0]), 120))
 			}
@@ -392,7 +408,7 @@ _model_make :: proc(model: Source_Model, source: Gltf_Source, materials: map[int
 	for pieces, v in all {
 		for p in pieces {
 			include(&everything, p)
-			if v == 0 && is_leaves(source, p) { include(&crown, p) }
+			if v == 0 && is_leaves(source, options, p) { include(&crown, p) }
 		}
 	}
 	header := Model_Header{low = everything.low, size = linalg.max(everything.high - everything.low, [3]f32{1e-3, 1e-3, 1e-3})}
@@ -429,7 +445,7 @@ _model_make :: proc(model: Source_Model, source: Gltf_Source, materials: map[int
 				uv_size     = linalg.max(high - low, [2]f32{1e-6, 1e-6}),
 			}
 			known  := make(map[Vertex]u32)
-			leaves := is_leaves(source, piece)
+			leaves := is_leaves(source, options, piece)
 			for c, i in piece.corners {
 				position    := piece.points[c.point]
 				from_center := (position - center) / radius

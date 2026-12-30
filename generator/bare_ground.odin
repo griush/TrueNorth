@@ -5,7 +5,6 @@ import "core:fmt"
 import "core:math"
 import "core:math/linalg"
 import "core:os"
-import "core:sync"
 
 /*
 Removes buildings from the elevation model. Copernicus is a surface model, so cities appear as hills, up to 150 m high in Manhattan.
@@ -41,11 +40,12 @@ bare_ground :: proc(source: Source, list: []Outline) {
 		source:   Source,
 		list:     []Outline,
 		squares:  [dynamic][2]int, // row, column
-		results:  [dynamic][]f32,  // applied at the end, as adjacent blocks depend on the original heights
-		measured: int,
+		// Applied at the end, as adjacent blocks depend on the original heights.
+		results:  [dynamic][]f32,
+		measured: []f64, // per building, 0 if not measured
 	}
-	job := Job{source = source, list = list}
-	defer { delete(job.squares); delete(job.results) }
+	job := Job{source = source, list = list, measured = make([]f64, len(list))}
+	defer { delete(job.squares); delete(job.results); delete(job.measured) }
 	for row in 0..<180 {
 		for column in 0..<360 { if source.squares[row][column].kind == .Land { append(&job.squares, [2]int{row, column}) } }
 	}
@@ -53,7 +53,7 @@ bare_ground :: proc(source: Source, list: []Outline) {
 	// About 0.5 GB per thread.
 	parallel(len(job.squares), min(os.get_processor_core_count(), 6), &job, proc(job: ^Job, index: int) {
 		row, column := job.squares[index].x, job.squares[index].y
-		job.results[index] = square_ground(job.source, job.list, row, column, &job.measured)
+		job.results[index] = square_ground(job.source, job.list, row, column, job.measured)
 	})
 	for result, i in job.results {
 		square := &source.squares[job.squares[i].x][job.squares[i].y]
@@ -62,12 +62,18 @@ bare_ground :: proc(source: Source, list: []Outline) {
 		square.mips[0] = result
 		square_average(square, columns(job.squares[i].x))
 	}
-	fmt.printfln("Heights of %d buildings measured from the elevation model", job.measured)
+	count := 0
+	for height, i in job.measured {
+		if height <= list[i].height { continue }
+		list[i].height, list[i].known = height, .Satellite
+		count += 1
+	}
+	fmt.printfln("Heights of %d buildings measured from the elevation model", count)
 }
 
 // nil if there are no buildings.
 @(private="file")
-square_ground :: proc(source: Source, list: []Outline, row, column: int, measured: ^int) -> []f32 {
+square_ground :: proc(source: Source, list: []Outline, row, column: int, measured: []f64) -> []f32 {
 	width := columns(row)
 	first := [2]int{column * width, row * ROWS}
 	grid: Grid
@@ -106,7 +112,7 @@ square_ground :: proc(source: Source, list: []Outline, row, column: int, measure
 	}
 	fill(values, trust, grid.size)
 
-	for i in near { measure_building(grid, &list[i], before, values, first, measured) }
+	for i in near { measured[i] = max(measured[i], measure_building(grid, list[i], before, values, first)) }
 
 	result := make([]f32, width * ROWS)
 	for &h, i in result {
@@ -175,7 +181,7 @@ add_building :: proc(grid: Grid, b: Outline, extra: []f32) {
 // Detects tall buildings without height data. The measurement is biased low, as the surrounding surface isn't bare ground either, so it is only
 // used if it exceeds the estimate. This was the most accurate combination for buildings of known height.
 @(private="file")
-measure_building :: proc(grid: Grid, b: ^Outline, before, ground: []f32, first: [2]int, measured: ^int) {
+measure_building :: proc(grid: Grid, b: Outline, before, ground: []f32, first: [2]int) -> (height: f64) {
 	LARGE :: 1500.0 // m²
 	if b.known != .Guess || b.size < LARGE { return }
 	middle := linalg.array_cast(linalg.round(on_grid(grid, b.middle)), int) + grid.corner - first
@@ -183,17 +189,13 @@ measure_building :: proc(grid: Grid, b: ^Outline, before, ground: []f32, first: 
 
 	Data :: struct { before, ground: []f32, sum, count: f64 }
 	data := Data{before = before, ground = ground}
-	visit_building(grid, b^, &data, proc(data: ^Data, pixel: int) {
+	visit_building(grid, b, &data, proc(data: ^Data, pixel: int) {
 		data.sum   += f64(data.before[pixel] - data.ground[pixel])
 		data.count += 1
 	})
 	free_all(context.temp_allocator)
 	if data.count == 0 { return }
-	height := min(data.sum / data.count / SEEN, 150)
-	if height <= b.height { return }
-	b.height = height
-	b.known  = .Satellite
-	sync.atomic_add(measured, 1)
+	return min(data.sum / data.count / SEEN, 150)
 }
 
 @(private="file")

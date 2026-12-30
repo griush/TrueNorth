@@ -80,6 +80,7 @@ Slot :: struct {
 	center:    [3]f64,
 	quadrants: [4]Sphere, // bounding sphere per quadrant
 	coast:     [4]bool,   // quadrants that are refined beyond the file resolution, see REFINE_FROM
+	sea:       bit_set[0..<4 * QUADRANT_BLOCKS], // blocks that contain sea
 	details:   [4 * QUADRANT_BLOCKS]Block_Detail,
 	blocks:    [4 * QUADRANT_BLOCKS]Sphere, // bounding sphere per block
 }
@@ -638,6 +639,20 @@ ground_draw :: proc(ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Addres
 			gpu.cmd_draw_indexed(cmd, ground.indices, starts[start], starts[i] - starts[start])
 		}
 	}
+}
+
+// Whether there is sea in the view, at a distance of less than `reach`.
+ground_sees_sea :: proc(ground: ^Ground, camera: Camera, aspect, reach: f64) -> bool {
+	planes := view_planes(camera, aspect)
+	for draw in ground.draws {
+		slot := &ground.slots[draw.slot]
+		if slot.sea == {} || draw.distance - slot.quadrants[draw.quadrant].radius > reach { continue }
+		first := draw.quadrant * QUADRANT_BLOCKS
+		for around, i in slot.blocks[first:first + QUADRANT_BLOCKS] {
+			if first + i in slot.sea && linalg.distance(around.center, camera.position) - around.radius < reach && visible(around, camera.position, planes) { return true }
+		}
+	}
+	return false
 }
 
 /*

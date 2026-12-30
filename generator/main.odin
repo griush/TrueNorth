@@ -482,8 +482,9 @@ info :: proc(path: string, place: []string) -> (ok: bool) {
 					for part, layer in parts { size[layer] += int(part.size) }
 				}
 			}
-			fmt.printfln("Level %2d: spacing %6.0f m, %5d tiles, heights %6.1f MB, land cover %6.1f MB, shore %5.1f MB, colors %6.1f MB, roads %5.1f MB, buildings %5.1f MB", level,
-				terrain.level_spacing(u8(level)), count, f64(size[.Heights]) / 1e6, f64(size[.Cover]) / 1e6, f64(size[.Shore]) / 1e6, f64(size[.Colors]) / 1e6, f64(size[.Roads]) / 1e6, f64(size[.Buildings]) / 1e6)
+			fmt.printf("Level %2d: spacing %6.0f m, %5d tiles", level, terrain.level_spacing(u8(level)), count)
+			for bytes, layer in size { if bytes > 0 { fmt.printf(", %v %.1f MB", layer, f64(bytes) / 1e6) } }
+			fmt.println()
 		}
 		for tile, parts in region.tiles {
 			if parts[.Airports].size == 0 { continue }

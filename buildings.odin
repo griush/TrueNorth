@@ -54,19 +54,18 @@ buildings_create :: proc(b: ^Building_Renderer, device: ^gpu.Device) -> gpu.Erro
 		shader        = #load("build/shaders/buildings.spv", []u32),
 		color_formats = {WORLD_FORMAT},
 		depth_format  = .D32_Float,
-		depth_compare = .Greater,
+		depth_compare = .Greater_Equal, // after the depth pass
 		depth_write   = true,
 		one_sided     = true,
 	}
-	desc.depth_compare = .Greater_Equal // after the depth pass
 	b.pipeline = gpu.pipeline_create(device, desc) or_return
 	desc.depth_compare = .Greater
-	// The light view is mirrored, so back-face culling keeps the faces turned away from the light. The shadow is identical, and lit faces can't
-	// self-shadow.
-	desc.vertex_entry = "box_vertex"
+	desc.vertex_entry  = "box_vertex"
 	b.box_pipeline = gpu.pipeline_create(device, desc) or_return
 	desc.vertex_entry, desc.fragment_entry, desc.color_formats = "depth_vertex", "shadow_fragment", {}
 	b.depth_pipeline = gpu.pipeline_create(device, desc) or_return
+	// The light view is mirrored, so back-face culling keeps the faces turned away from the light. The shadow is identical, and lit faces can't
+	// self-shadow.
 	desc.vertex_entry = "shadow_vertex"
 	b.shadow_pipeline = gpu.pipeline_create(device, desc) or_return
 	desc.vertex_entry = "box_shadow_vertex"
@@ -84,7 +83,7 @@ buildings_update :: proc(b: ^Building_Renderer, ground: ^Ground, distance: f64) 
 	b.near  = false
 	if b.reach <= 0 { return }
 	for draw in ground.draws {
-		if draw.distance - ground.slots[draw.slot].quadrants[draw.quadrant].radius > 2 * NEAR_SHADOW_DEPTH { break } // sorted by distance
+		if draw.distance - ground.slots[draw.slot].quadrants[draw.quadrant].radius > 2 * NEAR_SHADOW_DEPTH { continue }
 		if slot, _, _ := building_blocks(ground, draw); slot >= 0 && ground.slots[slot].building_blocks.count > 0 {
 			b.near = true
 			return
@@ -208,7 +207,7 @@ building_boxes_draw :: proc(b: ^Building_Renderer, ground: ^Ground, cmd: ^gpu.Co
 	gpu.cmd_set_pipeline(cmd, b.box_pipeline if shadow < 0 else b.box_shadow_pipeline)
 	scale := b.reach / BUILDINGS_REACH
 	for draw in ground.draws {
-		if draw.distance - ground.slots[draw.slot].quadrants[draw.quadrant].radius > BOXES_REACH * scale { break } // sorted by distance
+		if draw.distance - ground.slots[draw.slot].quadrants[draw.quadrant].radius > BOXES_REACH * scale { continue }
 		slot, from, count := building_blocks(ground, draw)
 		if slot < 0 { continue }
 		constants := building_constants(b, ground, frame, slot, camera)

@@ -44,15 +44,14 @@ Building_Tags :: struct {
 // Also determines whether the element is a building.
 building_tags :: proc(tags: []Osm_Tag) -> (info: Building_Tags, ok: bool) {
 	info.floors = -1
-	is_building, is_part: bool
-	is_residential, is_ruin: bool
+	is_building, is_part, is_ruin: bool
+	other_use: terrain.Building_Use // from tags other than building
 	roof_floors, lowest_floor: f32
 	for tag in tags {
 		switch tag.key {
 		case "building":
 			if tag.value == "no" { continue }
 			is_building = true
-			is_residential = tag.value == "residential"
 			is_ruin ||= tag.value == "ruins"
 			if use := building_use(tag.value); use != .Unknown && info.use != .Hangar && info.use != .Terminal { info.use = use }
 		case "building:part":
@@ -97,7 +96,11 @@ building_tags :: proc(tags: []Osm_Tag) -> (info: Building_Tags, ok: bool) {
 		case "building:min_level":
 			floors := parse_meters(tag.value)
 			if floors > 0 && floors < 200 { lowest_floor = f32(floors) }
-		case "amenity":  if tag.value == "place_of_worship" { info.use = .Church }
+		case "amenity", "healthcare", "leisure", "tourism", "shop", "man_made", "historic":
+			if tag == {"amenity", "place_of_worship"} { info.use = .Church }
+			if use := use_from_tag(tag); use != .Unknown { other_use = use }
+			// Often mapped without a building tag.
+			if tag.key == "man_made" && other_use == .Tank { is_building = true }
 		case "location": if tag.value == "underground" { return }
 		case "height":
 			height := parse_meters(tag.value)
@@ -111,8 +114,8 @@ building_tags :: proc(tags: []Osm_Tag) -> (info: Building_Tags, ok: bool) {
 		}
 	}
 	info.part = is_part && !is_building
+	if info.use == .Unknown { info.use = other_use }
 	if is_ruin { info.use = .Ruins }
-	if is_residential && info.floors > 0 && info.floors <= 2 { info.use = .House } // the value only excludes other uses
 	if info.lowest == 0 { info.lowest = lowest_floor * 3.1 }
 	if info.floors > 0 { info.floors += roof_floors / 2 } // reduced volume of roof levels
 	return info, is_building || is_part
@@ -203,6 +206,34 @@ building_use :: proc(value: string) -> terrain.Building_Use {
 	return .Unknown
 }
 
+// For buildings with an unspecific building tag. Only values that imply the use of the entire building.
+@(private="file")
+use_from_tag :: proc(tag: Osm_Tag) -> terrain.Building_Use {
+	switch tag.key {
+	case "amenity", "healthcare", "leisure":
+		switch tag.value {
+		case "school", "kindergarten", "university", "college", "hospital", "clinic", "townhall", "library", "theatre", "cinema", "fire_station", "police",
+		     "courthouse", "community_centre", "arts_centre", "prison", "sports_centre", "sports_hall", "stadium": return .Public
+		}
+	case "tourism":
+		switch tag.value {
+		case "hotel", "motel", "hostel": return .Apartments
+		case "museum", "gallery":        return .Public
+		}
+	case "shop":
+		switch tag.value {
+		case "supermarket", "mall", "department_store", "doityourself", "furniture", "car", "car_repair", "garden_centre", "wholesale", "trade": return .Shop
+		}
+	case "man_made":
+		switch tag.value {
+		case "storage_tank", "silo", "gasometer", "water_tower":           return .Tank
+		case "works", "wastewater_plant", "pumping_station", "water_works": return .Industry
+		}
+	case "historic": if tag.value == "ruins" { return .Ruins }
+	}
+	return .Unknown
+}
+
 // Parses the number formats in use: 12, 12.5 m, 12,5 or 40'6". NaN if invalid.
 parse_meters :: proc(number: string) -> f64 {
 	text := strings.trim_space(number)
@@ -253,10 +284,58 @@ outlines_load :: proc(area: terrain.Area, files: []Osm_File) -> (list: []Outline
 	slice.sort_by(all[:], proc(a, b: Outline) -> bool { return a.id < b.id if a.id != b.id else a.order < b.order })
 	list = slice.unique_proc(all[:], proc(a, b: Outline) -> bool { return a.id == b.id && a.order == b.order })
 
+	if !uses_from_land(list, files) { return }
 	choose_parts(list)
 	find_heights(list)
 	estimate_roofs(list)
 	return list, true
+}
+
+@(private="file")
+land_tags :: proc(tags: []Osm_Tag) -> (use: terrain.Building_Use, wanted: bool) {
+	for tag in tags {
+		if tag.key != "landuse" { continue }
+		switch tag.value {
+		case "industrial", "port": return .Industry, true
+		case "retail":             return .Shop, true
+		}
+	}
+	return
+}
+
+// Large untyped buildings in industrial and retail areas get the use of the area. Those with more than two floors are excluded, as they can be offices.
+@(private="file")
+uses_from_land :: proc(list: []Outline, files: []Osm_File) -> (ok: bool) {
+	SIZE  :: 1000.0 // cell size
+	LARGE :: 200.0  // m²
+	rings: [dynamic]Osm_Ring(terrain.Building_Use)
+	for &file in files { osm_rings(&file, &rings, land_tags, only_near = true) or_return }
+	slice.sort_by(rings[:], proc(a, b: Osm_Ring(terrain.Building_Use)) -> bool { return a.id < b.id if a.id != b.id else a.order < b.order })
+	cells: map[Cell][dynamic]int
+	defer { for _, some in cells { delete(some) }; delete(cells) }
+	for ring, i in rings {
+		low, high := buildings.bounds(ring.points)
+		from, to  := cell_at(low, SIZE), cell_at(high, SIZE)
+		for y in from.y..=to.y {
+			for x in from.x..=to.x {
+				cell := Cell{x, y}
+				if cell not_in cells { cells[cell] = {} }
+				append(&cells[cell], i)
+			}
+		}
+	}
+	count := 0
+	for &b in list {
+		if b.tags.use != .Unknown || b.size < LARGE || b.tags.floors > 2 { continue }
+		for i in cells[cell_at(b.middle, SIZE)] {
+			if !buildings.inside(rings[i].points, b.middle) { continue }
+			b.tags.use = rings[i].kind
+			count += 1
+			break
+		}
+	}
+	fmt.printfln("Use of %d buildings from industrial and retail areas", count)
+	return true
 }
 
 /*
@@ -327,18 +406,18 @@ estimate_roofs :: proc(list: []Outline) {
 
 // Assigns roof colors, and distributes the buildings to tiles.
 buildings_load :: proc(list: []Outline, satellite: Satellite_Source, max_level: u8) -> Buildings {
+	BATCH :: 512
+	Found :: struct { tile: terrain.Tile, building: terrain.Building }
 	Job :: struct {
 		list:      []Outline,
 		satellite: Satellite_Source,
 		max_level: u8,
-		result:    Buildings,
-		mutex:     sync.Mutex,
+		found:     [][dynamic]Found, // per batch
 	}
-	job := Job{list = list, satellite = satellite, max_level = max_level}
-	BATCH :: 512
-	parallel((len(list) + BATCH - 1) / BATCH, os.get_processor_core_count(), &job, proc(job: ^Job, index: int) {
-		Found :: struct { tile: terrain.Tile, building: terrain.Building }
-		found := make([dynamic]Found, context.temp_allocator)
+	job := Job{list = list, satellite = satellite, max_level = max_level, found = make([][dynamic]Found, (len(list) + BATCH - 1) / BATCH)}
+	defer delete(job.found)
+	parallel(len(job.found), os.get_processor_core_count(), &job, proc(job: ^Job, index: int) {
+		found := &job.found[index]
 		for b in job.list[index * BATCH:min((index + 1) * BATCH, len(job.list))] {
 			if b.gone { continue }
 			color := roof_color(job.satellite, b)
@@ -351,22 +430,26 @@ buildings_load :: proc(list: []Outline, satellite: Satellite_Source, max_level: 
 					building.color   = b.tags.roof_color
 					building.tagged += {.Roof_Color}
 				}
-				append(&found, Found{tile, building})
+				append(found, Found{tile, building})
 			}
 		}
-		sync.guard(&job.mutex)
-		for f in found {
-			if f.tile not_in job.result { job.result[f.tile] = {} }
-			append(&job.result[f.tile], f.building)
-		}
 	})
+	// Not parallel, for a deterministic order.
+	result: Buildings
+	for found in job.found {
+		for f in found {
+			if f.tile not_in result { result[f.tile] = {} }
+			append(&result[f.tile], f.building)
+		}
+		delete(found)
+	}
 
 	count: int
 	known: [terrain.Building_Height]int
 	for b in list { if !b.gone { count += 1; known[b.known] += 1 } }
 	percent :: proc(some, all: int) -> f64 { return f64(some) * 100 / f64(max(all, 1)) }
 	fmt.printfln("%d buildings. Height source: %.0f%% height tag, %.0f%% levels, %.0f%% estimated", count, percent(known[.Mapped], count), percent(known[.Floors], count), percent(known[.Guess], count))
-	return job.result
+	return result
 }
 
 @(private="file")
@@ -382,7 +465,7 @@ outlines_in_file :: proc(file: ^Osm_File, area: terrain.Area, all: ^[dynamic]Out
 		}
 	}
 	slice.sort(members[:])
-	ways := osm_ways(file, Building_Tags, building_tags, members[:]) or_return
+	ways := osm_ways(file, Building_Tags, building_tags, members[:], only_near = true) or_return
 	defer { for way in ways { delete(way.nodes) }; delete(ways) }
 
 	total := 0
@@ -685,20 +768,11 @@ building_in_tile :: proc(b: Outline, tile: terrain.Tile, tolerance: f64) -> (res
 
 // Sorted along a space-filling order, as small deltas compress better.
 buildings_sorted :: proc(list: []terrain.Building) -> []terrain.Building {
-	slice.sort_by(list, proc(a, b: terrain.Building) -> bool {
+	slice.stable_sort_by(list, proc(a, b: terrain.Building) -> bool {
 		CELL :: terrain.ROAD_STEPS / 32
 		p, q := a.corners[0], b.corners[0]
 		if p.y / CELL != q.y / CELL { return p.y < q.y }
-		if p.x != q.x { return p.x < q.x }
-		if p.y != q.y { return p.y < q.y }
-		// Adjacent buildings and stacked parts can share the first corner. The order of the threads must not affect the output.
-		if a.height != b.height { return a.height < b.height }
-		if len(a.corners) != len(b.corners) { return len(a.corners) < len(b.corners) }
-		for c, i in a.corners {
-			d := b.corners[i]
-			if c != d { return c.x < d.x if c.x != d.x else c.y < d.y }
-		}
-		return a.use < b.use
+		return p.x < q.x if p.x != q.x else p.y < q.y
 	})
 	return list
 }
