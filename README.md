@@ -57,7 +57,7 @@ Contents:
 
 - `data/devices`: default input bindings of joysticks and gamepads. Each device is a separate asset. Those of the keyboard are embedded in the executable, from `keyboard.ini`. Bindings saved in the simulator are written to `~/.config/truenorth/devices` (`data/settings/devices` on Windows), and take precedence.
 - `data/packs`: ground materials and 3D models with their textures. All `.pack` files are loaded. `default.pack` is overwritten by updates, so custom models should use a separate pack. Packs can be inspected and edited with F7, including glTF import. Imported models without foliage get continuous LOD, computed on import. If `TRUENORTH_ESSENTIALS` is set, changes are also written to that checkout.
-- `data/earth` and `data/sky`: global terrain, airport database, vegetation zones, star catalogue and lunar map.
+- `data/earth` and `data/sky`: global terrain, vegetation zones, star catalogue and lunar map.
 - `data/index.txt`: installed asset versions, used by the Asset Manager.
 - `data/terrain`: detailed terrain regions, see below. On Linux, `~/.local/share/truenorth/terrain` is also searched, and is the output directory of installed builds.
 - `data/cache`: download cache of the terrain generator (`~/.cache/truenorth` for installed builds). It can be deleted safely.
@@ -111,16 +111,15 @@ Generating Catalonia requires about 3 GB of downloads, of which 1.2 GB are satel
 | Global elevation | [ETOPO 2022](https://www.ncei.noaa.gov/products/etopo-global-relief-model) by NOAA, with coastlines from [Natural Earth](https://www.naturalearthdata.com) |
 | Global albedo | [NASA Blue Marble](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/) |
 | Global night lights | [NASA Black Marble](https://science.nasa.gov/earth/earth-observatory/earth-at-night/maps) |
-| Airport database | [OurAirports](https://ourairports.com/data/) |
 | Lunar map | [NASA CGI Moon Kit](https://svs.gsfc.nasa.gov/4720), by NASA's Scientific Visualization Studio |
 
 OpenStreetMap data is © OpenStreetMap contributors, under the Open Database License. The license also applies to the coastlines, airports, roads, buildings and parking lots in distributed `.terrain` files.
 
-The global data sets are included in the essentials. With `TRUENORTH_ESSENTIALS` set, they are regenerated with `truenorth terrain world` (requires `unzip`), `lights` and `airports`, and the ground materials, low vegetation and roof equipment in `default.pack` with `truenorth terrain materials`, `plants` and `props`.
+The global data sets are included in the essentials. With `TRUENORTH_ESSENTIALS` set, they are regenerated with `truenorth terrain world` (requires `unzip`) and `lights`, and the ground materials, low vegetation and roof equipment in `default.pack` with `truenorth terrain materials`, `plants` and `props`.
 
 ### Buildings
 
-Buildings are from OpenStreetMap, with these tags: `building` (including `greenhouse`, `barn`, `silo`, `storage_tank` and `ruins`), `building:part`, `height`, `min_height`, `building:levels`, `building:min_level`, `roof:levels`, `building:material`, `building:colour`, `roof:shape`, `roof:orientation`, `roof:direction`, `roof:material` and `roof:colour`. `building=residential` with up to two levels is a house. Houses without `roof:shape` get the proportion of pitched roofs of the tagged houses nearby, and their entrance faces the nearest street. Without tags, the roof material and all colors are derived from the satellite imagery, and the type of the walls from the size and use of the building. Terminals depend on the size class of the airport in OurAirports. Roof equipment is procedural. Reflections in windows are screen-space, and require anti-aliasing.
+Buildings are from OpenStreetMap, with these tags: `building` (including `greenhouse`, `barn`, `silo`, `storage_tank` and `ruins`), `building:part`, `height`, `min_height`, `building:levels`, `building:min_level`, `roof:levels`, `building:material`, `building:colour`, `roof:shape`, `roof:orientation`, `roof:direction`, `roof:material` and `roof:colour`. `building=residential` with up to two levels is a house. Houses without `roof:shape` get the proportion of pitched roofs of the tagged houses nearby, and their entrance faces the nearest street. Without tags, the roof material and all colors are derived from the satellite imagery, and the type of the walls from the size and use of the building. Terminals depend on whether the airport is international. Roof equipment is procedural. Reflections in windows are screen-space, and require anti-aliasing.
 
 ### Vegetation
 
@@ -128,4 +127,4 @@ Forests are placed according to the WorldCover land cover. Species are selected 
 
 ### Airports
 
-Runways are only rendered in regions with detailed terrain. Boundaries, taxiways, aprons, stands, holding positions, windsocks, hangars, radio beacons and many runway lights are from OpenStreetMap. Missing lights are generated according to FAA AC 150/5340-30 and ICAO standards.
+Runways are only rendered in regions with detailed terrain. Boundaries, taxiways, aprons, stands, holding positions, windsocks, hangars, radio beacons and many runway lights are from OpenStreetMap. Airports are stored in the region files, so only those in detailed terrain are listed. Runways without the tag `lit` are assumed to be lit if they are paved, and either at least 1500 m long, or at least 1000 m with an IATA code. Missing lights are generated according to FAA AC 150/5340-30 and ICAO standards.

@@ -26,7 +26,7 @@ Airport_Area :: struct {
 }
 
 @(private="file") Navigation :: struct {
-	kind:   enum { Edge, Center, Touchdown, Papi, Beacon },
+	kind:   enum { Edge, Center, Touchdown, Papi, Threshold, Beacon },
 	beacon: airports.Beacon,
 }
 
@@ -73,6 +73,7 @@ airports_details :: proc(list: []airports.Airport, area: terrain.Area, files: []
 		}
 		airport.areas = own[:]
 		for &r in airport.runways {
+			runway_thresholds(&r, unique_points)
 			count, from_map_ := runway_lights(&r, unique_points, is_american(airport.code))
 			lights += count
 			mapped += from_map_
@@ -382,6 +383,8 @@ navigation_tags :: proc(tags: []Osm_Tag) -> (info: Navigation, wanted: bool) {
 			case "tdz":  return {kind = .Touchdown}, true
 			case "papi": return {kind = .Papi}, true
 			}
+		case "aeroway":
+			if tag.value == "threshold" { return {kind = .Threshold}, true }
 		case "beacon:type":      type   = tag.value
 		case "beacon:frequency": number = tag.value
 		case "beacon:code":      info.beacon.code = tag.value
@@ -411,9 +414,24 @@ is_american :: proc(code: string) -> bool {
 	return len(code) == 4 && (code[0] == 'K' || code[0] == 'C' || strings.has_prefix(code, "PA") || strings.has_prefix(code, "PH"))
 }
 
+// Displaced thresholds from mapped threshold nodes, which are more common than segments tagged as such.
+@(private="file")
+runway_thresholds :: proc(r: ^airports.Runway, points: []Osm_Point(Navigation)) {
+	shape  := airports.shape_make(r^)
+	middle := degrees_of(r.ends[0].location) / 2 + degrees_of(r.ends[1].location) / 2
+	for point in points {
+		if point.info.kind != .Threshold || linalg.length(point.place - middle) > 0.1 { continue }
+		at := airports.to_runway(shape, earth.position(earth.location_degrees(point.place.y, point.place.x, 0)))
+		if abs(at.y) > shape.half_width { continue }
+		end := 0 if at.x < shape.length / 2 else 1
+		displaced := at.x if end == 0 else shape.length - at.x
+		if displaced > 10 && displaced < shape.length * 0.4 { r.ends[end].displaced = displaced } // otherwise at the end of the runway
+	}
+}
+
 /*
 Uses mapped lights if a type is nearly complete, and the standard layout if the runway is only known to be lit. In that case `lights` is
-non-empty, see `our_airports`. A PAPI can also exist without runway lighting.
+non-empty, see `runway_is_lit`. A PAPI can also exist without runway lighting.
 */
 @(private="file")
 runway_lights :: proc(r: ^airports.Runway, points: []Osm_Point(Navigation), american: bool) -> (count, mapped: int) {
@@ -422,7 +440,7 @@ runway_lights :: proc(r: ^airports.Runway, points: []Osm_Point(Navigation), amer
 	middle := degrees_of(r.ends[0].location) / 2 + degrees_of(r.ends[1].location) / 2
 	edges, centers, bars, papis: [dynamic][2]f64 // along and across
 	for point in points {
-		if point.info.kind == .Beacon || linalg.length(point.place - middle) > 0.1 { continue }
+		if point.info.kind == .Beacon || point.info.kind == .Threshold || linalg.length(point.place - middle) > 0.1 { continue }
 		at   := airports.to_runway(shape, earth.position(earth.location_degrees(point.place.y, point.place.x, 0)))
 		side := abs(at.y)
 		if at.x < -5 || at.x > shape.length + 5 { continue }
@@ -431,7 +449,7 @@ runway_lights :: proc(r: ^airports.Runway, points: []Osm_Point(Navigation), amer
 		case .Center:    if side < 4                               { append(&centers, at) }
 		case .Touchdown: if side > 5 && side < shape.half_width    { append(&bars, at) }
 		case .Papi:      if side > shape.half_width && side < 100  { append(&papis, at) }
-		case .Beacon:
+		case .Threshold, .Beacon:
 		}
 	}
 	by_side :: proc(a, b: [2]f64) -> bool { return a.x < b.x if (a.y < 0) == (b.y < 0) else a.y < b.y }
@@ -558,7 +576,7 @@ airports_sort_buildings :: proc(list: []airports.Airport, areas: []Airport_Area,
 	for &b in outlines {
 		if b.gone { continue }
 		area := airport_area_at(areas, b.middle)
-		if b.tags.use == .Terminal && (area < 0 || list[areas[area].airport].size != .Large) { b.tags.use = .Regional_Terminal }
+		if b.tags.use == .Terminal && (area < 0 || !list[areas[area].airport].large) { b.tags.use = .Regional_Terminal }
 		if area < 0 { continue }
 		for r in list[areas[area].airport].runways {
 			project :: proc(l: earth.Location) -> [2]f64 { return to_map({math.to_degrees(l.longitude), math.to_degrees(l.latitude)}) }

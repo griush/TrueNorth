@@ -15,7 +15,7 @@ import "core:time"
 
 /*
 Runways from OpenStreetMap, queried through the Overpass API for the requested area. Runways are mapped as ways, often split into several segments and
-without a width. Segments are merged, and missing attributes are completed from other sources.
+without a width. Segments are merged, and missing attributes are estimated.
 */
 @(rodata)
 OVERPASS := [?]string{"https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter"} // public instances
@@ -147,6 +147,7 @@ Piece :: struct {
 	ref:       string,
 	width:     f64, // 0 if unknown
 	surface:   string,
+	lit:       string, // "" if unknown, which is usual
 	used:      bool,
 }
 
@@ -155,7 +156,6 @@ osm_airports :: proc(area: terrain.Area) -> (list: []airports.Airport, ok: bool)
 	fmt.println("Fetching airports...")
 	ways   := osm_download(RUNWAYS,    "runways",  area) or_return
 	places := osm_download(AERODROMES, "airports", area) or_return
-	known  := our_airports(with_lights = true) or_return // fallback data from OurAirports
 
 	pieces: [dynamic]Piece
 	for way in ways {
@@ -194,23 +194,16 @@ osm_airports :: proc(area: terrain.Area) -> (list: []airports.Airport, ok: bool)
 			if size < smallest { owner, smallest = p, size }
 		}
 
-		near := nearest_airport(known, middle)
+		tags: map[string]string
+		if owner >= 0 { tags = places[owner].tags }
 		index, exists := -1, false
 		if owner >= 0 { index, exists = owners[owner] }
 		if !exists {
-			airport: airports.Airport
-			if owner >= 0 {
-				tags := places[owner].tags
-				airport.name = tags["name"]
-				for key in ([]string{"icao", "ref", "local_ref"}) {
-					if airport.code == "" { airport.code = tags[key] }
-				}
+			airport := airports.Airport{name = tags["name"]}
+			for key in ([]string{"icao", "ref", "local_ref", "faa", "iata"}) {
+				if airport.code == "" { airport.code = tags[key] }
 			}
-			if near != nil && (airport.code == "" || airport.code == near.code) {
-				airport.code = near.code
-				airport.size = near.size
-				if airport.name == "" { airport.name = near.name }
-			}
+			airport.large = strings.contains(tags["aerodrome"], "international") || strings.contains(tags["aerodrome:type"], "international")
 			// Aerodromes with identical codes are merged.
 			for f, k in found { if airport.code != "" && f.code == airport.code { index, exists = k, true } }
 			if !exists {
@@ -224,11 +217,24 @@ osm_airports :: proc(area: terrain.Area) -> (list: []airports.Airport, ok: bool)
 			}
 			if owner >= 0 { owners[owner] = index }
 		}
-		append(&runways[index], osm_runway(piece, near))
+		runway := osm_runway(piece)
+		if runway_is_lit(runway, piece.lit, tags["iata"] != "") {
+			rows: [dynamic]airports.Light_Row
+			airports.lights_edges(runway, &rows)
+			runway.lights = rows[:]
+		}
+		append(&runways[index], runway)
 	}
 	count := 0
 	for &airport, i in found {
 		airport.runways = runways[i][:]
+		// The tag is missing for some large airports, and also used for small ones.
+		jets, largest := 0, 0
+		for r in airport.runways {
+			jets    += int(airports.for_jets(r))
+			largest += int(airports.for_large(r))
+		}
+		airport.large = airport.large && jets > 0 || largest >= 2
 		count += len(airport.runways)
 	}
 	fmt.printfln("%d airports with %d runways", len(found), count)
@@ -245,6 +251,7 @@ osm_piece :: proc(way: Osm_Element) -> (piece: Piece, ok: bool) {
 	piece.ref     = way.tags["ref"]
 	if piece.ref == "" { piece.ref = way.tags["name"] }
 	piece.surface = way.tags["surface"]
+	piece.lit     = way.tags["lit"]
 	piece.width   = leading_number(way.tags["width"])
 	if piece.width < 5 || piece.width > 150 { piece.width = 0 }
 	if points[0] != points[n - 1] {
@@ -311,6 +318,7 @@ join_pieces :: proc(pieces: []Piece) {
 						a.displaced[end_a] = displaced
 						if a.ref == ""     { a.ref = b.ref }
 						if a.surface == "" { a.surface = b.surface }
+						if a.lit == ""     { a.lit = b.lit }
 						a.width = max(a.width, b.width)
 						b.used  = true
 						again   = true
@@ -334,7 +342,7 @@ same_runway :: proc(a, b: Piece) -> bool {
 }
 
 @(private="file")
-osm_runway :: proc(piece: Piece, near: ^airports.Airport) -> (r: airports.Runway) {
+osm_runway :: proc(piece: Piece) -> (r: airports.Runway) {
 	for end, i in piece.ends {
 		r.ends[i].location  = earth.location_degrees(end.y, end.x, 0)
 		r.ends[i].displaced = piece.displaced[i]
@@ -354,33 +362,7 @@ osm_runway :: proc(piece: Piece, near: ^airports.Airport) -> (r: airports.Runway
 	if valid {
 		if angle_between(first * 10, direction) > 90 { names = {names[1], names[0]} }
 	}
-	r.width   = piece.width
-	surface  := piece.surface
 
-	// Complete missing attributes from OurAirports.
-	if near != nil {
-		for other in near.runways {
-			turned := math.to_degrees(airports.heading(other, 0))
-			swap   := angle_between(turned, direction) > 90
-			if min(angle_between(turned, direction), 180 - angle_between(turned, direction)) > 8 { continue }
-			middle := earth.position(other.ends[0].location) / 2 + earth.position(other.ends[1].location) / 2
-			place  := airports.to_runway(airports.shape_make(airports.Runway{ends = r.ends, width = 1}), middle)
-			if abs(place.y) > 60 || place.x < 0 || place.x > length { continue }
-			r.lights = other.lights
-			// Displaced thresholds are often missing or incorrect in OpenStreetMap. OurAirports uses official data.
-			for &end, i in r.ends {
-				if known := other.ends[1 - i if swap else i].displaced; known > 0 { end.displaced = known }
-			}
-			if r.width == 0  { r.width = other.width }
-			if surface == "" { r.surface = other.surface }
-			if surface == "" { surface = "known" }
-			if !valid {
-				names = {other.ends[1 if swap else 0].name, other.ends[0 if swap else 1].name}
-				valid = true
-			}
-			break
-		}
-	}
 	if !valid {
 		number := int(math.round(direction / 10)) %% 36
 		names = {fmt.aprintf("%02d", number if number > 0 else 36), fmt.aprintf("%02d", (number + 17) % 36 + 1)}
@@ -388,9 +370,23 @@ osm_runway :: proc(piece: Piece, near: ^airports.Airport) -> (r: airports.Runway
 	for &end, i in r.ends { end.name = names[i] }
 	if leading_number(names[0]) > leading_number(names[1]) { r.ends = {r.ends[1], r.ends[0]} } // normalized to ascending order
 
-	if r.width == 0 { r.width = usual_width(length) }
-	if surface != "known" { r.surface = surface_from(surface, length) }
+	r.width   = piece.width if piece.width > 0 else usual_width(length)
+	r.surface = surface_from(piece.surface, length)
 	return
+}
+
+// Default runway width for a given length, in meters.
+@(private="file")
+usual_width :: proc(length: f64) -> f64 { return 18 if length < 1000 else 30 if length < 1800 else 45 }
+
+/*
+Whether to generate the standard lights. `tag` is the value of `lit`, which is rarely set. Without it, runways are assumed to be lit if they are paved, and
+either long or at an airport with an IATA code and thus scheduled flights. This is correct for about 85% of the runways worldwide.
+*/
+runway_is_lit :: proc(r: airports.Runway, tag: string, has_iata: bool) -> bool {
+	if tag != "" { return tag != "no" }
+	length := airports.runway_length(r)
+	return airports.is_paved(r) && (length >= 1500 || length >= 1000 && has_iata)
 }
 
 @(private="file")
@@ -403,7 +399,7 @@ leading_number :: proc(text: string) -> f64 {
 	return strconv.parse_f64(text[:end]) or_else 0
 }
 
-// Normalizes the surface names of both sources. Defaults to grass for short runways without data.
+// Normalizes surface names. Defaults to grass for short runways without data.
 surface_from :: proc(text: string, length: f64) -> airports.Surface {
 	has :: proc(text: string, words: ..string) -> bool {
 		for word in words { if strings.contains(text, word) { return true } }

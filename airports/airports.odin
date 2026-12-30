@@ -41,10 +41,8 @@ Airport :: struct {
 	stands:   []Stand,
 	holds:    []Hold,
 	windsocks: []earth.Location,
-	size:     Airport_Size, // only known to the generator, for the style of the terminals. Not serialized.
+	large:    bool, // international, with jets. Only known to the generator, for the style of the terminals. Not serialized.
 }
-
-Airport_Size :: enum u8 { Small, Medium, Large } // as in OurAirports. Large ones have scheduled flights of jets.
 
 Runway :: struct {
 	ends:    [2]Runway_End,

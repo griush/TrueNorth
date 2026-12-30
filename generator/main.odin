@@ -41,9 +41,6 @@ roads, buildings and parking lots. The source data is downloaded and cached.
 	truenorth terrain lights
 		Generates earth/world_lights.bin, the global night lights. Requires TRUENORTH_ESSENTIALS, see below.
 
-	truenorth terrain airports
-		Generates earth/airports.txt, the global airport list. Requires TRUENORTH_ESSENTIALS, see below.
-
 	truenorth terrain materials
 		Regenerates the ground materials in packs/default.pack, and preserves its other entries. Requires TRUENORTH_ESSENTIALS, see below.
 
@@ -54,7 +51,7 @@ roads, buildings and parking lots. The source data is downloaded and cached.
 	truenorth terrain info <file> [<latitude> <longitude>]
 		Prints the contents of a region file, and optionally elevation and land cover at a location.
 
-TRUENORTH_ESSENTIALS is the path of a checkout of the essentials repository, which world, lights, airports, materials, plants and props modify.
+TRUENORTH_ESSENTIALS is the path of a checkout of the essentials repository, which world, lights, materials, plants and props modify.
 `
 
 CACHE         :: "copernicus-30m"
@@ -80,7 +77,7 @@ command :: proc(args: []string) -> (ok: bool) {
 	cache_folder = strings.clone(folder)
 	if len(args) == 1 {
 		switch args[0] {
-		case "world", "lights", "airports", "materials", "plants", "props":
+		case "world", "lights", "materials", "plants", "props":
 			essentials, has_essentials := folders.essentials()
 			if !has_essentials {
 				fmt.eprintln(folders.essentials_problem())
@@ -114,8 +111,6 @@ run :: proc(args: []string) -> (ok, understood: bool) {
 		return generate_plants(), true
 	case len(args) == 1 && args[0] == "props":
 		return generate_props(), true
-	case len(args) == 1 && args[0] == "airports":
-		return generate_world_airports(), true
 	case len(args) == 5 || len(args) == 6:
 		area: [4]f64
 		for &value, i in area { value = strconv.parse_f64(args[i]) or_else math.nan_f64() } // NaN, which fails all comparisons below

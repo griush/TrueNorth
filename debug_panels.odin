@@ -655,16 +655,14 @@ airports_list :: proc(ctx: ^mu.Context, sim: ^Simulation, a: ^Airports) {
 	@(static) results: [SHOWN]int
 	@(static) result_count, total: int
 	@(static) searched: int // Airports.version
-	@(static) only_detailed := false
 
 	mu.layout_row(ctx, {50, -1})
 	mu.label(ctx, "Search")
 	changed := .CHANGE in mu.textbox(ctx, typed[:], &typed_size)
 	mu.layout_row(ctx, {-1})
-	changed ||= .CHANGE in mu.checkbox(ctx, "Detailed only", &only_detailed)
 	if changed || searched != a.version {
 		searched, chosen = a.version, -1
-		result_count, total = airports_search(a, string(typed[:typed_size]), only_detailed, results[:])
+		result_count, total = airports_search(a, string(typed[:typed_size]), results[:])
 	}
 
 	if chosen < 0 {
@@ -674,13 +672,16 @@ airports_list :: proc(ctx: ^mu.Context, sim: ^Simulation, a: ^Airports) {
 			mu.pop_id(ctx)
 		}
 		if total > result_count { mu.label(ctx, fmt.tprintf("... and %d more", total - result_count)) }
-		if total == 0 { mu.label(ctx, "None") }
+		if len(a.list) == 0 {
+			mu.text(ctx, "Airports are part of detailed terrain. Generate a region in the World panel (F2).")
+		} else if total == 0 {
+			mu.label(ctx, "None")
+		}
 		return
 	}
 
 	airport := a.list[chosen]
 	mu.label(ctx, airport_title(airport))
-	if !airport.detailed { mu.label(ctx, "No detailed terrain: runways not visible") }
 	mu.label(ctx, "Start on runway")
 	for r, i in airport.runways {
 		mu.layout_row(ctx, {60, 60, -1})
@@ -731,17 +732,16 @@ is_lit :: proc(r: airports.Runway) -> bool {
 @(private="file")
 airport_title :: proc(airport: Airport_Entry) -> string {
 	name := strings.to_upper(airport.search[:len(airport.code)], context.temp_allocator)
-	return fmt.tprintf("%s %s%s", name, airports.plain(airport.name, context.temp_allocator), "" if airport.detailed else " (low detail)")
+	return fmt.tprintf("%s %s", name, airports.plain(airport.name, context.temp_allocator))
 }
 
-// All words must match the code or the name. Exact code matches rank first, followed by airports with detailed terrain.
+// All words must match the code or the name. Exact code matches rank first.
 @(private="file")
-airports_search :: proc(a: ^Airports, text: string, only_detailed: bool, results: []int) -> (count, total: int) {
+airports_search :: proc(a: ^Airports, text: string, results: []int) -> (count, total: int) {
 	simple := airports.simplify(strings.trim_space(text), context.temp_allocator)
 	words  := strings.fields(simple, context.temp_allocator)
 	for round in 0..<2 {
 		search: for entry, i in a.list {
-			if only_detailed && !entry.detailed { continue }
 			exact := len(entry.code) == len(simple) && strings.has_prefix(entry.search, simple) && simple != ""
 			if exact != (round == 0) { continue }
 			for word in words { if !strings.contains(entry.search, word) { continue search } }
