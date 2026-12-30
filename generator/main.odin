@@ -67,13 +67,9 @@ cache_folder: string
 
 // `args` are the arguments after `fsim terrain`. The process must exit afterwards, as resources are not released.
 command :: proc(args: []string) -> (ok: bool) {
-	if _, found := folders.data(); !found {
-		fmt.eprintln(folders.data_problem())
-		return false
-	}
 	folder, found := folders.cache()
 	if !found {
-		fmt.eprintln("No cache directory: HOME is not set.")
+		fmt.eprintfln("No cache directory: HOME is not set, or %s is not a directory.", folders.VARIABLE)
 		return false
 	}
 	cache_folder = strings.clone(folder)

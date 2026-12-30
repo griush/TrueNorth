@@ -26,7 +26,8 @@ test_index :: proc(t: ^testing.T) {
 	testing.expect_value(t, wrong("sky/a yesterday 1 " + HASH + " A"), 1)
 	testing.expect_value(t, wrong("sky/a 2026-12-31 1 abc A"), 1)
 	testing.expect_value(t, wrong("sky/a 2026-12-31 1 " + HASH + " A\nsky/a 2026-12-31 1 " + HASH + " A"), 2)
-	for path in ([]string{"../a", "sky/../a", "/etc/passwd", "sky/", "sky/.a", "sky/a/b", "devices/a", "sky\\a", "index.txt", "sky/a:b", "sky/-a"}) {
+	testing.expect(t, is_safe_path("devices/sony_gamepad.ini"))
+	for path in ([]string{"../a", "sky/../a", "/etc/passwd", "sky/", "sky/.a", "sky/a/b", "settings/a", "sky\\a", "index.txt", "sky/a:b", "sky/-a"}) {
 		testing.expectf(t, !is_safe_path(path), "%s", path)
 	}
 }

@@ -9,7 +9,10 @@ import "flight"
 import "folders"
 import "forge:input"
 
-// All input actions. The files in data/devices bind them to keys, buttons and axes.
+// Default bindings of the keyboard. Those of all other devices are optional assets in data/devices.
+@(private="file") KEYBOARD :: #load("keyboard.ini", string)
+
+// All input actions. Input profiles bind them to keys, buttons and axes.
 Action :: enum {
 	Pitch,    // positive is nose up
 	Roll,     // positive is right wing down
@@ -49,16 +52,27 @@ controls_create :: proc() -> ^input.State {
 	controls := input.create(ACTION_KINDS)
 
 	// Default profiles are loaded first, so that user profiles override them.
-	known: int
-	if folder, ok := folders.data(); ok { known = controls_load_folder(controls, fmt.tprintf("%s/devices", folder)) }
-	if known == 0 { log.error("data/devices contains no input profiles: all input devices are disabled, including the keyboard") }
-	if folder, ok := devices_folder(); ok { controls_load_folder(controls, folder) }
+	controls_load(controls, "keyboard.ini", KEYBOARD)
+	if folder, ok := folders.data(); ok { controls_load_folder(controls, fmt.tprintf("%s/devices", folder), keyboard = false) }
+	if folder, ok := devices_folder(); ok { controls_load_folder(controls, folder, keyboard = true) }
 	return controls
 }
 
-// Returns the number of profiles loaded. 0 is valid for the user directory.
+// Applies changes of data/devices. Unsaved changes to the bindings of joysticks and gamepads are discarded, but not those of the keyboard.
+controls_reload_devices :: proc(controls: ^input.State) {
+	input.listen_cancel(controls)
+	for &profile, i in controls.profiles {
+		if profile.ids[0] == {} { continue }
+		clear(&profile.bindings) // the file may have been removed
+		input.profile_changed(controls, i)
+	}
+	if folder, ok := folders.data(); ok { controls_load_folder(controls, fmt.tprintf("%s/devices", folder), keyboard = false) }
+	if folder, ok := devices_folder(); ok { controls_load_folder(controls, folder, keyboard = false) }
+}
+
+// The directory is optional. Without `keyboard`, profiles of the keyboard are skipped.
 @(private="file")
-controls_load_folder :: proc(controls: ^input.State, folder: string) -> (count: int) {
+controls_load_folder :: proc(controls: ^input.State, folder: string, keyboard: bool) {
 	files, err := os.read_all_directory_by_path(folder, context.temp_allocator)
 	if err != nil { return }
 	for file in files {
@@ -68,10 +82,9 @@ controls_load_folder :: proc(controls: ^input.State, folder: string) -> (count: 
 			log.errorf("Cannot read %s: %v", file.fullpath, read_err)
 			continue
 		}
+		if !keyboard && input.profile_id(string(data)) == {} { continue }
 		controls_load(controls, file.fullpath, string(data))
-		count += 1
 	}
-	return
 }
 
 @(private="file")
@@ -81,8 +94,13 @@ controls_load :: proc(controls: ^input.State, name, text: string) {
 
 // Restores the default bindings, without saving. No effect for devices without a default profile.
 controls_reset :: proc(controls: ^input.State, profile: input.Profile) {
-	id     := profile.ids[0]
-	folder := folders.data() or_else ""
+	id := profile.ids[0]
+	if id == {} {
+		controls_load(controls, "keyboard.ini", KEYBOARD)
+		return
+	}
+	folder, found := folders.data()
+	if !found { return }
 	files, _ := os.read_all_directory_by_path(fmt.tprintf("%s/devices", folder), context.temp_allocator)
 	for file in files {
 		if !strings.has_suffix(file.name, ".ini") { continue }

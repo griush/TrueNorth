@@ -126,8 +126,9 @@ pack_editor_update :: proc(editor: ^Pack_Editor, models: ^Models, scene: ^Scene)
 
 @(private="file")
 edit_start :: proc(editor: ^Pack_Editor, file: string, is_new: bool, what: string, change: $T) {
-	data, found := folders.data()
+	data, found := folders.data_new()
 	if !found || pack_editor_busy(editor) { return }
+	os.make_directory_all(fmt.tprintf("%s/packs", data)) // a failure is reported when the pack is written
 	context.allocator = runtime.heap_allocator() // outlives the main thread's allocators
 	if old := editor.edit; old != nil {
 		for text in ([]string{old.what, old.pack, old.path, old.source, old.problem}) { delete(text) }

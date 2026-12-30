@@ -50,14 +50,14 @@ command :: proc(args: []string) -> (ok: bool) {
 
 @(private="file")
 run :: proc(subcommand: string, names: []string) -> Problem {
-	data, found := folders.data()
+	data, found := folders.data_new()
 	if !found { return folders.data_problem() }
 	work: Work
 	list := fetch(&work, data) or_return
 	defer list_destroy(&list)
 
 	if subcommand == "list" {
-		for e in list.entries { fmt.printfln("%-22s %-34s %s", e.path, e.name, describe(e)) }
+		for e in list.entries { fmt.printfln("%-28s %-26s %s", e.path, e.name, describe(e)) }
 		return nil
 	}
 
@@ -90,6 +90,7 @@ run :: proc(subcommand: string, names: []string) -> Problem {
 		return nil
 	}
 	fmt.printfln("Downloading %s...", strings.join(paths[:], ", ", context.temp_allocator))
+	os.make_directory_all(data) // a failure is reported by the installation
 	staged := stage(&work, list, paths[:], data) or_return
 	if can_write(data) { install(staged, data, paths[:]) or_return } else { install_as_system(staged, data) or_return }
 	fmt.printfln("Installed %.1f MB", f64(work.total) / 1e6)

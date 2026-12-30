@@ -56,12 +56,12 @@ index_parse :: proc(text: string, allocator := context.allocator) -> (assets: []
 index_write :: proc(assets: []Asset, allocator := context.allocator) -> string {
 	b := strings.builder_make(allocator)
 	strings.write_string(&b, INDEX_HEADER)
-	for a in assets { fmt.sbprintfln(&b, "%-22s %s %9d %s %s", a.path, a.date, a.size, a.hash, a.name) }
+	for a in assets { fmt.sbprintfln(&b, "%-28s %s %9d %s %s", a.path, a.date, a.size, a.hash, a.name) }
 	return strings.to_string(b)
 }
 
 // Allowlist for asset paths. They are written to, possibly with elevated privileges, so everything else is rejected.
-FOLDERS :: [3]string{"earth", "packs", "sky"}
+FOLDERS :: [4]string{"devices", "earth", "packs", "sky"}
 
 @(require_results)
 is_safe_path :: proc(path: string) -> bool {

@@ -7,7 +7,7 @@ setlocal
 cd /d "%~dp0"
 if not exist build\shaders mkdir build\shaders
 rem Provided by the submodule in assets\. Optional at runtime.
-set assets=earth\world.terrain earth\world_colors.bin earth\world_lights.bin earth\airports.txt earth\plants.txt earth\timezones.txt sky\stars.bin sky\moon.jpg packs\default.pack
+set assets=devices\logitech_x52_pro.ini devices\sony_gamepad.ini earth\world.terrain earth\world_colors.bin earth\world_lights.bin earth\airports.txt earth\plants.txt earth\timezones.txt sky\stars.bin sky\moon.jpg packs\default.pack
 
 if "%~1"=="test" (
 	for %%p in (flight earth astronomy terrain airports roads buildings weather vegetation folders source pack asset_manager) do (
@@ -52,7 +52,6 @@ if not "%~2"=="" (
 rem Only replaces distributed files, and preserves user data such as terrain and settings.
 if exist build\fsim\fsim.exe del build\fsim\fsim.exe
 if exist build\fsim\terrain.exe del build\fsim\terrain.exe
-if exist build\fsim\data\devices rmdir /s /q build\fsim\data\devices
 for %%f in (%assets% index.txt) do if exist build\fsim\data\%%f del build\fsim\data\%%f
 call :make_data build\fsim\data || exit /b 1
 rem A distribution must be complete.
@@ -70,7 +69,8 @@ exit /b 0
 rem Creates the data directory. Regional terrain is generated separately, see the README.
 :make_data
 for %%d in (devices earth sky packs) do if not exist %1\%%d mkdir %1\%%d
-copy /y devices\*.ini %1\devices >nul || exit /b 1
+rem Embedded in the executable since.
+if exist %1\devices\keyboard.ini del %1\devices\keyboard.ini
 set missing=
 for %%f in (%assets%) do call :copy_asset %1 %%f || exit /b 1
 if defined missing (

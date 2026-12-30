@@ -21,12 +21,12 @@ compile_shader() {
 }
 
 # Provided by the submodule in assets/. Optional at runtime.
-ASSETS="earth/world.terrain earth/world_colors.bin earth/world_lights.bin earth/airports.txt earth/plants.txt earth/timezones.txt sky/stars.bin sky/moon.jpg packs/default.pack"
+ASSETS="devices/logitech_x52_pro.ini devices/sony_gamepad.ini earth/world.terrain earth/world_colors.bin earth/world_lights.bin earth/airports.txt earth/plants.txt earth/timezones.txt sky/stars.bin sky/moon.jpg packs/default.pack"
 
 # Creates the data directory. Regional terrain is generated separately, see the README.
 make_data() {
 	mkdir -p "$1/devices" "$1/earth" "$1/sky" "$1/packs"
-	cp devices/*.ini "$1/devices/"
+	rm -f "$1/devices/keyboard.ini" # embedded in the executable since
 	missing=""
 	for file in $ASSETS; do
 		# Without Git LFS, large files are pointer files.
@@ -66,7 +66,6 @@ bundle() {
 	if [ -f build/fsim ]; then rm build/fsim; fi # executable of the previous layout
 	# Only replaces distributed files, and preserves user data such as terrain.
 	rm -f build/fsim/fsim build/fsim/terrain # the second is the former standalone generator
-	rm -rf build/fsim/data/devices
 	for file in $ASSETS index.txt; do rm -f "build/fsim/data/$file"; done
 	make_data build/fsim/data
 	if [ -n "$missing" ]; then exit 1; fi # a distribution must be complete
@@ -94,7 +93,7 @@ install_bundle() {
 	mkdir -p "$to/bin" "$to/share/fsim/data/devices" "$to/share/fsim/data/earth" "$to/share/fsim/data/sky" "$to/share/fsim/data/packs" "$to/share/applications" "$to/share/icons/hicolor/scalable/apps"
 	install -m 755 build/fsim/fsim "$to/bin/fsim"
 	rm -f "$to/bin/fsim-terrain" # former standalone generator
-	install -m 644 build/fsim/data/devices/*.ini "$to/share/fsim/data/devices/"
+	rm -f "$to/share/fsim/data/devices/keyboard.ini" # embedded in the executable since
 	for file in $ASSETS index.txt; do install -m 644 "build/fsim/data/$file" "$to/share/fsim/data/$file"; done
 	# Absolute path, as ~/.local/bin is not in the search path of all desktop environments.
 	sed "s|@PREFIX@|$PREFIX|" linux/fsim.desktop > "$to/share/applications/fsim.desktop"
@@ -114,7 +113,7 @@ install_bundle() {
 # Removes installed files only. Generated terrain and settings are preserved.
 uninstall() {
 	rm -f "$to/bin/fsim" "$to/bin/fsim-terrain" "$to/share/applications/fsim.desktop" "$to/share/icons/hicolor/scalable/apps/fsim.svg"
-	for file in devices/*.ini; do rm -f "$to/share/fsim/data/devices/$(basename "$file")"; done
+	rm -f "$to/share/fsim/data/devices/keyboard.ini" # of previous versions
 	for file in $ASSETS index.txt; do rm -f "$to/share/fsim/data/$file"; done
 	for folder in fsim/data/devices fsim/data/earth fsim/data/sky fsim/data/packs fsim/data fsim; do rmdir "$to/share/$folder" 2>/dev/null || true; done # only if empty
 	echo "Uninstalled from $to"

@@ -129,8 +129,7 @@ main :: proc() {
 
 run :: proc() -> (ok: bool) {
 	if _, found := folders.data(); !found {
-		log.error(folders.data_problem())
-		return false
+		log.warnf("%s: no assets are loaded. Install them with the Asset Manager (F8)", folders.data_problem())
 	}
 
 	if err := platform.init(); err != nil {
@@ -266,7 +265,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 
 		pack_editor_update(editor, &models, &scene)
 		world := World{device, &sim, &scene, &ground, &models, &clock, &road_view, &building_view}
-		asset_manager_update(&manager, world, editor) or_return
+		asset_manager_update(&manager, world, editor, controls) or_return
 		if terrain_generator_update(maker) { world_reload_ground(world) or_return }
 
 		_ = debug_ui.begin(ui, window)

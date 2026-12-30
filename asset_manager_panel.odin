@@ -4,17 +4,20 @@ import "asset_manager"
 import "base:runtime"
 import "core:fmt"
 import "core:log"
+import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:thread"
 import "folders"
 import "forge:debug_ui"
 import "forge:gpu"
+import "forge:input"
 import mu "vendor:microui"
 
 /*
 Asset manager, F8: lists the contents of the fsim-assets repository, and installs, updates and removes them. Network and disk I/O run on a
-worker thread. The main thread then closes all files, replaces them and reloads the world. See package asset_manager.
+worker thread. The main thread then closes all files, replaces them and reloads the world. Input profiles are applied without reloading the world.
+See package asset_manager.
 */
 Asset_Manager :: struct {
 	list:    asset_manager.List, // empty until the first fetch
@@ -66,8 +69,13 @@ job_free :: proc(job: ^Asset_Job) {
 
 @(private="file")
 job_start :: proc(manager: ^Asset_Manager, task: Asset_Task, paths: []string) {
-	data, found := folders.data()
-	if manager.job != nil || !found { return }
+	if manager.job != nil { return }
+	data, found := folders.data_new()
+	if !found {
+		manager.size = copy(manager.message[:], folders.data_problem())
+		return
+	}
+	if task == .Install { os.make_directory_all(data) } // a failure is reported by the installation
 	manager.size = 0
 	context.allocator = runtime.heap_allocator()
 	job := new(Asset_Job)
@@ -98,8 +106,20 @@ job_run :: proc(job: ^Asset_Job) {
 	free_all(context.temp_allocator)
 }
 
+// Modifies the data directory. No affected file may be open.
+@(private="file")
+job_apply :: proc(job: ^Asset_Job) {
+	if job.as_system { return } // already done by the worker
+	problem: asset_manager.Problem
+	#partial switch job.task {
+	case .Install: problem = asset_manager.install(job.staged, job.data, job.paths)
+	case .Remove:  problem = asset_manager.remove(job.data, job.paths)
+	}
+	if text, failed := problem.?; failed { job.problem = strings.clone(text, runtime.heap_allocator()) }
+}
+
 // Once per frame, before any use of the world.
-asset_manager_update :: proc(manager: ^Asset_Manager, world: World, editor: ^Pack_Editor) -> gpu.Error {
+asset_manager_update :: proc(manager: ^Asset_Manager, world: World, editor: ^Pack_Editor, controls: ^input.State) -> gpu.Error {
 	job := manager.job
 	if job == nil || !thread.is_done(job.thread) { return nil }
 	if job.task != .Fetch && pack_editor_busy(editor) { return nil } // the pack editor reads and writes the same packs
@@ -112,16 +132,15 @@ asset_manager_update :: proc(manager: ^Asset_Manager, world: World, editor: ^Pac
 			manager.list, manager.fetched = job.list, true
 		}
 	} else if job.problem == "" {
-		world_reload_assets(world, job, proc(job: ^Asset_Job) {
-			if job.as_system { return } // already installed by the worker
-			problem: asset_manager.Problem
-			#partial switch job.task {
-			case .Install: problem = asset_manager.install(job.staged, job.data, job.paths)
-			case .Remove:  problem = asset_manager.remove(job.data, job.paths)
-			}
-			if text, failed := problem.?; failed { job.problem = strings.clone(text, runtime.heap_allocator()) }
-		}) or_return
-		editor.id, editor.changing = 0, 0 // the entry selected in the F7 panel may no longer exist
+		devices: int
+		for path in job.paths { if strings.has_prefix(path, "devices/") { devices += 1 } }
+		if devices == len(job.paths) {
+			job_apply(job)
+		} else {
+			world_reload_assets(world, job, job_apply) or_return
+			editor.id, editor.changing = 0, 0 // the entry selected in the F7 panel may no longer exist
+		}
+		if devices > 0 { controls_reload_devices(controls) }
 		if job.problem == "" {
 			for &e in manager.list.entries {
 				for path in job.paths {

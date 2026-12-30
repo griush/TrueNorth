@@ -199,7 +199,7 @@ terrain_generator_section :: proc(ui: ^debug_ui.State, panel: ^Terrain_Generator
 	case !is_simple_name(name):
 		mu.label(ctx, "File names are limited to a-z, 0-9, - and _")
 	case !has_folder:
-		mu.label(ctx, "No terrain directory: HOME is not set")
+		mu.text(ctx, fmt.tprintf("No terrain directory: HOME is not set, or %s is not a directory", folders.VARIABLE))
 	case area.west < -180 || area.east > 180:
 		mu.label(ctx, "The area can't cross the 180 degree meridian")
 	case:

@@ -11,7 +11,7 @@ git lfs install               # once
 git submodule update --init   # after cloning, and after pulling submodule updates
 ```
 
-The assets are optional. Without them, the planet is rendered as sea only, and without stars. To fetch only the engine: `git submodule update --init forge`.
+The assets are optional. Without them, the planet is rendered as sea only, without stars, and joysticks and gamepads have no default bindings. To fetch only the engine: `git submodule update --init forge`.
 
 ## Building
 
@@ -49,14 +49,14 @@ The development executable is `build/fsim-dev`.
 
 ## Data directory
 
-`data/` is not part of the repository. It is required, and resolved in this order:
+`data/` is not part of the repository. It is optional: without it, no assets are loaded, and the Asset Manager (F8) creates it on installation, on Linux in `~/.local/share/fsim`. It is resolved in this order:
 
 1. `$FSIM_DATA/data`. If `FSIM_DATA` is set, no other location is searched. `./build.sh run` sets it to the source directory.
 2. On Windows, `data` next to the executable. On Linux, `~/.local/share/fsim/data`, `/usr/local/share/fsim/data` and `/usr/share/fsim/data`.
 
 Contents:
 
-- `data/devices`: input bindings for keyboard, joysticks and gamepads, copied from `devices/` by the build. Bindings saved in the simulator are written to `~/.config/fsim/devices` (`data/settings/devices` on Windows), and take precedence.
+- `data/devices`: default input bindings of joysticks and gamepads, copied from `assets/devices`. Each device is a separate asset. Those of the keyboard are embedded in the executable, from `keyboard.ini`. Bindings saved in the simulator are written to `~/.config/fsim/devices` (`data/settings/devices` on Windows), and take precedence.
 - `data/packs`: ground materials and 3D models with their textures. All `.pack` files are loaded. `default.pack` is copied from `assets/packs` and overwritten by updates, so custom models should use a separate pack. Packs can be inspected and edited with F7, including glTF import. Imported models without foliage get continuous LOD, computed on import. In development builds, changes are also written to `assets/packs`.
 - `data/earth` and `data/sky`: global terrain, airport database, vegetation zones, star catalogue and lunar map, copied from `assets/`.
 - `data/index.txt`: installed asset versions, used by the Asset Manager.
@@ -65,7 +65,7 @@ Contents:
 
 ## Assets
 
-The Asset Manager (F8) installs and updates the files of [fsim-assets](https://github.com/griush/fsim-assets) without git. It requires `curl`. "Fetch" retrieves the index and compares it to the installed files, which can then be installed, updated or removed individually or in bulk. Changes are applied at runtime. Locally modified files are never overwritten by updates, only by an explicit replacement. If the data directory is not writable, authentication is requested through polkit on Linux.
+The Asset Manager (F8) installs and updates the files of [fsim-assets](https://github.com/griush/fsim-assets) without git. It requires `curl`. "Fetch" retrieves the index and compares it to the installed files, which can then be installed, updated or removed individually or in bulk. Changes are applied at runtime, including those of input devices. Locally modified files are never overwritten by updates, only by an explicit replacement. If the data directory is not writable, authentication is requested through polkit on Linux.
 
 The same functionality is available on the command line:
 
