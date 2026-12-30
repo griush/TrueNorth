@@ -46,7 +46,7 @@ public struct Road_Tile {
 // As in terrain/roads.odin.
 static const uint TRUNK = 1, SERVICE = 7, TRACK = 8, TAXIWAY = 9;
 static const uint ONE_WAY = 1 << 20, BACKWARDS = 1 << 21, LIT = 1 << 24, BRIDGE = 1 << 25; // flags in `kind`
-static const uint ASPHALT = 0, CONCRETE = 1, PAVING = 2, GRAVEL = 3, DIRT = 4;
+static const uint ASPHALT = 0, CONCRETE = 1, PAVING = 2, GRAVEL = 3, DIRT = 4, GRASS = 5, CLAY = 6, COURT = 7;
 
 Road_Arc arc_in_list(Road_Tile *tile, uint i) {
 	return tile->arcs[tile->lists[i / 2] >> (i % 2 * 16) & 0xFFFF];
@@ -357,6 +357,9 @@ float4 pavement_color(uint surface, float age) {
 	case CONCRETE: return float4(float3(0.2, 0.19, 0.175) * lerp(1.1, 0.85, age), 0.85);
 	case PAVING:   return float4(0.13, 0.118, 0.106, 0.8);
 	case GRAVEL:   return float4(0.17, 0.152, 0.125, 0.9);
+	case GRASS:    return float4(0.045, 0.074, 0.022, 0.95);
+	case CLAY:     return float4(0.24, 0.095, 0.05, 0.9);
+	case COURT:    return float4(0.06, 0.12, 0.13, 0.7);
 	default:       return float4(0.14, 0.11, 0.073, 0.95);
 	}
 }
@@ -479,7 +482,7 @@ normal.
 public void add_roads(Frame_Constants *f, Paved_Here here, float3 up, Ground_Place on, inout Surface surface, inout float water, float town) {
 	Road_Here  road  = here.road;
 	Apron_Here apron = here.apron;
-	const uint MATERIALS[5] = { ASPHALTS, ASPHALTS, ASPHALTS, STONES, SOIL };
+	const uint MATERIALS[8] = { ASPHALTS, ASPHALTS, ASPHALTS, STONES, SOIL, GRASSES, SOIL, ASPHALTS };
 	float close = smoothstep(200, 100, length(on.relative)); // visibility of the aggregate
 	if (road.cover > 0 || road.sides > 0) {
 		Road_Look look = road_look(f, road, on.patches, on.relative);
@@ -516,6 +519,12 @@ public void add_roads(Frame_Constants *f, Paved_Here here, float3 up, Ground_Pla
 		float3 color = asphalt_color(old) * apron.asphalt;
 		if (apron.concrete > 0) color += float3(0.2, 0.19, 0.175) * lerp(1.1, 0.85, old) * slabs(here.meters, apron.angle, apron.size) * apron.concrete;
 		float4 other = pavement_color(apron.surface, old);
+		if (apron.surface == GRASS) {
+			// Mowing bands across the field, in alternating directions.
+			const float BAND = 5.5; // m
+			float along = dot(here.meters, float2(cos(apron.angle), sin(apron.angle))) / BAND, size = apron.size / BAND;
+			other.rgb *= 1 + 0.12 * clamp((0.25 - abs(frac(along / 2) - 0.5)) * 2 / max(size, 0.02), -1, 1) * saturate(2 - 2 * size);
+		}
 		color = (color + other.rgb * apron.other) * (1 + spots * 0.08) / cover;
 		float3 normal = up;
 		float  roughness = ASPHALT_ROUGHNESS;

@@ -1,7 +1,7 @@
 package terrain
 
 /*
-Surface parking lots: polygons with rows of parking spaces. Each tile contains all lots that intersect it, as a whole. Coarser tiles only contain large
+Surface parking lots: polygons with rows of parking spaces. Also sports pitches, without rows. Each tile contains all lots that intersect it, as a whole. Coarser tiles only contain large
 lots, without rows.
 */
 Parking_Lot :: struct {

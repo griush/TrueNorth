@@ -404,7 +404,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	windsocks_draw(&scene.windsocks, cmd, frame_address, camera, aspect_ratio(frame.size))
 
 	gpu.cmd_time(cmd, "Terrain")
-	ground_draw(ground, cmd, frame_address, camera, aspect_ratio(frame.size))
+	ground_draw(ground, cmd, frame_address, camera, frame.size)
 
 	gpu.cmd_time(cmd, "Runways")
 	airports_draw(&ground.airports, cmd, frame_address, camera)

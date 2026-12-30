@@ -25,7 +25,7 @@ struct Building {
 	uint   look;        // color of the walls, and the materials of the walls and the roof, 4 bits each
 };
 static const float PI = 3.14159265;
-static const uint APARTMENTS = 2, OFFICE = 4, INDUSTRY = 5, CHURCH = 7, SHED = 8, ROOF = 9, HANGAR = 10, TERMINAL = 11, REGIONAL = 12, GREENHOUSE = 13, BARN = 14, TANK = 15;
+static const uint APARTMENTS = 2, OFFICE = 4, INDUSTRY = 5, CHURCH = 7, SHED = 8, ROOF = 9, HANGAR = 10, TERMINAL = 11, REGIONAL = 12, GREENHOUSE = 13, BARN = 14, TANK = 15; // up to STADIUM = 17, without windows
 // As in terrain/buildings.odin.
 static const uint PLASTER = 1, BRICK = 2, STONE = 3, CONCRETE = 4, GLASS = 5, WOOD = 6, METAL = 7;
 static const uint COVER_TILES = 1, COVER_SLATE = 2, COVER_SHINGLES = 3, COVER_METAL = 4, COVER_TERRACE = 5, COVER_MEMBRANE = 6, COVER_GRAVEL = 7, COVER_GLASS = 8;
@@ -652,7 +652,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 	}
 	Surface surface = { color, normal, rough, shine };
 	float3  mirrored = light.sky / PI;
-	if (glass > 0.02) mirrored = surroundings(f, light, input.relative, normal, up, input.position.xy, (building.look >> 24 & 15) == GLASS ? 5000 : 500);
+	if (glass > 0.02) mirrored = surroundings(f, light, input.relative, normal, up, input.position.xy, (building.look >> 24 & 15) == GLASS ? 1500 : 500);
 	float4  result  = surface_light(f, light, surface, input.relative, mirrored, coated);
 	// SSAO only attenuates ambient light, and not emission, so this is added to the direct component.
 	result.a   *= dot(result.rgb, 1) / max(dot(result.rgb + inside, 1), 1e-20);

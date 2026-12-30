@@ -24,11 +24,11 @@ Sea level is exactly 0. Land is never exactly 0, as elevations below sea level a
 */
 
 MAGIC   :: [4]u8{'F', 'S', 'T', 'R'}
-VERSION :: 14 // must be incremented with every format change
+VERSION :: 15 // must be incremented with every format change
 
 // Changes: version 3 added airports, version 4 shore distances, version 5 colors, version 6 roads, version 7 buildings, version 8 taxiways
-// and aprons, version 10 rock types, version 11 parking lots, version 12 building materials, version 13 regional terminals, and
-// version 14 roof orientations, raised parts and more building types. Older versions are otherwise compatible.
+// and aprons, version 10 rock types, version 11 parking lots, version 12 building materials, version 13 regional terminals,
+// version 14 roof orientations, raised parts and more building types, and version 15 sports pitches and stadiums. Older versions are otherwise compatible.
 OLDEST_VERSION :: 1
 
 Header :: struct #packed {

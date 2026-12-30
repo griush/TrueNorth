@@ -93,7 +93,7 @@ building_look :: proc(b: terrain.Building, height, size: f64, seed: u32) -> (loo
 	SLATE :: 0.1 // albedo
 	is_clay  := albedo.r > CLAY * albedo.g
 	look.is_house = look.class == .House && (b.use == .House || b.use == .Unknown) && size > 25 && size < 380 && b.lowest == 0 && .Part not_in b.tagged
-	look.is_plain = b.use == .Greenhouse || b.use == .Barn || b.use == .Tank || b.use == .Ruins || b.use == .Church || b.use == .Roof || .Part in b.tagged
+	look.is_plain = b.use == .Greenhouse || b.use == .Barn || b.use == .Tank || b.use == .Ruins || b.use == .Church || b.use == .Roof || b.use == .Stadium || .Part in b.tagged
 	is_small := look.class == .House || look.class == .City && height < 14
 	fits     := len(b.ends) == 1 && size < (LARGEST_PITCHED_TERMINAL if look.class == .Regional else LARGEST_PITCHED) && height < HIGHEST_PITCHED
 	chance   := random_next(&r)
@@ -103,7 +103,7 @@ building_look :: proc(b: terrain.Building, height, size: f64, seed: u32) -> (loo
 		#partial switch b.use {
 		case .Barn:             pitched, fits = true, size < 3000
 		case .Greenhouse:       pitched, fits = true, true
-		case .Ruins, .Tank:     pitched = false
+		case .Ruins, .Tank, .Stadium: pitched = false
 		}
 		look.shape = .Pitched if pitched && fits && len(b.ends) == 1 else .Flat
 	}
@@ -127,7 +127,7 @@ building_look :: proc(b: terrain.Building, height, size: f64, seed: u32) -> (loo
 	look.walls = b.walls
 	if look.walls == .Unknown {
 		switch look.class {
-		case .House, .City: look.walls = .Plaster
+		case .House, .City: look.walls = .Concrete if b.use == .Stadium else .Plaster
 		case .Regional:     look.walls = .Concrete
 		case .Industrial:   look.walls = .Metal
 		case .Terminal:     look.walls = .Glass

@@ -497,7 +497,7 @@ simplify_line :: proc(points: []Point, tolerance: f64, out: ^[dynamic]Point) { /
 
 // ---- Loading
 
-parking_load :: proc(area: terrain.Area, files: []Osm_File, roads: Road_Ways, outlines: []Outline, max_level: u8) -> (parking: Parking, ok: bool) {
+parking_load :: proc(area: terrain.Area, files: []Osm_File, roads: Road_Ways, outlines: []Outline, pitches: []Pitch, max_level: u8) -> (parking: Parking, ok: bool) {
 	rings: [dynamic]Osm_Ring(Parking_Tags)
 	for &file in files { osm_rings(&file, &rings, parking_tags, only_near = true) or_return }
 	slice.sort_by(rings[:], proc(a, b: Osm_Ring(Parking_Tags)) -> bool { return a.id < b.id if a.id != b.id else a.order < b.order })
@@ -609,6 +609,11 @@ parking_load :: proc(area: terrain.Area, files: []Osm_File, roads: Road_Ways, ou
 	})
 	// Not parallel, for a deterministic order.
 	for lot in lots { lot_into_tiles(lot, max_level, &parking) }
+	fields: [dynamic]Lot
+	for pitch in pitches {
+		if in_area(pitch.points, southwest, northeast) { add_lot(&fields, {pitch.id, pitch.order, {surface = pitch.kind.surface}, pitch.points, pitch.holes}) }
+	}
+	for field in fields { lot_into_tiles(field, max_level, &parking) }
 
 	spaces, mapped, tagged: int
 	for lot in lots {

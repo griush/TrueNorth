@@ -66,6 +66,7 @@ MAX_LOADING :: 32 // concurrent requests. Limited, so that camera movement doesn
 
 // A quadrant is subdivided when it is closer than this multiple of the tile width.
 DETAIL_DISTANCE :: 1.2
+LEAST_QUAD      :: 12.0 // px, minimum size of a terrain quad on the screen, see `quadrant_detail`
 
 Slot :: struct {
 	tile:      terrain.Tile,
@@ -171,6 +172,8 @@ exactly. Blocks with different decimation don't share edges, so each has its own
 */
 Block_Detail :: enum u8 {
 	Whole_Quadrant, // full resolution, skirts only along the quadrant edges
+	Whole_Half,     // the same with every 2nd vertex per axis, see `quadrant_detail`
+	Whole_Quarter,
 	Full,
 	Half,    // every 2nd vertex per axis
 	Quarter, // every 4th vertex
@@ -275,7 +278,7 @@ ground_indices :: proc() -> (all: []u32, starts: [Block_Detail][4 * QUADRANT_BLO
 		i, j  := u32(a.y * terrain.SAMPLES + a.x), u32(b.y * terrain.SAMPLES + b.x)
 		append(indices, i, j, i + SKIRT, i + SKIRT, j, j + SKIRT)
 	}
-	steps := [Block_Detail]int{.Whole_Quadrant = 1, .Full = 1, .Half = 2, .Quarter = 4}
+	steps := [Block_Detail]int{.Whole_Quadrant = 1, .Whole_Half = 2, .Whole_Quarter = 4, .Full = 1, .Half = 2, .Quarter = 4}
 	for detail in Block_Detail {
 		starts[detail][0] = len(indices)
 		step := steps[detail]
@@ -283,7 +286,7 @@ ground_indices :: proc() -> (all: []u32, starts: [Block_Detail][4 * QUADRANT_BLO
 			low  := block_corner(block)
 			high := low + BLOCK_QUADS
 			append_grid(&indices, terrain.SAMPLES, low, high, step)
-			all_around := detail != .Whole_Quadrant
+			all_around := detail > .Whole_Quarter
 			for i := 0; i < BLOCK_QUADS; i += step {
 				if all_around || low.y  % QUADRANT_QUADS == 0 { skirt(&indices, {low.x + i + step, low.y}, {low.x + i, low.y}) }
 				if all_around || high.y % QUADRANT_QUADS == 0 { skirt(&indices, {low.x + i, high.y}, {low.x + i + step, high.y}) }
@@ -596,10 +599,26 @@ visible :: proc(around: Sphere, camera: [3]f64, planes: [4][3]f64, more := 0.0) 
 	return true
 }
 
-ground_draw :: proc(ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Address, camera: Camera, aspect: f64) {
+/*
+Decimation of a quadrant by the size of its quads on the screen, which is only a few pixels from altitude, and less at grazing angles. The GPU shades whole
+blocks of 2 x 2 pixels per triangle, so small triangles multiply the shading cost. Colors, land cover and roads are evaluated per pixel and keep their detail.
+*/
+@(private="file")
+quadrant_detail :: proc(slot: ^Slot, distance, pixel: f64) -> Block_Detail {
+	size := terrain.level_spacing(slot.tile.level) / (max(distance, 1) * pixel) // px
+	switch {
+	case size * 4 < LEAST_QUAD: return .Whole_Quarter
+	case size * 2 < LEAST_QUAD: return .Whole_Half
+	}
+	return .Whole_Quadrant
+}
+
+ground_draw :: proc(ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Address, camera: Camera, size: [2]int) {
 	gpu.cmd_set_pipeline(cmd, ground.pipeline)
 
+	aspect := aspect_ratio(size)
 	planes := view_planes(camera, aspect)
+	pixel  := 2 * camera_extent(camera, aspect).y / f64(size.y) // radians
 
 	// Horizon culling: occlusion by the Earth, computed with angles at its center.
 	camera_radius := linalg.length(camera.position)
@@ -625,6 +644,7 @@ ground_draw :: proc(ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Addres
 			}
 		}
 		gpu.cmd_push_constants(cmd, &constants)
+		whole := quadrant_detail(slot, draw.distance - around.radius, pixel)
 		// Merges runs of adjacent visible blocks into single draws.
 		first := draw.quadrant * QUADRANT_BLOCKS
 		for i := first; i < first + QUADRANT_BLOCKS; {
@@ -635,7 +655,7 @@ ground_draw :: proc(ground: ^Ground, cmd: ^gpu.Command_Buffer, frame: gpu.Addres
 				i += 1 // culled
 				continue
 			}
-			starts := &ground.starts[detail]
+			starts := &ground.starts[whole if detail == .Whole_Quadrant else detail]
 			gpu.cmd_draw_indexed(cmd, ground.indices, starts[start], starts[i] - starts[start])
 		}
 	}

@@ -64,7 +64,7 @@ building_tags :: proc(tags: []Osm_Tag) -> (info: Building_Tags, ok: bool) {
 			case "terminal": is_building, info.use = true, .Terminal
 			}
 		case "building:material", "building:facade:material": info.walls = wall_material(tag.value)
-		case "building:colour", "building:color":             info.wall_color = color_of(tag.value) or_else {}
+		case "building:colour", "building:color", "building:facade:colour":            info.wall_color = color_of(tag.value) or_else {}
 		case "roof:colour", "roof:color":                     info.roof_color = color_of(tag.value) or_else {}
 		case "roof:material":                                 info.cover = roof_cover(tag.value)
 		case "roof:shape":
@@ -101,6 +101,7 @@ building_tags :: proc(tags: []Osm_Tag) -> (info: Building_Tags, ok: bool) {
 			if use := use_from_tag(tag); use != .Unknown { other_use = use }
 			// Often mapped without a building tag.
 			if tag.key == "man_made" && other_use == .Tank { is_building = true }
+		case "construction": if use := building_use(tag.value); use != .Unknown { other_use = use } // the future use, with building=construction
 		case "location": if tag.value == "underground" { return }
 		case "height":
 			height := parse_meters(tag.value)
@@ -197,8 +198,9 @@ building_use :: proc(value: string) -> terrain.Building_Use {
 	case "storage_tank", "silo", "gasometer", "water_tower":                                                                 return .Tank
 	case "hangar":                                                                                                           return .Hangar
 	case "terminal", "airport_terminal":                                                                                     return .Terminal
-	case "school", "public", "hospital", "university", "civic", "government", "train_station", "sports_hall", "college", "transportation", "kindergarten", "stadium", "museum":
+	case "school", "public", "hospital", "university", "civic", "government", "train_station", "sports_hall", "college", "transportation", "kindergarten", "museum":
 		return .Public
+	case "stadium", "grandstand":                                                                                           return .Stadium
 	case "church", "chapel", "cathedral", "mosque", "temple", "synagogue", "monastery", "religious":                         return .Church
 	case "shed", "garage", "garages", "hut", "service", "outbuilding", "sty", "transformer_tower", "static_caravan": return .Shed
 	case "roof", "carport", "canopy":                                                                                        return .Roof
@@ -213,7 +215,8 @@ use_from_tag :: proc(tag: Osm_Tag) -> terrain.Building_Use {
 	case "amenity", "healthcare", "leisure":
 		switch tag.value {
 		case "school", "kindergarten", "university", "college", "hospital", "clinic", "townhall", "library", "theatre", "cinema", "fire_station", "police",
-		     "courthouse", "community_centre", "arts_centre", "prison", "sports_centre", "sports_hall", "stadium": return .Public
+		     "courthouse", "community_centre", "arts_centre", "prison", "sports_centre", "sports_hall": return .Public
+		case "stadium": return .Stadium
 		}
 	case "tourism":
 		switch tag.value {
@@ -594,8 +597,10 @@ cell_at :: proc(place: buildings.Point, size: f64) -> Cell {
 	return {i32(math.floor(place.x / size)), i32(math.floor(place.y / size))}
 }
 
-// Building parts replace the outline if they cover it. Otherwise both are kept, such as for a tower on a podium.
-@(private="file")
+/*
+Building parts replace the outline if they cover it. Otherwise both are kept, such as for a tower on a podium. A courtyard is often only mapped in the
+outline, so it is also cut out of the parts around it.
+*/
 choose_parts :: proc(list: []Outline) {
 	SIZE     :: 200.0 // cell size
 	COVERED  :: 0.7
@@ -619,6 +624,7 @@ choose_parts :: proc(list: []Outline) {
 				for i in cells[{x, y}] {
 					part := &list[i]
 					if linalg.any(linalg.less_than(part.middle, b.low)) || linalg.any(linalg.greater_than(part.middle, b.high)) || !buildings.inside(b.rings[0], part.middle) { continue }
+					for hole in b.rings[1:] { if ring_inside(hole, part.rings[0]) { outline_cut(part, hole) } }
 					covered += part.size
 					append(&inside, i)
 				}
@@ -633,6 +639,24 @@ choose_parts :: proc(list: []Outline) {
 	}
 	// Open areas such as patios are only required for the coverage test.
 	for &b in list { if b.tags.part && b.tags.floors == 0 && b.tags.height == 0 { b.gone = true } }
+}
+
+// Whether `inner` lies entirely inside of `outer`.
+ring_inside :: proc(inner, outer: []buildings.Point) -> bool {
+	for p in inner { if !buildings.inside(outer, p) { return false } }
+	return true
+}
+
+// Adds a courtyard, unless there already is one.
+outline_cut :: proc(b: ^Outline, hole: []buildings.Point) {
+	middle := buildings.point_inside(hole)
+	for ring in b.rings[1:] { if buildings.inside(ring, middle) { return } }
+	rings := make([][]buildings.Point, len(b.rings) + 1)
+	copy(rings, b.rings)
+	rings[len(b.rings)] = slice.clone(hole)
+	b.rings = rings
+	scale  := map_scale(b.middle)
+	b.size -= abs(buildings.area(hole)) / (scale * scale)
 }
 
 /*
@@ -684,6 +708,7 @@ find_heights :: proc(list: []Outline) {
 		case .Barn:       b.height = 6
 		case .Tank:       b.height = clamp(math.sqrt(b.size), 6, 18)
 		case .Ruins:      b.height = 3.5
+		case .Stadium:    b.height = clamp(math.sqrt(b.size) * 0.12, 5, 25)
 		case .Roof:       b.height = 5
 		case .Hangar:     b.height = clamp(3.5 + math.sqrt(b.size) * 0.2, 5, 28)
 		case:             b.height = 2.8 if b.size < 30 else 4.5 if b.size < 60 else 6.5 if b.size < 300 else 8.5

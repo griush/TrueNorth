@@ -203,7 +203,8 @@ generate :: proc(area: terrain.Area, path: string, level: u8) -> (ok: bool) {
 	airports_connect_aprons(list, source.areas, marks.leads)
 	source.rocks = rocks_load(area, files, source.satellite, source.cover, source.heights) or_return
 	outlines := outlines_load(area, files) or_return
-	source.parking = parking_load(area, files, ways, outlines, level) or_return
+	pitches  := pitches_load(files) or_return
+	source.parking = parking_load(area, files, ways, outlines, pitches, level) or_return
 	for &file in files { osm_close(&file) }
 	bare_ground(source.heights, outlines)
 	airports_smooth_ground(source.areas, source.heights)

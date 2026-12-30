@@ -12,7 +12,7 @@ HIGHEST_BUILDING    :: 830.0 // m, the Burj Khalifa
 @(rodata)
 BUILDINGS_FROM := [BUILDINGS_LEVEL + 1]f64{8 = 80, 9 = 40, 10 = 20, 11 = 0}
 
-Building_Use :: enum u8 { Unknown, House, Apartments, Shop, Office, Industry, Public, Church, Shed, Roof, Hangar, Terminal, Regional_Terminal, Greenhouse, Barn, Tank, Ruins }
+Building_Use :: enum u8 { Unknown, House, Apartments, Shop, Office, Industry, Public, Church, Shed, Roof, Hangar, Terminal, Regional_Terminal, Greenhouse, Barn, Tank, Ruins, Stadium }
 
 // From the tags building:material, roof:material and roof:shape. For houses, the shape is estimated from the tagged ones nearby. Unknown if missing, see
 // `building_look` in building_roofs.odin of the game.

@@ -19,7 +19,10 @@ Road_Class :: enum u8 {
 @(rodata)
 ROADS_UNTIL := [ROADS_LEVEL + 1]Road_Class{8 = .Primary, 9 = .Secondary, 10 = .Local, 11 = .Taxiway}
 
-Road_Surface :: enum u8 { Asphalt, Concrete, Paving, Gravel, Dirt }
+Road_Surface :: enum u8 {
+	Asphalt, Concrete, Paving, Gravel, Dirt,
+	Grass, Clay, Court, // sports pitches only. Court is an acrylic hard court.
+}
 
 // From the smoothness tag, which is only present on a few percent of the roads.
 Road_Condition :: enum u8 { Unknown, Excellent, Good, Intermediate, Bad }

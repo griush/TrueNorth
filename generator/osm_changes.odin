@@ -12,7 +12,7 @@ import "core:strings"
 import "core:time"
 
 /*
-Detects changes of roads, buildings and parking lots since the download, from the daily OsmChange diffs (XML) by Geofabrik, without downloading the full extract
+Detects changes of roads, buildings, parking lots and sports pitches since the download, from the daily OsmChange diffs (XML) by Geofabrik, without downloading the full extract
 again.
 
 Most changes are irrelevant, such as names, so the parsed representation of each element is compared before and after.
@@ -24,6 +24,8 @@ Osm_Feature :: struct {
 	is_road:     bool,
 	is_building: bool,
 	is_parking:  bool,
+	pitch:       Pitch_Tags,
+	is_pitch:    bool,
 }
 
 osm_feature :: proc(tags: []Osm_Tag) -> (info: Osm_Feature, wanted: bool) {
@@ -32,12 +34,14 @@ osm_feature :: proc(tags: []Osm_Tag) -> (info: Osm_Feature, wanted: bool) {
 	if !info.is_road     { info.road     = {} }
 	if !info.is_building { info.building = {} }
 	info.parking, info.is_parking = parking_tags(tags)
-	return info, info.is_road || info.is_building || info.is_parking
+	info.pitch, info.is_pitch = pitch_tags(tags)
+	if !info.is_pitch { info.pitch = {} }
+	return info, info.is_road || info.is_building || info.is_parking || info.is_pitch
 }
 
 Changes :: struct { added, changed, deleted: int }
 
-Change_Type :: enum { Road, Building, Parking }
+Change_Type :: enum { Road, Building, Parking, Pitch }
 
 Changes_By_Type :: [Change_Type]Changes
 
@@ -90,14 +94,14 @@ osm_file_changes :: proc(region: terrain.Region, path: string) -> (changed, ok: 
 		until := count_changes(&file, area, &counts) or_return
 		newest = max(newest, until)
 	}
-	NAMES := [Change_Type]string{.Road = "roads", .Building = "buildings", .Parking = "parking lots and spaces"}
+	NAMES := [Change_Type]string{.Road = "roads", .Building = "buildings", .Parking = "parking lots and spaces", .Pitch = "sports pitches"}
 	for c, type in counts {
 		fmt.printfln("  %s: %d changes (%d added, %d modified, %d deleted)", NAMES[type], c.added + c.changed + c.deleted, c.added, c.changed, c.deleted)
 		if c != {} { changed = true }
 	}
 	year, month, day := time.date(time.unix(i64(newest), 0))
 	hour, minute, _  := time.clock(time.unix(i64(newest), 0))
-	fmt.printfln("  Diffs are published daily: changes to roads, buildings and parking after %d-%02d-%02d %02d:%02d UTC are not included.", year, int(month), day, hour, minute)
+	fmt.printfln("  Diffs are published daily: changes to roads, buildings, parking and pitches after %d-%02d-%02d %02d:%02d UTC are not included.", year, int(month), day, hour, minute)
 	return changed, true
 }
 
@@ -213,7 +217,7 @@ count_changes :: proc(file: ^Osm_File, area: terrain.Area, counts: ^Changes_By_T
 	known_relations: map[i64]struct{}
 	defer delete(known_relations)
 	for r in old_relations {
-		if !(r.info.is_building || r.info.is_parking) || len(r.members) == 0 { continue }
+		if !(r.info.is_building || r.info.is_parking || r.info.is_pitch) || len(r.members) == 0 { continue }
 		known_relations[r.id] = {}
 		now, in_file := all.relations[r.id]
 		nodes := nodes_of(r.members[0].way, ways, old, all)
@@ -227,7 +231,7 @@ count_changes :: proc(file: ^Osm_File, area: terrain.Area, counts: ^Changes_By_T
 		}
 	}
 	for id, r in all.relations {
-		if !r.wanted || !(r.info.is_building || r.info.is_parking) || id in known_relations || len(r.members) == 0 { continue }
+		if !r.wanted || !(r.info.is_building || r.info.is_parking || r.info.is_pitch) || id in known_relations || len(r.members) == 0 { continue }
 		append(&found, Found{r.info, nodes_of(r.members[0], ways, old, all), .New})
 	}
 
@@ -249,7 +253,7 @@ count_changes :: proc(file: ^Osm_File, area: terrain.Area, counts: ^Changes_By_T
 			place = places[index]
 		}
 		if !(place.x >= area.west && place.x <= area.east && place.y >= area.south && place.y <= area.north) { continue }
-		is_type := [Change_Type]bool{.Road = f.info.is_road, .Building = f.info.is_building, .Parking = f.info.is_parking}
+		is_type := [Change_Type]bool{.Road = f.info.is_road, .Building = f.info.is_building, .Parking = f.info.is_parking, .Pitch = f.info.is_pitch}
 		for &changes, type in counts {
 			if !is_type[type] { continue }
 			switch f.kind {
