@@ -89,7 +89,7 @@
 ---@field eyes Vector of the pilot, looking straight ahead
 ---@field model? string path of the .glb file
 ---@field replaces? string[] objects of the exterior that are not drawn, because the interior has them in more detail
----@field moving? table<string, Moving> parts of this model that move, as in the exterior
+---@field moving? table<string, Moving> parts of this model that move, as in the exterior. Those with a switch or button of the controls file can be clicked.
 
 -- A position or size in meters, as { x, y, z }: x is right, y is forward and z is up, from the same origin as the exterior.
 ---@alias Vector number[]
@@ -218,7 +218,8 @@
 --     }
 --     return controls
 --
--- Pilots can bind them to any device in the Controls panel (F4), and save that for this aircraft. For now, controls only move objects of the exterior.
+-- Pilots can bind them to any device in the Controls panel (F4), and save that for this aircraft. In the cockpit, switches and
+-- buttons can also be clicked, on any object of the interior that moves with them. For now, controls only move objects.
 ---@class Controls
 ---@field flaps? number[] positions of the flaps lever in ascending order, as a fraction of the full deflection. Thirds by default.
 ---@field controls? table<string, Control> up to 64. The names have only letters, digits and _, and should not change, as the settings of pilots refer to them.

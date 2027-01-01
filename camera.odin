@@ -58,6 +58,13 @@ camera_extent :: proc(camera: Camera, aspect: f64) -> [2]f64 {
 	return {y * aspect, y}
 }
 
+// Direction through a point of the image, from -1 to 1, right and up.
+camera_ray :: proc(camera: Camera, aspect: f64, at: [2]f64) -> [3]f64 {
+	axes  := camera_axes(camera)
+	place := at * camera_extent(camera, aspect)
+	return linalg.normalize(axes.forward + axes.right * place.x + axes.up * place.y)
+}
+
 // Azimuth range covered by the frustum, as a center heading and a half angle.
 visible_directions :: proc(camera: Camera, axes: earth.Axes, aspect: f64) -> (middle, width: f32) {
 	look   := camera_axes(camera)

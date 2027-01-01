@@ -193,7 +193,7 @@ aircraft_controls_update :: proc(plane: ^Aircraft_Model, controls: ^input.State,
 		target := &plane.targets[i]
 		switch control.kind {
 		case .Switch: if input.extra_pressed(controls, i) { target^ = 1 - target^ }
-		case .Button: target^ = 1 if input.extra_down(controls, i) else 0
+		case .Button: target^ = 1 if input.extra_down(controls, i) || plane.held == i else 0
 		case .Lever:  target^ = input.extra_value(controls, i)
 		}
 		step := dt / max(control.time, dt) if dt > 0 else 0

@@ -1,6 +1,7 @@
 package truenorth
 
 import "aircraft"
+import "base:runtime"
 import "core:fmt"
 import "core:log"
 import "core:math"
@@ -28,6 +29,7 @@ Aircraft_Model :: struct {
 	has_design:        bool, // otherwise it is only parked
 	controls:          aircraft.Controls,
 	values, targets:   []f64, // of these controls: where they are, and where they move to
+	held:              int, // the button that the mouse holds, or -1
 	motion:            flight.State, // of the moving parts: surfaces, wheels and propeller. Set it before drawing.
 	eyes:              Maybe([3]f64), // of the pilot, if it has an interior
 	textures:          []Aircraft_Texture,
@@ -44,6 +46,7 @@ Aircraft_Part :: struct {
 	low, size:       [3]f32, // bounding box, for the quantized vertices
 	uv_low, uv_size: [2]f32,
 	ranges:          []Aircraft_Range,
+	solid:           [][3]f32, // corners of its opaque triangles, to click on them. Only of the interior.
 	with:            aircraft.Moves_With,
 	surface:         flight.Control_Surface, // that moves it
 	side:            f64,    // of that, see `aircraft.Moving_Part`
@@ -99,6 +102,7 @@ aircraft_model_load :: proc(device: ^gpu.Device, loader: ^Loader, plane: aircraf
 	}
 
 	model = new(Aircraft_Model)
+	model.held = -1
 	allocator := virtual.arena_allocator(&model.arena)
 	model.id       = fmt.aprint(plane.id, allocator = allocator)
 	model.variant  = fmt.aprint(variant.id, allocator = allocator)
@@ -126,7 +130,7 @@ aircraft_model_load :: proc(device: ^gpu.Device, loader: ^Loader, plane: aircraf
 	vertices := make([dynamic]pack.Vertex, virtual.arena_allocator(&work))
 	indices  := make([dynamic]u32, virtual.arena_allocator(&work))
 	first_part, first_material := 0, 0
-	for f in files {
+	for f, n in files {
 		parts := model.parts[first_part:][:len(f.scene.parts)]
 		for from, i in f.scene.parts {
 			part := &parts[i]
@@ -149,6 +153,7 @@ aircraft_model_load :: proc(device: ^gpu.Device, loader: ^Loader, plane: aircraf
 				to.tint.a = unorm8(m.opacity) if m.glass else 255
 				for n, c in ([3]f32{1, m.roughness, m.metalness}) { to.orm[c] = unorm8(n) }
 			}
+			if n == 1 { part.solid = solid_corners(from, f.scene.materials, allocator) }
 		}
 		if error = aircraft_model_connect(model, parts, f); error != "" {
 			aircraft_model_destroy(device, model)
@@ -185,6 +190,16 @@ aircraft_model_load :: proc(device: ^gpu.Device, loader: ^Loader, plane: aircraf
 	aircraft_textures_load(model, loader)
 	log.infof("Aircraft: %s, %s: %d parts, %d triangles, %d textures, in %.0f ms", plane.name, variant.name, len(model.parts), len(indices) / 3, len(model.textures), time.duration_milliseconds(time.tick_since(started)))
 	return
+}
+
+@(private="file")
+solid_corners :: proc(part: gltf.Scene_Part, materials: []gltf.Scene_Material, allocator: runtime.Allocator) -> [][3]f32 {
+	corners := make([dynamic][3]f32, 0, len(part.indices), allocator)
+	for range in part.ranges {
+		if materials[range.material].glass { continue }
+		for index in part.indices[range.first:][:range.count] { append(&corners, part.vertices[index].position) }
+	}
+	return corners[:]
 }
 
 // Assigns controls to the parts, and the surfaces, wheels and propeller of the design. Without a design, the latter don't move.

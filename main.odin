@@ -337,6 +337,8 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		clicking_panel := on_panel && platform.mouse_down(window, .Right)
 		looking        := [2]f64{input.value(controls, Action.Look_X), input.value(controls, Action.Look_Y)}
 		camera.roll     = 0
+		cursor         := platform.Cursor.Arrow
+		if installed.model != nil && !platform.mouse_down(window, .Left) { installed.model.held = -1 }
 		switch mode {
 		case .Free:
 			before := camera
@@ -349,12 +351,22 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			camera_turn(&head.look, looking, dt)
 			if input.pressed(controls, Action.Look_Reset) { head = HEAD_AHEAD }
 			if !on_panel { head_move(&head, camera, window) }
-			camera_cockpit(&camera, plane_pose(&sim, &ground, installed.model, plane), installed.model.eyes.?, &head, dt)
+			pose := plane_pose(&sim, &ground, installed.model, plane)
+			camera_cockpit(&camera, pose, installed.model.eyes.?, &head, dt)
+			if !on_panel && !window.mouse_captured && window.size.y > 0 {
+				at  := window.mouse_position * window.pixel_scale / linalg.array_cast(window.size, f64) * {2, -2} + {-1, 1}
+				ray := camera_ray(camera, aspect_ratio(window.size), at)
+				if control, ok := aircraft_control_at(installed.model, pose, camera.position, ray); ok {
+					cursor = .Hand
+					if platform.mouse_pressed(window, .Left) { aircraft_control_click(installed.model, control) }
+				}
+			}
 		case .Chase:
 			camera_turn(&chase_look, looking, dt)
 			if input.pressed(controls, Action.Look_Reset) { chase_look = 0 }
 			camera_chase(&camera, &chase_direction, plane, chase_look, dt)
 		}
+		platform.cursor_set(window, cursor)
 		if mode != .Cockpit { camera_stay_above(&camera, &ground, sea_state(sim.weather)) }
 		if mode == .Chase { camera_aim(&camera, plane) }
 		if mode != last_mode { jumped = true } // for the antialiasing and the exposure
