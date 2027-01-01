@@ -5,7 +5,9 @@ import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
 import "core:slice"
+import "core:strings"
 import "folders"
+import "forge:gpu"
 
 /*
 Installed aircraft: each is a directory in data/aircraft with an aircraft.lua, which is its entry point. They are independent of this repository.
@@ -14,7 +16,11 @@ Installed_Aircraft :: struct {
 	folder: string, // data/aircraft, which may not exist. Empty if there is no location for a data directory.
 	list:   []Installed_Entry, // sorted by directory
 	listed: bool,
+	error:  string, // of the last selection
 	arena:  virtual.Arena, // of all the above
+
+	wanted: struct { aircraft, variant: int, ok: bool }, // selected in the panel, as indices
+	model:  ^Aircraft_Model, // of the selected aircraft, or nil
 }
 
 Installed_Entry :: struct {
@@ -22,20 +28,38 @@ Installed_Entry :: struct {
 	error:          string, // empty if it is valid
 }
 
-// Call once per frame. The files are read each time the panel is opened.
-installed_aircraft_update :: proc(installed: ^Installed_Aircraft, visible: bool) {
+/*
+Call once per frame, not during command recording. The files are read each time the panel is opened. Returns whether another model was loaded. If that fails,
+the previous one remains.
+*/
+installed_aircraft_update :: proc(installed: ^Installed_Aircraft, visible: bool, device: ^gpu.Device) -> (changed: bool) {
 	if visible && !installed.listed { installed_aircraft_read(installed) }
 	installed.listed = visible
+	if !installed.wanted.ok { return }
+
+	wanted := installed.wanted
+	installed.wanted = {}
+	entry := installed.list[wanted.aircraft]
+	model, error := aircraft_model_load(device, entry.aircraft, entry.variants[wanted.variant])
+	installed.error = strings.clone(error, virtual.arena_allocator(&installed.arena))
+	if error != "" { return }
+	gpu.device_wait_idle(device)
+	aircraft_model_destroy(device, installed.model)
+	installed.model = model
+	return true
 }
 
-installed_aircraft_destroy :: proc(installed: ^Installed_Aircraft) {
+// The GPU must be idle.
+installed_aircraft_destroy :: proc(installed: ^Installed_Aircraft, device: ^gpu.Device) {
+	aircraft_model_destroy(device, installed.model)
 	virtual.arena_destroy(&installed.arena)
 	installed^ = {}
 }
 
 @(private="file")
 installed_aircraft_read :: proc(installed: ^Installed_Aircraft) {
-	installed_aircraft_destroy(installed)
+	virtual.arena_destroy(&installed.arena)
+	installed^ = {model = installed.model}
 	data, ok := folders.data_new()
 	if !ok { return }
 	allocator := virtual.arena_allocator(&installed.arena)

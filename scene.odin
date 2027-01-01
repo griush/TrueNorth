@@ -15,20 +15,6 @@ import "terrain"
 import "weather"
 
 // From here to `Scene`, structs must match those of the same name in shaders/.
-Plane_Constants :: struct {
-	frame:    gpu.Address,
-	vertices: gpu.Address,
-	rotation: [4]f32, // quaternion: x, y, z, w
-	position: [3]f32, // camera-relative
-}
-
-Plane_Vertex :: struct {
-	position: [3]f32, // in the design frame
-	normal:   [3]f32,
-	color:    [4]f32,
-	gloss:    f32,
-}
-
 Only_Frame :: struct {
 	frame: gpu.Address,
 }
@@ -142,7 +128,6 @@ Scene :: struct {
 	device:             ^gpu.Device,
 	screen_format:      gpu.Format,
 	plane_pipeline:     gpu.Pipeline,
-	propeller_pipeline: gpu.Pipeline, // as above with alpha blending
 	sky_pipeline:       gpu.Pipeline,
 	stars_pipeline:     gpu.Pipeline,
 	stars:              gpu.Buffer, // Star
@@ -156,7 +141,6 @@ Scene :: struct {
 	materials:          Ground_Materials,
 	// Per frame in flight, as the GPU may still read the previous one.
 	frame_constants:    [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
-	plane_vertices:     [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
 	shadows:            Shadow_Maps,
 	near_shadows:       Near_Shadow_Maps,
 	windsocks:          Windsock_Renderer,
@@ -192,16 +176,13 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format, models: ^Mo
 		depth_write   = true,
 	}
 
-	desc.shader              = #load("build/shaders/plane.spv", []u32)
-	desc.fragment_entry      = "solid_fragment"
+	desc.shader              = #load("build/shaders/model.spv", []u32)
+	desc.fragment_entry      = "aircraft_fragment"
 	scene.plane_pipeline     = gpu.pipeline_create(device, desc) or_return
 	desc.fragment_entry      = ""
-	desc.blend               = .Alpha
 	desc.depth_write         = false
-	scene.propeller_pipeline = gpu.pipeline_create(device, desc) or_return
 
 	desc.shader          = #load("build/shaders/sky.spv", []u32)
-	desc.blend           = .None
 	desc.depth_compare   = .Equal // the clear depth is 0, so this passes only for uncovered pixels
 	scene.sky_pipeline   = gpu.pipeline_create(device, desc) or_return
 
@@ -237,9 +218,6 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format, models: ^Mo
 	for &buffer in scene.frame_constants {
 		buffer = gpu.buffer_create(device, size_of(Frame_Constants)) or_return
 	}
-	for &buffer in scene.plane_vertices {
-		buffer = gpu.buffer_create(device, MAX_PLANE_VERTICES * size_of(Plane_Vertex)) or_return
-	}
 	return
 }
 
@@ -260,20 +238,11 @@ scene_reload_assets :: proc(scene: ^Scene) -> gpu.Error {
 	return scene_read_assets(scene)
 }
 
-// Geometry of the aircraft in this frame. Empty without one.
-Plane_Mesh :: struct {
-	vertices: []Plane_Vertex, // up to MAX_PLANE_VERTICES
-	solid:    int, // number of opaque vertices, at the start. The propeller follows.
-}
-
-MAX_PLANE_VERTICES :: 24 * 1024
-
 // Per-frame scene parameters.
 Scene_View :: struct {
 	camera:            Camera,
-	plane:             Plane_Mesh,
-	plane_position:    [3]f64, // origin of the design frame
-	plane_orientation: quaternion256,
+	plane:             ^Aircraft_Model, // or nil
+	plane_pose:        Pose, // in the world
 	time:              astronomy.Time,
 	hour:              f64, // local time below the camera, 0 to 24
 	graphics:          Graphics,
@@ -342,18 +311,11 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 
 	cmd := frame.cmd
 	gpu.cmd_time(cmd, "Uploads")
-	plane_buffer := scene.plane_vertices[frame.index]
-	copy(gpu.buffer_bytes(scene.device, plane_buffer), slice.to_bytes(plane.vertices))
 	ground_upload(ground, frame)
 	models_update(view.models, cmd, view.dt)
 	constants.materials = materials_update(&scene.materials, view.models, frame, earth.height(camera.position))
 
-	plane_constants := Plane_Constants{
-		frame    = frame_address,
-		vertices = gpu.buffer_address(scene.device, plane_buffer),
-		rotation = quaternion_f32(view.plane_orientation),
-		position = vec3_f32(view.plane_position - camera.position),
-	}
+	plane_pose := Pose{view.plane_pose.rotation, view.plane_pose.position - camera.position} // camera-relative
 
 	gpu.cmd_time(cmd, "Clouds")
 	from_space      := math.smoothstep(10_000.0, 45_000.0, earth.height(camera.position)) // transition from local to planetary atmospheric scattering
@@ -365,7 +327,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	gpu.cmd_time(cmd, "Shadows")
 	sun := linalg.normalize(astronomy.sun_position(view.time) - camera.position)
 	near_shadows_place(&scene.near_shadows, scene.device, ground, camera, sun, view.graphics.near_shadows, view.jumped)
-	constants.shadows = shadows_draw(&scene.shadows, ground, frame, camera, sun, plane_constants, plane, view.graphics)
+	constants.shadows = shadows_draw(&scene.shadows, ground, frame, camera, sun, plane, plane_pose, view.graphics)
 
 	gpu.cmd_time(cmd, "Forests")
 	forest_scale := max(view.graphics.forests, 0)
@@ -401,9 +363,10 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 		gpu.Depth_Target{texture = scene.depth, load_op = .Load},
 	)
 
-	gpu.cmd_set_pipeline(cmd, scene.plane_pipeline)
-	gpu.cmd_push_constants(cmd, &plane_constants)
-	gpu.cmd_draw(cmd, plane.solid)
+	if plane != nil {
+		gpu.cmd_set_pipeline(cmd, scene.plane_pipeline)
+		aircraft_model_draw(plane, scene.device, cmd, frame_address, plane_pose)
+	}
 
 	gpu.cmd_time(cmd, "Models")
 	models_draw(view.models, cmd, frame_address, camera, view.model_version)
@@ -467,21 +430,14 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	gpu.cmd_time(cmd, "Models")
 	gpu.cmd_begin_rendering(cmd, frame.size, {{texture = scene.picture.image, load_op = .Load}}, gpu.Depth_Target{texture = scene.depth, load_op = .Load})
 	models_draw(view.models, cmd, frame_address, camera, view.model_version, glass = true)
-	gpu.cmd_time(cmd, "Propeller")
-	plane_constants.vertices += gpu.Address(plane.solid * size_of(Plane_Vertex))
-	gpu.cmd_set_pipeline(cmd, scene.propeller_pipeline)
-	gpu.cmd_push_constants(cmd, &plane_constants)
-	gpu.cmd_draw(cmd, len(plane.vertices) - plane.solid)
-
 	gpu.cmd_end_rendering(cmd)
 
 	gpu.cmd_time(cmd, "TAA")
 	image := scene.picture.image
 	if view.graphics.antialias {
-		plane_constants.vertices = 0
 		image = antialias_draw(
 			&scene.antialias, frame, frame_address, image, scene.depth, &scene.clouds, &scene.picture,
-			real_camera, camera.position, plane_constants, shift, view.jumped,
+			real_camera, camera.position, plane_pose, shift, view.jumped,
 		)
 	} else {
 		scene.antialias.has_last = false

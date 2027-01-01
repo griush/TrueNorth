@@ -145,14 +145,21 @@ camera_fly :: proc(camera: ^Camera, window: ^platform.Window, above_ground, dt: 
 	camera.position += linalg.normalize(move) * dt * speed
 }
 
-// Places the free camera at a start position, looking along its heading.
-camera_place :: proc(camera: ^Camera, ground: ^Ground, place: Place) {
-	EYES :: 3.0 // m AGL
+// Places the free camera at a start position, looking along its heading. With an aircraft there, it is behind and beside it.
+camera_place :: proc(camera: ^Camera, ground: ^Ground, place: Place, has_aircraft: bool) {
+	EYES   :: 3.0  // m AGL
+	AWAY   :: 13.0 // m
+	BESIDE :: 40.0 // degrees
 	place := place
 	if place.on_ground { place.height = ground_height(ground, place_position(place)) + EYES }
 	camera.position = place_position(place)
 	camera.heading  = math.to_radians(place.heading)
 	camera.pitch    = 0
+	if has_aircraft {
+		camera.heading  += math.to_radians(f64(BESIDE))
+		camera.position -= camera_axes(camera^).forward * AWAY
+		camera.pitch     = -math.atan(EYES / 1.5 / AWAY)
+	}
 }
 
 CHASE_DISTANCE :: 15.0 // m, behind the plane

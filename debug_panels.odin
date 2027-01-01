@@ -135,13 +135,8 @@ draw_air :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation, g
 	}
 }
 
-// Origin of the design frame in the world. The simulation integrates the center of mass.
-plane_origin :: proc(model: flight.Model, plane: flight.State) -> [3]f64 {
-	return plane.position - flight.to_world(plane, model.center)
-}
-
 // Installed aircraft, and the telemetry and design of the current one.
-aircraft_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view: ^Force_View, installed: Installed_Aircraft) {
+aircraft_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view: ^Force_View, installed: ^Installed_Aircraft) {
 	ctx := &ui.ctx
 	// Scope-deferred: the window ends with this block.
 	if mu.window(ctx, "Aircraft", {20, 20, 340, 730}, {.NO_CLOSE}) {
@@ -154,12 +149,21 @@ aircraft_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, v
 				mu.label(ctx, "No aircraft found in")
 				mu.text(ctx, installed.folder)
 			case:
-				for entry in installed.list {
+				for &entry, i in installed.list {
 					mu.label(ctx, entry.name if entry.name == entry.id else fmt.tprintf("%s (%s)", entry.name, entry.id))
 					if entry.error != "" { mu.text(ctx, entry.error) }
-					for variant in entry.variants { mu.label(ctx, fmt.tprintf("    %s", variant.name)) }
+					mu.push_id(ctx, entry.id)
+					for &variant, v in entry.variants {
+						m := installed.model
+						shown := m != nil && m.aircraft == entry.id && m.variant == variant.id
+						mu.push_id(ctx, variant.id)
+						if .SUBMIT in mu.button(ctx, fmt.tprintf("%s (selected, reload)", variant.name) if shown else variant.name) { installed.wanted = {i, v, true} }
+						mu.pop_id(ctx)
+					}
+					mu.pop_id(ctx)
 				}
-				mu.text(ctx, "Flying them is not supported yet. The files are read again when this panel is opened.")
+				if installed.error != "" { mu.text(ctx, installed.error) }
+				mu.text(ctx, "They are parked at the start position (R), as flying is not supported yet. The files are read again when this panel is opened.")
 			}
 		}
 		if sim.has_aircraft { flight_sections(ui, sim, ground, view) }

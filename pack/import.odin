@@ -7,6 +7,7 @@ import "core:mem"
 import "core:mem/virtual"
 import "core:os"
 import "core:strings"
+import "../gltf"
 
 /*
 Imports the models of a glTF file into a pack, with their materials. Generates mesh LODs and block-compressed textures with mipmaps.
@@ -27,8 +28,14 @@ add_gltf :: proc(b: ^Builder, path: string, tags := "", options := IMPORT_NORMAL
 	return nil
 }
 
-// Describes why the file was rejected, or nil.
-Problem :: union { string }
+Problem :: gltf.Problem
+
+@(private) Piece        :: gltf.Piece
+@(private) Corner       :: gltf.Corner
+@(private) Image        :: gltf.Image
+@(private) Source_Model :: gltf.Model
+
+#assert(MAX_TEXTURE == gltf.MAX_IMAGE)
 
 Import_Options :: struct {
 	details:       [3]Detail,
@@ -71,8 +78,8 @@ IMPORT_NORMAL :: Import_Options{
 
 @(private="file")
 _add_gltf :: proc(b: ^Builder, path, tags: string, options: Import_Options) -> (problem: Problem) {
-	source := _gltf_open(path) or_return
-	models := _gltf_models(source) or_return
+	source := gltf.open(path) or_return
+	models := gltf.read_models(source) or_return
 	if len(options.nodes) > 0 {
 		kept := make([]Source_Model, len(options.nodes))
 		search: for name, i in options.nodes {
@@ -148,7 +155,7 @@ _assemble :: proc(models: []Source_Model, options: Import_Options) -> (result: [
 }
 
 @(private="file")
-_surface_of :: proc(m: Gltf_Material, options: Import_Options) -> Surface {
+_surface_of :: proc(m: gltf.Material, options: Import_Options) -> Surface {
 	has_alpha := m.alphaMode == "MASK" || m.alphaMode == "BLEND"
 	switch {
 	case has_alpha && options.foliage:                          return .Foliage
@@ -160,7 +167,7 @@ _surface_of :: proc(m: Gltf_Material, options: Import_Options) -> Surface {
 }
 
 @(private="file")
-_add_gltf_material :: proc(b: ^Builder, source: Gltf_Source, index: int, notice: string, options: Import_Options) -> (id: u32, problem: Problem) {
+_add_gltf_material :: proc(b: ^Builder, source: gltf.Source, index: int, notice: string, options: Import_Options) -> (id: u32, problem: Problem) {
 	from := source.materials[index]
 	name := from.name if from.name != "" else fmt.aprintf("material %d", index + 1)
 	// Generic material names such as "Material" or "Leaves" are common, so collisions are renamed.
@@ -175,11 +182,11 @@ _add_gltf_material :: proc(b: ^Builder, source: Gltf_Source, index: int, notice:
 	most      := options.leaves_pixels if surface == .Foliage else options.pixels
 	color := Image{4, make([][4]f32, 16)} // white, for untextured materials
 	for &p in color.pixels { p = 1 }
-	if texture, has_image := from.pbrMetallicRoughness.baseColorTexture.?; has_image { color = _gltf_image(source, texture) or_return }
+	if texture, has_image := from.pbrMetallicRoughness.baseColorTexture.?; has_image { color = gltf.read_image(source, texture) or_return }
 	if has_alpha && options.opacity != "" {
 		bytes, read_err := os.read_entire_file(options.opacity, context.allocator)
 		if read_err != nil { return 0, fmt.aprintf("cannot read %s: %v", options.opacity, read_err) }
-		opacity := _image_decode(bytes, options.opacity) or_return
+		opacity := gltf.image_decode(bytes, options.opacity) or_return
 		if opacity.size != color.size { return 0, fmt.aprintf("the size of the opacity map %s differs from the texture", options.opacity) }
 		for &p, i in color.pixels { p.a = opacity.pixels[i].r }
 	}
@@ -203,7 +210,7 @@ _add_gltf_material :: proc(b: ^Builder, source: Gltf_Source, index: int, notice:
 	// Leaves are shaded with the smoothed normals of the crown, where normal maps would only add noise.
 	normal: Image
 	if bumps, has_bumps := from.normalTexture.?; has_bumps && surface != .Foliage {
-		normal = _gltf_image(source, bumps) or_return
+		normal = gltf.read_image(source, bumps) or_return
 		for &p in normal.pixels { p = p * 2 - 1 }
 		normal = _resize(normal, options.pixels)
 		material.normal = _add_texture(b, fmt.aprintf("%s normal", name), notice, _encode(normal, .BC5), .BC5, normal.size) or_return
@@ -219,7 +226,7 @@ Occlusion, roughness and metalness. Constant values are stored in the material i
 texture either.
 */
 @(private="file")
-_add_orm :: proc(b: ^Builder, source: Gltf_Source, from: Gltf_Material, surface: Surface, normal: Image, name, notice: string, options: Import_Options, material: ^Material) -> (problem: Problem) {
+_add_orm :: proc(b: ^Builder, source: gltf.Source, from: gltf.Material, surface: Surface, normal: Image, name, notice: string, options: Import_Options, material: ^Material) -> (problem: Problem) {
 	pbr := from.pbrMetallicRoughness
 	if _, is_legacy := from.extensions.KHR_materials_pbrSpecularGlossiness.?; is_legacy {
 		material.average_orm = DEFAULT_ORM
@@ -234,12 +241,12 @@ _add_orm :: proc(b: ^Builder, source: Gltf_Source, from: Gltf_Material, surface:
 	if !has_rough && !has_open { return nil }
 	orm: Image
 	if has_rough {
-		orm = _gltf_image(source, rough) or_return
+		orm = gltf.read_image(source, rough) or_return
 		if !has_open && !options.packed_occlusion { for &p in orm.pixels { p.r = 1 } } // the red channel is undefined
 		orm = _resize(orm, options.pixels)
 	}
 	if has_open && (!has_rough || open.index != rough.index) {
-		occlusion := _resize(_gltf_image(source, open.texture) or_return, options.pixels)
+		occlusion := _resize(gltf.read_image(source, open.texture) or_return, options.pixels)
 		if !has_rough {
 			orm = occlusion
 			for &p in orm.pixels { p.g, p.b = 1, 1 }
@@ -468,8 +475,8 @@ _encode_tested :: proc(image: Image, cut: f32) -> []u8 {
 }
 
 @(private="file")
-_model_make :: proc(model: Source_Model, source: Gltf_Source, materials: map[int]u32, options: Import_Options) -> []u8 {
-	is_leaves :: proc(source: Gltf_Source, options: Import_Options, p: Piece) -> bool { return _surface_of(source.materials[p.material], options) == .Foliage }
+_model_make :: proc(model: Source_Model, source: gltf.Source, materials: map[int]u32, options: Import_Options) -> []u8 {
+	is_leaves :: proc(source: gltf.Source, options: Import_Options, p: Piece) -> bool { return _surface_of(source.materials[p.material], options) == .Foliage }
 	// The triangle budget is distributed by surface area, separately for solid and foliage parts. The original triangle count is not a useful
 	// weight.
 	total: [2]f32
@@ -579,7 +586,7 @@ _model_make :: proc(model: Source_Model, source: Gltf_Source, materials: map[int
 	return _model_bytes(header, vertices[:], indices[:], versions[:], parts[:], nil, nil, context.allocator)
 }
 
-@(private)
+// To 16-bit unorm.
 fraction :: proc(n: f32) -> u16 { return u16(clamp(n, 0, 1) * 65535 + 0.5) }
 
 // Octahedral normal encoding. Decoded by `unfold` in model.slang.

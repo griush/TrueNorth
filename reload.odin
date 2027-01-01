@@ -78,7 +78,7 @@ world_stands :: proc(world: World) -> bool {
 }
 
 // After a reload no terrain is resident. The aircraft is held in place meanwhile, to prevent it from entering terrain that hasn't loaded yet.
-@(private="file") MOST_WAITING :: 10.0 // s
+MOST_WAITING :: 10.0 // s
 
 // Simulation time step of the aircraft for this frame.
 world_time :: proc(ground: ^Ground, dt: f64) -> f64 {

@@ -99,7 +99,7 @@ Model_Constants :: struct {
 	surface:         pack.Surface,
 	orm:             u32,
 	average_orm:     [4]u8, // unorm, due to the size limit of push constants
-	_:               u32,
+	tint:            [4]u8, // sRGB, if `color` is NO_TEXTURE
 }
 
 models_create :: proc(models: ^Models, device: ^gpu.Device, loader: ^Loader) -> gpu.Error {

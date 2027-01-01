@@ -9,6 +9,7 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:testing"
+import "../gltf"
 
 @(private="file") PATH :: #directory + "../data/packs/default.pack"
 
@@ -481,5 +482,5 @@ test_default_material :: proc(t: ^testing.T) {
 	testing.expect_value(t, material_err, nil)
 	testing.expect_value(t, material.surface, Surface.Opaque)
 	testing.expect_value(t, material.average_orm, DEFAULT_ORM)
-	testing.expect(t, linalg.distance(material.average, [3]f32{DEFAULT_GREY, DEFAULT_GREY, DEFAULT_GREY}) < 1e-4)
+	testing.expect(t, linalg.distance(material.average, [3]f32{gltf.DEFAULT_GREY, gltf.DEFAULT_GREY, gltf.DEFAULT_GREY}) < 1e-4)
 }

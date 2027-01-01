@@ -30,9 +30,11 @@ struct Model_Constants {
 	uint             surface;
 	uint             orm;         // see `orm_at`
 	uint             average_orm; // 8 bits each
+	uint             tint;        // sRGB, 8 bits each, replaces the color texture if there is none
 
 	float3 average() { return float3(average_orm & 255, average_orm >> 8 & 255, average_orm >> 16 & 255) / 255; }
 };
+static const uint NO_TEXTURE = 0xFFFFFFFF;
 static const uint FOLIAGE = 1; // as in pack.odin
 
 [[vk::push_constant]] ConstantBuffer<Model_Constants> constants;
@@ -59,10 +61,15 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	return output;
 }
 
-[shader("fragment")]
-float4 fragment_main(Varyings input) : SV_Target {
+float4 color_at(float2 uv) {
+	if (constants.color != NO_TEXTURE) return sample_texture(constants.color, Sampler.Sharp_Repeat, uv);
+	float4 c = float4(constants.tint & 255, constants.tint >> 8 & 255, constants.tint >> 16 & 255, constants.tint >> 24) / 255;
+	return float4(select(c.rgb <= 0.04045, c.rgb / 12.92, pow((c.rgb + 0.055) / 1.055, 2.4)), c.a);
+}
+
+float4 model_light(Varyings input) {
 	Frame_Constants *f = constants.frame;
-	float4 color = sample_texture(constants.color, Sampler.Sharp_Repeat, input.uv);
+	float4 color = color_at(input.uv);
 	bool leaves = constants.surface == FOLIAGE;
 	if (constants.cut > 0) {
 		// Alpha test with an edge width of one pixel and dithering, resolved by TAA.
@@ -80,6 +87,20 @@ float4 fragment_main(Varyings input) : SV_Target {
 	Surface surface = { color.rgb, normal, max(orm.y, 0.05), 1, orm.z, orm.x };
 	return stored(f, tree_light(f, light, surface, input.relative, input.open));
 }
+
+[shader("fragment")]
+float4 fragment_main(Varyings input) : SV_Target { return model_light(input); }
+
+// The offset of -2 marks the aircraft, see `surface_light`.
+[shader("fragment")]
+float4 aircraft_fragment(Varyings input) : SV_Target { return model_light(input) - float4(0, 0, 0, 2); }
+
+// Depth only, for the shadow of the aircraft.
+[shader("vertex")]
+float4 aircraft_depth_vertex(uint index : SV_VulkanVertexID) : SV_Position { return vertex_main(index).position; }
+
+[shader("fragment")]
+void aircraft_depth_fragment() {}
 
 // Thin glass: the texture is the tint, and its alpha the opacity. Reflections are added on top, and hide the background according to Fresnel.
 [shader("fragment")]

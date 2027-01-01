@@ -69,9 +69,9 @@ errors_name_the_problem :: proc(t: ^testing.T) {
 
 @(test)
 paths_stay_inside :: proc(t: ^testing.T) {
-	for path in ([]string{"a.lua", "ng/a.lua", "a..b.lua"}) { testing.expect(t, path_allowed(path), path) }
+	for path in ([]string{"a.lua", "ng/a.lua", "a..b.lua"}) { testing.expect(t, path_allowed(path, ".lua"), path) }
 	for path in ([]string{"", "a.txt", "/a.lua", "../a.lua", "a/../b.lua", "./a.lua", "a//b.lua", "C:/a.lua", "a\\b.lua", "a\x00.lua"}) {
-		testing.expect(t, !path_allowed(path), path)
+		testing.expect(t, !path_allowed(path, ".lua"), path)
 	}
 }
 
@@ -89,4 +89,29 @@ scripts_are_confined :: proc(t: ^testing.T) {
 	fails(t, "while true do pcall(function() while true do end end) end", "takes too long")
 	fails(t, "return ('x'):rep(1000000000)", "not enough memory")
 	fails(t, "local t = {} for i = 1, 1e9 do t[i] = ('x'):rep(100000) .. i end", "not enough memory")
+}
+
+@(test)
+exterior_has_a_model :: proc(t: ^testing.T) {
+	FOLDER :: "build/test_exterior"
+	defer os.remove_all(FOLDER)
+	os.make_directory_all(FOLDER)
+	_ = os.write_entire_file(FOLDER + "/a.glb", "")
+	read :: proc(text: string) -> (Exterior, string) {
+		_ = os.write_entire_file(FOLDER + "/exterior.lua", text)
+		return exterior_read(FOLDER, "exterior.lua", context.temp_allocator)
+	}
+	exterior, error := read("return { model = 'a.glb' }")
+	testing.expect_value(t, error, "")
+	testing.expect_value(t, exterior.model, "a.glb")
+	for c in ([][2]string{
+		{"", "exterior.lua: must return a table"},
+		{"return {}", "model is missing"},
+		{"return { model = 'b.glb' }", "b.glb not found"},
+		{"return { model = '../a.glb' }", "inside the aircraft directory"},
+		{"return { model = 'a.glb', modle = 1 }", "modle is not a known field"},
+	}) {
+		_, error = read(c[0])
+		testing.expectf(t, strings.contains(error, c[1]), "got error %q, expected %q", error, c[1])
+	}
 }

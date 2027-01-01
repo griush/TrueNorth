@@ -65,11 +65,8 @@ aircraft_read :: proc(folder: string, allocator := context.allocator) -> (aircra
 entry_read :: proc(aircraft: ^Aircraft, text: []u8, allocator := context.allocator) -> (error: string) {
 	script: Script
 	defer script_destroy(&script)
-	if !script_create(&script) { return fmt.aprint("Out of memory", allocator = allocator) }
-	if error = script_run(&script, ENTRY, text, allocator); error != "" { return }
-
+	if error = script_open(&script, ENTRY, text, allocator); error != "" { return }
 	L := script.state
-	if lua.type(L, -1) != .TABLE { return fmt.aprintf("%s: must return a table with the aircraft", ENTRY, allocator = allocator) }
 	// Checked first, as the other fields depend on it.
 	lua.getfield(L, -1, "api")
 	if !lua.isinteger(L, -1) { return fmt.aprintf("%s: api must be the version of the interface, currently %d", ENTRY, API, allocator = allocator) }
@@ -124,7 +121,7 @@ fields_read :: proc(L: ^lua.State, folder, prefix: string, variant: ^Variant, al
 		for part_name, part in PART_NAMES {
 			if key != part_name { continue }
 			if !ok { return fmt.aprintf("%s: %s%s must be the path of a file", ENTRY, prefix, key, allocator = allocator) }
-			if !path_allowed(value) {
+			if !path_allowed(value, ".lua") {
 				return fmt.aprintf("%s: %s%s is %q, but must be a .lua file inside the aircraft directory, with / as the separator", ENTRY, prefix, key, value, allocator = allocator)
 			}
 			if !os.is_file(fmt.tprintf("%s/%s", folder, value)) { return fmt.aprintf("%s: %s%s: %s not found", ENTRY, prefix, key, value, allocator = allocator) }
@@ -138,8 +135,8 @@ fields_read :: proc(L: ^lua.State, folder, prefix: string, variant: ^Variant, al
 
 // Relative paths without "..", which also rules out drive letters and backslashes, as they only work on Windows.
 @(private)
-path_allowed :: proc(path: string) -> bool {
-	if !strings.has_suffix(path, ".lua") || strings.contains_any(path, "\\:\x00") { return false }
+path_allowed :: proc(path, extension: string) -> bool {
+	if !strings.has_suffix(path, extension) || strings.contains_any(path, "\\:\x00") { return false }
 	rest := path
 	for part in strings.split_iterator(&rest, "/") {
 		if part == "" || part == "." || part == ".." { return false }

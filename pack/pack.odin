@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:compress/deflate"
 import "core:mem"
 import "core:os"
+import "../gltf"
 import "../source"
 
 /*
@@ -103,7 +104,7 @@ Material :: struct #packed {
 }
 
 // Of materials without roughness data, such as those of older versions.
-DEFAULT_ORM   :: [3]f32{1, 0.7, 0}
+DEFAULT_ORM   :: gltf.DEFAULT_ORM
 DEFAULT_GLASS :: [3]f32{1, 0.05, 0}
 
 // How the alpha channel and the light are handled.

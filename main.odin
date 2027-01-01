@@ -217,7 +217,10 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 	wake := new(flight.Wake) // exceeds the stack
 	defer free(wake)
 	installed: Installed_Aircraft
-	defer installed_aircraft_destroy(&installed)
+	defer {
+		gpu.device_wait_idle(device)
+		installed_aircraft_destroy(&installed, device)
+	}
 
 	panels: bit_set[Panel] // visible panels
 	performance: Performance
@@ -237,6 +240,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 	chase_look: [2]f64 // radians, right and up
 	last_start: int
 	free_camera := false // always the case without an aircraft
+	placing_camera := 0.0 // s, remaining time during which the free camera follows the ground below the start position, as coarse terrain can be much higher
 	title_age: f64
 	last_tick := time.tick_now()
 
@@ -268,9 +272,9 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		asset_manager_update(&manager, world, editor, controls) or_return
 		if terrain_generator_update(maker) { world_reload_ground(world) or_return }
 
-		installed_aircraft_update(&installed, .Aircraft in panels)
+		if installed_aircraft_update(&installed, .Aircraft in panels, device) { simulation_restart(&sim) }
 		_ = debug_ui.begin(ui, window)
-		if .Aircraft    in panels { aircraft_panel(ui, &sim, &ground, &force_view, installed) }
+		if .Aircraft    in panels { aircraft_panel(ui, &sim, &ground, &force_view, &installed) }
 		if .World       in panels { world_panel(ui, &sim, &ground, weather_view, &road_view, &building_view, &clock, maker) }
 		if .Performance in panels { performance_panel(ui, performance) }
 		if .Controls    in panels { controls_panel(ui, controls) }
@@ -311,16 +315,23 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 				camera_chase(&camera, &chase_direction, plane, chase_look, 0)
 				free_camera     = free_camera && sim.stopped // the free camera only persists while the aircraft is frozen
 			} else {
-				camera_place(&camera, &ground, sim.start)
+				placing_camera = MOST_WAITING
 			}
 		}
 
+		if placing_camera > 0 {
+			camera_place(&camera, &ground, sim.start, installed.model != nil)
+			placing_camera -= dt
+			if placing_camera < MOST_WAITING - 1 && ground.loading == 0 { placing_camera = 0 } // requests are only issued after the first traversal
+		}
 		if free_camera {
+			before := camera
 			// Clicks on a panel must not capture the mouse.
 			clicking_panel := !window.mouse_captured && debug_ui.wants_mouse(ui) && platform.mouse_down(window, .Right)
 			if !typing && !clicking_panel {
 				camera_fly(&camera, window, earth.height(camera.position) - ground_height(&ground, camera.position), dt)
 			}
+			if camera != before { placing_camera = 0 }
 		} else {
 			camera_turn(&chase_look, {input.value(controls, Action.Look_X), input.value(controls, Action.Look_Y)}, dt)
 			if input.pressed(controls, Action.Look_Reset) { chase_look = 0 }
@@ -360,8 +371,8 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		scene_draw(&scene, &ground, frame, {
 			hour              = clock_hour(&clock, math.to_degrees(here.latitude), math.to_degrees(here.longitude), sim.time),
 			camera            = camera,
-			plane_position    = plane_origin(sim.model, plane),
-			plane_orientation = plane.orientation,
+			plane             = installed.model,
+			plane_pose        = aircraft_parked(installed.model, &ground, sim.start) if installed.model != nil else {rotation = 1},
 			time              = sim.time,
 			graphics          = graphics,
 			models            = &models,

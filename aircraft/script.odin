@@ -53,6 +53,14 @@ script_destroy :: proc(script: ^Script) {
 	script^ = {}
 }
 
+// Creates the script, runs it, and leaves the table that it returns on the stack. Free it with `script_destroy`, even if this fails.
+script_open :: proc(script: ^Script, name: string, text: []u8, allocator := context.allocator) -> (error: string) {
+	if !script_create(script) { return fmt.aprint("Out of memory", allocator = allocator) }
+	if error = script_run(script, name, text, allocator); error != "" { return }
+	if lua.type(script.state, -1) != .TABLE { return fmt.aprintf("%s: must return a table", name, allocator = allocator) }
+	return ""
+}
+
 /*
 Runs a file, and leaves its result on the stack. `name` is the one in error messages. Afterwards the memory is no longer limited, as reading the result
 happens outside of protected mode, where a failed allocation would abort the process.

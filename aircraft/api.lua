@@ -8,15 +8,15 @@
 -- The files are executed once, when the aircraft is read. The functions of string, table, math and utf8 are available, and most basic ones, but no files,
 -- modules or metatables. print writes to the terminal.
 
--- The files that describe an aircraft. All are .lua files, with paths relative to the directory of the aircraft. Only aircraft.lua is read for now, so
--- their contents are not defined yet, but those listed must exist.
+-- The files that describe an aircraft. All are .lua files. All paths, in any file, are relative to the directory of the aircraft. Only aircraft.lua and
+-- the exterior are read for now, so the contents of the others are not defined yet, but those listed must exist.
 ---@class Files
 ---@field airframe? string wings, fuselage and landing gear
 ---@field mass? string mass and balance
 ---@field engine? string engine and propeller
 ---@field controls? string input actions
 ---@field systems? string electrical system, fuel and others
----@field exterior? string exterior model and its moving parts
+---@field exterior? string exterior model, see Exterior
 ---@field interior? string cockpit model and its switches
 
 -- A variant has all files of the aircraft, except for those that it replaces.
@@ -39,3 +39,16 @@
 ---@field api integer version of this interface, 1
 ---@field name string name of the family, such as "Diamond DA40"
 ---@field variants table<string, Variant> at least one. The keys identify them, and should not change.
+
+-- The table that the exterior file returns:
+--
+--     ---@type Exterior
+--     local exterior = {
+--         model = "exterior.glb",
+--     }
+--     return exterior
+--
+-- In Blender, the nose points to +Y, up is +Z, and the units are meters. Export with "+Y Up" and "Apply Modifiers". Textures are not supported yet, only
+-- the color, roughness and metalness of the materials.
+---@class Exterior
+---@field model string path of the .glb file
