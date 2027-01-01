@@ -9,12 +9,12 @@
 -- modules or metatables. print writes to the terminal.
 
 -- The files that describe an aircraft. All are .lua files. All paths, in any file, are relative to the directory of the aircraft. Only aircraft.lua,
--- the exterior, the airframe, the mass and the engine are read for now, so the contents of the others are not defined yet, but those listed must exist.
+-- the exterior, the airframe, the mass, the engine and the controls are read for now, so the contents of the others are not defined yet, but those listed must exist.
 ---@class Files
 ---@field airframe? string wings, fuselage and landing gear, see Airframe. Requires mass.
 ---@field mass? string mass and balance, see Mass_And_Balance
 ---@field engine? string engine, see Engine. Gliders have none.
----@field controls? string input actions
+---@field controls? string controls other than those that all aircraft have, see Controls
 ---@field systems? string electrical system, fuel and others
 ---@field exterior? string exterior model, see Exterior
 ---@field interior? string cockpit model and its switches
@@ -60,14 +60,16 @@
 ---@field model string path of the .glb file
 ---@field moving? table<string, Moving> parts that move. The keys are the names of the objects in Blender.
 
--- An object that turns around its origin, which must be on the hinge or axle. It moves with exactly one of surface, wheel, steering and propeller. Children
+-- An object that turns around its origin, which must be on the hinge or axle. It moves with exactly one of surface, wheel, steering, propeller and control. Children
 -- move along with their parent, such as a nose wheel with its fork.
 ---@class Moving
 ---@field surface? string name of a surface in the airframe, which defines how far it turns
 ---@field wheel? string name of a wheel in the airframe, to roll with it
 ---@field steering? string name of a wheel in the airframe, to turn left and right with it, such as its fork
 ---@field propeller? boolean turns with the propeller, such as its blades and spinner
----@field axis "x"|"y"|"z"|"-x"|"-y"|"-z" the local axis of the object along the hinge. It must point to the right for wings and wheels, up for a rudder and steering, and forward for a propeller. If it is opposite, add the minus.
+---@field control? string name of a control in the controls file, such as a door
+---@field angle? number degrees that it turns with the control at 1. Required with it. Seen with the axis pointing at you, positive is counterclockwise.
+---@field axis "x"|"y"|"z"|"-x"|"-y"|"-z" the local axis of the object along the hinge. It must point to the right for wings and wheels, up for a rudder and steering, and forward for a propeller. If it is opposite, add the minus. Any for a control.
 ---@field side? "left"|"right" required if both sides move differently, such as ailerons and mirrored wheels
 ---@field blurred? boolean for blades: when they turn fast, they are drawn as a transparent disc. Not for the spinner, so it must be another object.
 
@@ -184,3 +186,28 @@
 ---@field pitch number m, how far it would advance per revolution without slip. Low is better for the climb, and high for the cruise.
 ---@field blade_chord number m, the largest
 ---@field inertia number kg m², including the rotating parts of the engine
+
+-- The table that the controls file returns. All aircraft have pitch, roll, yaw, throttle, trim, brakes and flaps, so that the same settings of a joystick
+-- work in all of them. This file adds others:
+--
+--     ---@type Controls
+--     local controls = {
+--         flaps = { 0, 0.5, 1 },
+--         controls = {
+--             door = { time = 2, keys = "L" },
+--             cabin_heat = { kind = "lever", keys = "Page_Up - Page_Down rate 0.5" },
+--         },
+--     }
+--     return controls
+--
+-- Pilots can bind them to any device in the Controls panel (F4), and save that for this aircraft. For now, controls only move objects of the exterior.
+---@class Controls
+---@field flaps? number[] positions of the flaps lever in ascending order, as a fraction of the full deflection. Thirds by default.
+---@field controls? table<string, Control> up to 64. The names have only letters, digits and _, and should not change, as the settings of pilots refer to them.
+
+-- It has a value from 0 to 1.
+---@class Control
+---@field kind? "switch"|"button"|"lever" a switch goes to the other end each time it is pressed, which is the default. A button returns when released. A lever stays anywhere.
+---@field time? number s, to move from one end to the other. At once by default.
+---@field start? number initial value. 0 by default.
+---@field keys? string default keys, until the pilot saves others. For a lever, two keys for up and down, and the change per second.

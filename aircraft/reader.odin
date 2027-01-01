@@ -189,6 +189,18 @@ names :: proc(r: ^Reader, most: int) -> []string {
 @(private)
 count :: proc(r: ^Reader) -> int { return int(lua.rawlen(r.script.state, -1)) if r.error == "" else 0 }
 
+// A number in the list that is the current table, from 1.
+@(private)
+element :: proc(r: ^Reader, i: int, low, high: f64) -> (value: f64) {
+	if r.error != "" { return 0 }
+	L := r.script.state
+	lua.rawgeti(L, -1, lua.Integer(i))
+	defer lua.pop(L, 1)
+	ok: bool
+	if value, ok = number(L, -1, {low = low, high = high}); !ok { fail(r, fmt.tprint(i), "must be a number from %v to %v", low, high) }
+	return
+}
+
 @(private="file")
 number :: proc(L: ^lua.State, index: c.int, field: Field) -> (value: f64, ok: bool) {
 	if lua.type(L, index) != .NUMBER { return 0, false } // also excludes texts that look like numbers

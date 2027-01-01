@@ -1,9 +1,11 @@
 package truenorth
 
+import "aircraft"
+import "base:runtime"
 import "core:fmt"
 import "core:log"
-import "core:math"
 import "core:os"
+import "core:reflect"
 import "core:strings"
 import "flight"
 import "folders"
@@ -52,77 +54,94 @@ ACTION_KINDS := [Action]input.Kind{
 
 FLIGHT_ACTIONS :: bit_set[Action]{.Pitch, .Roll, .Yaw, .Throttle, .Trim, .Brake, .Brake_Left, .Brake_Right, .Flaps_Down, .Flaps_Up}
 
+// Where bindings come from. Later ones replace those of the same device.
+Bindings_Source :: enum {
+	Defaults, // keyboard.ini, data/devices, and the keys of the controls of the aircraft
+	Saved,    // by the user, for all aircraft
+	Aircraft, // by the user, for this one
+}
+
 controls_create :: proc() -> ^input.State {
 	controls := input.create(ACTION_KINDS)
-
-	// Default profiles are loaded first, so that user profiles override them.
-	controls_load(controls, "keyboard.ini", KEYBOARD)
-	if folder, ok := folders.data(); ok { controls_load_folder(controls, fmt.tprintf("%s/devices", folder), keyboard = false) }
-	if folder, ok := devices_folder(); ok { controls_load_folder(controls, folder, keyboard = true) }
+	_ = controls_reload(controls, nil)
 	return controls
 }
 
-// Applies changes of data/devices. Unsaved changes to the bindings of joysticks and gamepads are discarded, but not those of the keyboard.
-controls_reload_devices :: proc(controls: ^input.State) {
+// Call when another aircraft is selected, as it has other controls and bindings. Unsaved changes are discarded. `error` is for the author of the aircraft.
+controls_open :: proc(controls: ^input.State, plane: ^Aircraft_Model) -> (error: string) {
+	KINDS := [aircraft.Control_Kind]input.Kind{.Switch = .Button, .Button = .Button, .Lever = .Lever}
+	extra := make([]input.Extra, len(plane.controls.list), context.temp_allocator)
+	for control, i in plane.controls.list { extra[i] = {control.name, KINDS[control.kind]} }
+	input.set_extra(controls, extra)
+	for control, i in plane.controls.list { if control.kind == .Lever { input.set_extra_lever(controls, i, control.start) } }
+	return controls_reload(controls, plane)
+}
+
+/*
+Reads the bindings again, of all devices or only the one with this `id`. Unsaved changes are discarded, but not those of the keyboard if it is excluded.
+Without an aircraft, `plane` is nil.
+*/
+@(require_results)
+controls_reload :: proc(
+	controls: ^input.State, plane: ^Aircraft_Model, sources := ~bit_set[Bindings_Source]{}, id: Maybe(input.Device_Id) = nil, keyboard := true,
+) -> (error: string) {
+	wanted :: proc(device: input.Device_Id, id: Maybe(input.Device_Id), keyboard: bool) -> bool {
+		if only, has := id.?; has && only != device { return false }
+		return keyboard || device != {}
+	}
+	load_folder :: proc(controls: ^input.State, folder: string, id: Maybe(input.Device_Id), keyboard: bool) {
+		files, err := os.read_all_directory_by_path(folder, context.temp_allocator)
+		if err != nil { return } // the directory is optional
+		for file in files {
+			if !strings.has_suffix(file.name, ".ini") { continue }
+			data, read_err := os.read_entire_file(file.fullpath, context.temp_allocator)
+			if read_err != nil {
+				log.errorf("Cannot read %s: %v", file.fullpath, read_err)
+				continue
+			}
+			if wanted(input.profile_id(string(data)), id, keyboard) { load(controls, file.fullpath, string(data)) }
+		}
+	}
+	load :: proc(controls: ^input.State, name, text: string) {
+		// The aircraft may no longer have some of its controls.
+		if error := input.profile_add(controls, text, skip_unknown = true); error != "" { log.errorf("%s: %s", name, error) }
+	}
+
 	input.listen_cancel(controls)
 	for &profile, i in controls.profiles {
-		if profile.ids[0] == {} { continue }
+		if !wanted(profile.ids[0], id, keyboard) { continue }
 		clear(&profile.bindings) // the file may have been removed
 		input.profile_changed(controls, i)
 	}
-	if folder, ok := folders.data(); ok { controls_load_folder(controls, fmt.tprintf("%s/devices", folder), keyboard = false) }
-	if folder, ok := devices_folder(); ok { controls_load_folder(controls, folder, keyboard = false) }
-}
-
-// The directory is optional. Without `keyboard`, profiles of the keyboard are skipped.
-@(private="file")
-controls_load_folder :: proc(controls: ^input.State, folder: string, keyboard: bool) {
-	files, err := os.read_all_directory_by_path(folder, context.temp_allocator)
-	if err != nil { return }
-	for file in files {
-		if !strings.has_suffix(file.name, ".ini") { continue }
-		data, read_err := os.read_entire_file(file.fullpath, context.temp_allocator)
-		if read_err != nil {
-			log.errorf("Cannot read %s: %v", file.fullpath, read_err)
-			continue
+	if .Defaults in sources {
+		if wanted({}, id, keyboard) { load(controls, "keyboard.ini", KEYBOARD) }
+		if folder, ok := folders.data(); ok { load_folder(controls, fmt.tprintf("%s/devices", folder), id, keyboard = false) }
+	}
+	folder, ok := devices_folder(nil)
+	if ok && .Saved in sources { load_folder(controls, folder, id, keyboard) }
+	if plane == nil { return "" }
+	if .Defaults in sources && wanted({}, id, keyboard) {
+		for control in plane.controls.list {
+			if control.keys == "" { continue }
+			if problem := input.bind_text(controls, {}, control.name, control.keys); problem != "" {
+				error = fmt.tprintf("The keys of the control %s are wrong: %s", control.name, problem)
+			}
 		}
-		if !keyboard && input.profile_id(string(data)) == {} { continue }
-		controls_load(controls, file.fullpath, string(data))
 	}
+	folder, ok = devices_folder(plane)
+	if ok && .Aircraft in sources { load_folder(controls, folder, id, keyboard) }
+	return
 }
 
-@(private="file")
-controls_load :: proc(controls: ^input.State, name, text: string) {
-	if error := input.profile_add(controls, text); error != "" { log.errorf("%s: %s", name, error) }
-}
-
-// Restores the default bindings, without saving. No effect for devices without a default profile.
-controls_reset :: proc(controls: ^input.State, profile: input.Profile) {
-	id := profile.ids[0]
-	if id == {} {
-		controls_load(controls, "keyboard.ini", KEYBOARD)
-		return
-	}
-	folder, found := folders.data()
-	if !found { return }
-	files, _ := os.read_all_directory_by_path(fmt.tprintf("%s/devices", folder), context.temp_allocator)
-	for file in files {
-		if !strings.has_suffix(file.name, ".ini") { continue }
-		data, err := os.read_entire_file(file.fullpath, context.temp_allocator)
-		if err == nil && input.profile_id(string(data)) == id { controls_load(controls, file.name, string(data)) }
-	}
-}
-
-controls_save :: proc(controls: ^input.State, profile: input.Profile) -> (ok: bool) {
-	folder := devices_folder() or_return
+// With `plane`, only for that aircraft, and with its own controls. Otherwise for all of them.
+controls_save :: proc(controls: ^input.State, profile: input.Profile, plane: ^Aircraft_Model) -> (ok: bool) {
+	folder := devices_folder(plane) or_return
 	if err := os.make_directory_all(folder); err != nil && err != .Exist {
 		log.errorf("Cannot create %s: %v", folder, err)
 		return false
 	}
-	id   := profile.ids[0]
-	name := "keyboard" if id == {} else fmt.tprintf("%04x-%04x", id.maker, id.product)
-	path := fmt.tprintf("%s/%s.ini", folder, name)
-	if err := os.write_entire_file(path, input.profile_text(controls, profile, context.temp_allocator)); err != nil {
+	path := controls_file(profile, plane) or_return
+	if err := os.write_entire_file(path, input.profile_text(controls, profile, context.temp_allocator, extra = plane != nil)); err != nil {
 		log.errorf("Cannot write %s: %v", path, err)
 		return false
 	}
@@ -130,18 +149,68 @@ controls_save :: proc(controls: ^input.State, profile: input.Profile) -> (ok: bo
 	return true
 }
 
-// User profiles.
-@(private="file")
-devices_folder :: proc() -> (folder: string, ok: bool) {
-	folder = folders.settings() or_return
-	return fmt.tprintf("%s/devices", folder), true
+// Of these bindings, which may not have been saved yet.
+controls_file :: proc(profile: input.Profile, plane: ^Aircraft_Model) -> (path: string, ok: bool) {
+	folder := devices_folder(plane) or_return
+	id     := profile.ids[0]
+	name   := "keyboard" if id == {} else fmt.tprintf("%04x-%04x", id.maker, id.product)
+	return fmt.tprintf("%s/%s.ini", folder, name), true
 }
 
-flight_controls :: proc(controls: ^input.State, last: flight.Controls) -> flight.Controls {
-	FLAPS_STEPS :: 3
-	flaps := math.round(last.flaps * FLAPS_STEPS)
-	if input.pressed(controls, Action.Flaps_Down) { flaps += 1 }
-	if input.pressed(controls, Action.Flaps_Up)   { flaps -= 1 }
+// Deletes the bindings saved for this aircraft, so that the device has those for all aircraft again.
+controls_forget :: proc(controls: ^input.State, profile: input.Profile, plane: ^Aircraft_Model) {
+	path, ok := controls_file(profile, plane)
+	if !ok { return }
+	if err := os.remove(path); err != nil {
+		log.errorf("Cannot delete %s: %v", path, err)
+		return
+	}
+	_ = controls_reload(controls, plane, id = profile.ids[0])
+}
+
+// Bindings saved by the user, for one aircraft or for all.
+@(private="file")
+devices_folder :: proc(plane: ^Aircraft_Model) -> (folder: string, ok: bool) {
+	folder = folders.settings() or_return
+	return fmt.tprintf("%s/devices", folder) if plane == nil else fmt.tprintf("%s/devices/%s", folder, plane.id), true
+}
+
+// Empty if the aircraft has no such file.
+aircraft_controls_read :: proc(plane: aircraft.Aircraft, variant: aircraft.Variant, allocator: runtime.Allocator) -> (controls: aircraft.Controls, error: string) {
+	file := variant.files[.Controls]
+	if controls, error = aircraft.controls_read(plane.folder, file, allocator); error != "" { return }
+	for control in controls.list {
+		if _, taken := reflect.enum_from_name(Action, control.name); taken {
+			return controls, fmt.tprintf("%s: controls.%s: all aircraft have this one, so it needs another name", file, control.name)
+		}
+	}
+	return
+}
+
+// Moves the controls of the aircraft. Call after `input.update`.
+aircraft_controls_update :: proc(plane: ^Aircraft_Model, controls: ^input.State, dt: f64) {
+	for control, i in plane.controls.list {
+		target := &plane.targets[i]
+		switch control.kind {
+		case .Switch: if input.extra_pressed(controls, i) { target^ = 1 - target^ }
+		case .Button: target^ = 1 if input.extra_down(controls, i) else 0
+		case .Lever:  target^ = input.extra_value(controls, i)
+		}
+		step := dt / max(control.time, dt) if dt > 0 else 0
+		plane.values[i] += clamp(target^ - plane.values[i], -step, step)
+	}
+}
+
+flight_controls :: proc(controls: ^input.State, last: flight.Controls, plane: ^Aircraft_Model) -> flight.Controls {
+	SAME :: 0.001
+	positions := plane.controls.flaps if plane != nil else aircraft.DEFAULT_FLAPS
+	flaps     := last.flaps
+	if input.pressed(controls, Action.Flaps_Down) {
+		for position in positions { if position > last.flaps + SAME { flaps = position; break } }
+	}
+	if input.pressed(controls, Action.Flaps_Up) {
+		#reverse for position in positions { if position < last.flaps - SAME { flaps = position; break } }
+	}
 
 	// Few devices have a brake for each side, so the rudder releases the opposite one. Aircraft with a caster need this to steer.
 	brake := max(input.value(controls, Action.Brake), 0)
@@ -154,6 +223,6 @@ flight_controls :: proc(controls: ^input.State, last: flight.Controls) -> flight
 		trim     = input.value(controls, Action.Trim) * 2 - 1,
 		brake_left  = max(brake * (1 - max(yaw, 0)), input.value(controls, Action.Brake_Left)),
 		brake_right = max(brake * (1 - max(-yaw, 0)), input.value(controls, Action.Brake_Right)),
-		flaps    = clamp(flaps / FLAPS_STEPS, 0, 1),
+		flaps    = flaps,
 	}
 }

@@ -1,6 +1,7 @@
 package aircraft
 
 import "core:fmt"
+import "core:math"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -115,7 +116,12 @@ exterior_has_a_model :: proc(t: ^testing.T) {
 	exterior, error = read("return { model = 'a.glb', moving = { blades = { propeller = true, axis = 'y', blurred = true } } }")
 	testing.expect_value(t, error, "")
 	if testing.expect_value(t, len(exterior.moving), 1) { testing.expect_value(t, exterior.moving[0], Moving_Part{object = "blades", with = .Propeller, axis = {0, 1, 0}, blurred = true}) }
+	exterior, error = read("return { model = 'a.glb', moving = { door = { control = 'door', axis = 'y', angle = 180 } } }")
+	testing.expect_value(t, error, "")
+	if testing.expect_value(t, len(exterior.moving), 1) { testing.expect_value(t, exterior.moving[0], Moving_Part{object = "door", with = .Control, name = "door", axis = {0, 1, 0}, angle = math.PI}) }
 	for c in ([][2]string{
+		{"return { model = 'a.glb', moving = { door = { control = 'door', axis = 'y' } } }", "moving.door.angle is missing"},
+		{"return { model = 'a.glb', moving = { fin = { surface = 'rudder', axis = 'z', angle = 5 } } }", "moving.fin.angle is only"},
 		{"", "exterior.lua: must return a table"},
 		{"return {}", "model is missing"},
 		{"return { model = 'b.glb' }", "model is b.glb, which was not found"},

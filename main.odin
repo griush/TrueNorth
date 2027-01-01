@@ -269,15 +269,15 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 
 		pack_editor_update(editor, &models, &scene)
 		world := World{device, &sim, &scene, &ground, &models, &clock, &road_view, &building_view}
-		asset_manager_update(&manager, world, editor, controls) or_return
+		asset_manager_update(&manager, world, editor, controls, installed.model) or_return
 		if terrain_generator_update(maker) { world_reload_ground(world) or_return }
 
-		installed_aircraft_update(&installed, .Aircraft in panels, device, &loader, &sim)
+		installed_aircraft_update(&installed, .Aircraft in panels, device, &loader, &sim, controls)
 		_ = debug_ui.begin(ui, window)
 		if .Aircraft    in panels { aircraft_panel(ui, &sim, &ground, &force_view, &installed) }
 		if .World       in panels { world_panel(ui, &sim, &ground, weather_view, &road_view, &building_view, &clock, maker) }
 		if .Performance in panels { performance_panel(ui, performance) }
-		if .Controls    in panels { controls_panel(ui, controls) }
+		if .Controls    in panels { controls_panel(ui, controls, installed.model) }
 		if .Graphics    in panels { graphics_panel(ui, &graphics) }
 		if .Airports    in panels { airports_panel(ui, &sim, &ground.airports) }
 		if .Models      in panels { models_panel(ui, &sim, &ground, &models, &scene.forests, editor) }
@@ -291,7 +291,8 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		no_keys: bit_set[Action]
 		if free_camera { no_keys = FLIGHT_ACTIONS }
 		if typing      { no_keys = ~{} }
-		input.update(controls, window, platform.poll_devices(), dt, no_keys)
+		input.update(controls, window, platform.poll_devices(), dt, no_keys, no_extra_keys = typing)
+		if installed.model != nil { aircraft_controls_update(installed.model, controls, dt) }
 
 		if input.pressed(controls, Action.Restart) { simulation_restart(&sim) }
 		if sim.has_aircraft && input.pressed(controls, Action.Switch_Camera) {
@@ -299,7 +300,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			platform.mouse_set_captured(window, false)
 		}
 
-		if last_start == sim.starts { sim.controls = flight_controls(controls, sim.controls) }
+		if last_start == sim.starts { sim.controls = flight_controls(controls, sim.controls, installed.model) }
 		simulation_advance(&sim, &ground, world_time(&ground, dt) when !BENCH else 0)
 		plane := simulation_blend(sim)
 

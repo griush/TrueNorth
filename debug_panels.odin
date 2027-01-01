@@ -5,6 +5,7 @@ import "astronomy"
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
+import "core:os"
 import "core:slice"
 import "core:strings"
 import "earth"
@@ -223,7 +224,7 @@ aircraft_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, v
 					mu.push_id(ctx, entry.id)
 					for &variant, v in entry.variants {
 						m := installed.model
-						shown := m != nil && m.aircraft == entry.id && m.variant == variant.id
+						shown := m != nil && m.id == entry.id && m.variant == variant.id
 						mu.push_id(ctx, variant.id)
 						if .SUBMIT in mu.button(ctx, fmt.tprintf("%s (selected, reload)", variant.name) if shown else variant.name) { installed.wanted = {i, v, true} }
 						mu.pop_id(ctx)
@@ -596,11 +597,11 @@ performance_panel :: proc(ui: ^debug_ui.State, p: Performance) {
 // ---- Controls, F4
 
 // Device state and bindings.
-controls_panel :: proc(ui: ^debug_ui.State, controls: ^input.State) {
+controls_panel :: proc(ui: ^debug_ui.State, controls: ^input.State, plane: ^Aircraft_Model) {
 	// Scope-deferred: the window ends with this block.
 	if mu.window(&ui.ctx, "Controls", {380, 20, 460, 670}, {.NO_CLOSE}) {
 		actions_section(ui, controls)
-		for slot in 0..<len(controls.slots) { device_section(ui, controls, slot) }
+		for slot in 0..<len(controls.slots) { device_section(ui, controls, slot, plane) }
 	}
 }
 
@@ -638,7 +639,7 @@ actions_section :: proc(ui: ^debug_ui.State, controls: ^input.State) {
 }
 
 @(private="file")
-device_section :: proc(ui: ^debug_ui.State, controls: ^input.State, s: int) {
+device_section :: proc(ui: ^debug_ui.State, controls: ^input.State, s: int, plane: ^Aircraft_Model) {
 	ctx  := &ui.ctx
 	slot := controls.slots[s]
 	if slot.profile < 0 { return }
@@ -648,6 +649,21 @@ device_section :: proc(ui: ^debug_ui.State, controls: ^input.State, s: int) {
 	profile := &controls.profiles[slot.profile]
 	mu.layout_row(ctx, {-1})
 	if .ACTIVE not_in mu.header(ctx, profile.name, {.EXPANDED} if s != input.KEYBOARD else {}) { return }
+	if plane == nil {
+		mu.layout_row(ctx, {110, 110})
+		if .SUBMIT in mu.button(ctx, "Save") { controls_save(controls, profile^, nil) }
+	} else {
+		saved: bool
+		if path, ok := controls_file(profile^, plane); ok { saved = os.is_file(path) }
+		mu.layout_row(ctx, {-90, -1})
+		mu.label(ctx, fmt.tprintf("Saved for %s" if saved else "Nothing saved for %s", plane.id))
+		if !saved { mu.label(ctx, "") } else if .SUBMIT in mu.button(ctx, "Delete") { controls_forget(controls, profile^, plane) }
+		mu.layout_row(ctx, {150, 130, 110})
+		if .SUBMIT in mu.button(ctx, "Save for this aircraft") { controls_save(controls, profile^, plane) }
+		if .SUBMIT in mu.button(ctx, "Save for all") { controls_save(controls, profile^, nil) }
+	}
+	if .SUBMIT in mu.button(ctx, "Defaults") { _ = controls_reload(controls, plane, {.Defaults}, profile.ids[0]) }
+	mu.layout_row(ctx, {-1})
 	if s != input.KEYBOARD {
 		debug_ui.value(ui, "Device", "%04x:%04x", slot.device.maker, slot.device.product)
 		device_state(ui, profile^, slot)
@@ -667,10 +683,6 @@ device_section :: proc(ui: ^debug_ui.State, controls: ^input.State, s: int) {
 		}
 	}
 	if removed >= 0 { input.unbind(controls, slot.profile, profile.bindings[removed].action) }
-
-	mu.layout_row(ctx, {110, 110})
-	if .SUBMIT in mu.button(ctx, "Save") { controls_save(controls, profile^) }
-	if .SUBMIT in mu.button(ctx, "Defaults") { controls_reset(controls, profile^) }
 }
 
 // Raw state of every axis, button and hat, bound or not, to identify their indices.

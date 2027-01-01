@@ -8,6 +8,7 @@ import "core:slice"
 import "core:strings"
 import "folders"
 import "forge:gpu"
+import "forge:input"
 
 /*
 Installed aircraft: each is a directory in data/aircraft with an aircraft.lua, which is its entry point. They are independent of this repository.
@@ -32,7 +33,7 @@ Installed_Entry :: struct {
 Call once per frame, not during command recording. The files are read each time the panel is opened. If the selected one can't be loaded,
 the previous one remains.
 */
-installed_aircraft_update :: proc(installed: ^Installed_Aircraft, visible: bool, device: ^gpu.Device, loader: ^Loader, sim: ^Simulation) {
+installed_aircraft_update :: proc(installed: ^Installed_Aircraft, visible: bool, device: ^gpu.Device, loader: ^Loader, sim: ^Simulation, controls: ^input.State) {
 	if visible && !installed.listed { installed_aircraft_read(installed) }
 	installed.listed = visible
 	if !installed.wanted.ok { return }
@@ -48,6 +49,7 @@ installed_aircraft_update :: proc(installed: ^Installed_Aircraft, visible: bool,
 	gpu.device_wait_idle(device)
 	aircraft_model_destroy(device, installed.model)
 	installed.model = model
+	installed.error = strings.clone(controls_open(controls, model), virtual.arena_allocator(&installed.arena))
 }
 
 // The GPU must be idle.

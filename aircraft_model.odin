@@ -19,13 +19,15 @@ Exterior of the selected aircraft, from its .glb. Vertices and shader are those 
 axes of the aircraft: x is right, y forward and z up.
 */
 Aircraft_Model :: struct {
-	aircraft, variant: string, // IDs
+	id, variant:       string,
 	parts:             []Aircraft_Part, // parents precede their children
 	vertices, indices: gpu.Buffer, // of all parts
 	radius:            f32, // m, around the origin
 	lowest:            f64, // m, relative to the origin
 	design:            flight.Design, // for the physics
 	has_design:        bool, // otherwise it is only parked
+	controls:          aircraft.Controls,
+	values, targets:   []f64, // of these controls: where they are, and where they move to
 	motion:            flight.State, // of the moving parts: surfaces, wheels and propeller. Set it before drawing.
 	path:              string, // of the .glb
 	textures:          []Aircraft_Texture,
@@ -46,6 +48,8 @@ Aircraft_Part :: struct {
 	surface:         flight.Control_Surface, // that moves it
 	side:            f64,    // of that, see `aircraft.Moving_Part`
 	wheel:           int,    // in the physics model
+	control:         int,    // in `Aircraft_Model.controls`
+	angle:           f64,    // radians, with the control at 1
 	axis:            [3]f64, // hinge
 	blurred:         bool,   // when it turns fast
 }
@@ -76,7 +80,7 @@ aircraft_model_load :: proc(device: ^gpu.Device, loader: ^Loader, plane: aircraf
 
 	model = new(Aircraft_Model)
 	allocator := virtual.arena_allocator(&model.arena)
-	model.aircraft = fmt.aprint(plane.id, allocator = allocator)
+	model.id       = fmt.aprint(plane.id, allocator = allocator)
 	model.variant  = fmt.aprint(variant.id, allocator = allocator)
 	model.path     = fmt.aprint(path, allocator = allocator)
 	if variant.files[.Airframe] != "" || variant.files[.Mass] != "" {
@@ -87,6 +91,13 @@ aircraft_model_load :: proc(device: ^gpu.Device, loader: ^Loader, plane: aircraf
 			return nil, error
 		}
 	}
+	if model.controls, error = aircraft_controls_read(plane, variant, allocator); error != "" {
+		error = fmt.tprint(error)
+		aircraft_model_destroy(device, model)
+		return nil, error
+	}
+	model.values, model.targets = make([]f64, len(model.controls.list), allocator), make([]f64, len(model.controls.list), allocator)
+	for control, i in model.controls.list { model.values[i], model.targets[i] = control.start, control.start }
 	aircraft_textures_find(model, scene.materials)
 	model.parts    = make([]Aircraft_Part, len(scene.parts), allocator)
 	vertices := make([dynamic]pack.Vertex, virtual.arena_allocator(&work))
@@ -139,7 +150,7 @@ aircraft_model_load :: proc(device: ^gpu.Device, loader: ^Loader, plane: aircraf
 	return
 }
 
-// Assigns the surfaces, wheels and propeller of the design to the parts. Without a design, they don't move.
+// Assigns controls to the parts, and the surfaces, wheels and propeller of the design. Without a design, the latter don't move.
 @(private="file")
 aircraft_model_connect :: proc(model: ^Aircraft_Model, exterior: aircraft.Exterior, file: string) -> (error: string) {
 	for moving in exterior.moving {
@@ -150,7 +161,7 @@ aircraft_model_connect :: proc(model: ^Aircraft_Model, exterior: aircraft.Exteri
 			for p, i in model.parts { known[i] = p.name }
 			return fmt.tprintf("%s: moving.%s: %s has no object with this name, only %s", file, moving.object, exterior.model, strings.join(known, ", ", context.temp_allocator))
 		}
-		if !model.has_design { continue }
+		if !model.has_design && moving.with != .Control { continue }
 		needs_side := false
 		switch moving.with {
 		case .Nothing:
@@ -169,6 +180,10 @@ aircraft_model_connect :: proc(model: ^Aircraft_Model, exterior: aircraft.Exteri
 			for wheel in model.design.wheels[:model.design.wheel_count] { if wheel.name == moving.name { needs_side = wheel.mirrored } }
 		case .Propeller:
 			if model.design.engine.propeller.blades == 0 { return fmt.tprintf("%s: moving.%s: the engine has no propeller", file, moving.object) }
+		case .Control:
+			part.control, part.angle = -1, moving.angle
+			for control, i in model.controls.list { if control.name == moving.name { part.control = i } }
+			if part.control < 0 { return fmt.tprintf("%s: moving.%s: the controls file has no control %s", file, moving.object, moving.name) }
 		}
 		if needs_side && moving.side == 0 {
 			return fmt.tprintf("%s: moving.%s.side is missing. It must be left or right, as both sides of %s move differently", file, moving.object, moving.name)
@@ -230,6 +245,7 @@ part_angle :: proc(model: ^Aircraft_Model, part: Aircraft_Part) -> f64 {
 	case .Surface:   return flight.surface_angle(part.surface, part.side, motion.surfaces)
 	case .Wheel:     return -math.mod(motion.wheels[part.wheel].turned, math.TAU) // the top moves forward
 	case .Propeller: return math.mod(motion.propeller_angle, math.TAU)
+	case .Control:   return part.angle * math.smoothstep(0.0, 1.0, model.values[part.control])
 	case .Steering:
 		index := 0
 		for wheel in model.design.wheels[:model.design.wheel_count] {
