@@ -116,6 +116,9 @@ exterior_has_a_model :: proc(t: ^testing.T) {
 	exterior, error = read("return { model = 'a.glb', moving = { blades = { propeller = true, axis = 'y', blurred = true } } }")
 	testing.expect_value(t, error, "")
 	if testing.expect_value(t, len(exterior.moving), 1) { testing.expect_value(t, exterior.moving[0], Moving_Part{object = "blades", with = .Propeller, axis = {0, 1, 0}, blurred = true}) }
+	exterior, error = read("return { model = 'a.glb', lights = { tail = { load = 'position', position = { 0, -5, 1 }, color = 'white', candela = 20, sector = { 90, 270 } } } }")
+	testing.expect_value(t, error, "")
+	if testing.expect_value(t, len(exterior.lights), 1) { testing.expect_value(t, exterior.lights[0], Light{"tail", "position", {0, -5, 1}, .White, 20, {math.PI / 2, math.PI * 1.5}}) }
 	exterior, error = read("return { model = 'a.glb', moving = { door = { control = 'door', axis = 'y', angle = 180 } } }")
 	testing.expect_value(t, error, "")
 	if testing.expect_value(t, len(exterior.moving), 1) { testing.expect_value(t, exterior.moving[0], Moving_Part{object = "door", with = .Control, name = "door", axis = {0, 1, 0}, angle = math.PI}) }
@@ -123,6 +126,8 @@ exterior_has_a_model :: proc(t: ^testing.T) {
 		{"return { model = 'a.glb', moving = { door = { control = 'door', axis = 'y' } } }", "moving.door.angle is missing"},
 		{"return { model = 'a.glb', moving = { fin = { surface = 'rudder', axis = 'z', angle = 5 } } }", "moving.fin.angle is only"},
 		{"", "exterior.lua: must return a table"},
+		{"return { model = 'a.glb', lights = { a = { load = 'b', position = { 0, 0, 0 }, color = 'pink', candela = 5 } } }", "lights.a.color must be red, green or white"},
+		{"return { model = 'a.glb', lights = { a = { load = 'b', position = { 0, 0, 0 }, color = 'red', candela = 5, sector = { 110, 0 } } } }", "lights.a.sector must be { from, to }"},
 		{"return {}", "model is missing"},
 		{"return { model = 'b.glb' }", "model is b.glb, which was not found"},
 		{"return { model = '../a.glb' }", "inside the aircraft directory"},

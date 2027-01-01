@@ -149,6 +149,7 @@ Scene :: struct {
 	props:              Prop_Renderer,
 	reflections:        Reflections,
 	lights:             Light_Renderer,
+	aircraft_lights:    gpu.Pipeline,
 	seconds:            f64, // elapsed time for blinking lights. Wraps every hour.
 	sea:                Sea_Renderer,
 	air:                Air_Renderer,
@@ -208,6 +209,7 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format, models: ^Mo
 	props_create(&scene.props, device) or_return
 	reflections_create(&scene.reflections, device) or_return
 	lights_create(&scene.lights, device) or_return
+	scene.aircraft_lights = aircraft_lights_pipeline(device) or_return
 	sea_create(&scene.sea, device) or_return
 	air_create(&scene.air, device) or_return
 	clouds_create(&scene.clouds, device) or_return
@@ -421,6 +423,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	gpu.cmd_time(cmd, "Lights")
 	lights_draw(&scene.lights, ground, cmd, frame_address, camera, aspect_ratio(frame.size))
 	airports_draw_lights(&ground.airports, cmd, frame_address, camera, aspect_ratio(frame.size))
+	if plane != nil { aircraft_lights_draw(plane, scene.aircraft_lights, cmd, frame_address, plane_pose) }
 
 	gpu.cmd_end_rendering(cmd)
 

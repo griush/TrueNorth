@@ -49,6 +49,9 @@
 --             Left_Wheel = { wheel = "main", axis = "x", side = "left" },
 --             Blades = { propeller = true, axis = "y", blurred = true },
 --         },
+--         lights = {
+--             tail = { load = "position_lights", position = { 0, -5, 0.5 }, color = "white", candela = 20, sector = { 110, 250 } },
+--         },
 --     }
 --     return exterior
 --
@@ -58,6 +61,16 @@
 ---@class Exterior
 ---@field model string path of the .glb file
 ---@field moving? table<string, Moving> parts that move. The keys are the names of the objects in Blender.
+---@field lights? table<string, Light> up to 64
+
+-- A lamp that shines while its electrical load has power. Several can have the same load. Above and below, it is dimmer, like position lights. For one that is
+-- brighter in some directions, use several at the same position, as they add up.
+---@class Light
+---@field load string name of a load in the electrical file
+---@field position number[] m, { right, forward, up } from the origin of the model. Slightly outside of its surface, so it isn't hidden.
+---@field color "red"|"green"|"white"
+---@field candela number brightness, through the filter. Position lights have 5 to 40 or more.
+---@field sector? number[] { from, to }, where it is visible, in degrees clockwise from the nose, seen from above: { 0, 110 } for the right wing, { -110, 0 } for the left one and { 110, 250 } for the tail. Without it, from everywhere.
 
 -- An object that turns around its origin, which must be on the hinge or axle. It moves with exactly one of surface, wheel, steering, propeller and control. Children
 -- move along with their parent, such as a nose wheel with its fork.

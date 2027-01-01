@@ -33,6 +33,7 @@ Aircraft_Model :: struct {
 	held:              int, // the button that the mouse holds, or -1
 	circuit:           electrical.Circuit,
 	power:             electrical.State, // of that circuit
+	lights:            []Aircraft_Light,
 	motion:            flight.State, // of the moving parts: surfaces, wheels and propeller. Set it before drawing.
 	eyes:              Maybe([3]f64), // of the pilot, if it has an interior
 	textures:          []Aircraft_Texture,
@@ -131,7 +132,12 @@ aircraft_model_load :: proc(device: ^gpu.Device, loader: ^Loader, plane: aircraf
 		aircraft_model_destroy(device, model)
 		return nil, error
 	}
-	model.power = electrical.state_create(model.circuit, allocator)
+	model.power  = electrical.state_create(model.circuit, allocator)
+	model.lights = make([]Aircraft_Light, len(exterior.lights), allocator)
+	if error = aircraft_lights_connect(model, file, exterior.lights); error != "" {
+		aircraft_model_destroy(device, model)
+		return nil, error
+	}
 	aircraft_textures_find(model, files)
 	total := 0
 	for f in files { total += len(f.scene.parts) }

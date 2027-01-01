@@ -1,12 +1,26 @@
 package aircraft
 
 import "base:runtime"
+import "core:math"
 import "core:strings"
 
 Exterior :: struct {
 	model:  string, // path of the .glb, relative to the folder of the aircraft
 	moving: []Moving_Part,
+	lights: []Light,
 }
+
+// A lamp, which shines while its load has power.
+Light :: struct {
+	name:     string,
+	load:     string, // of the electrical file
+	position: [3]f64, // m, in the axes of the aircraft
+	color:    Light_Color,
+	candela:  f64,    // in the sector, at the height of the lamp
+	sector:   [2]f64, // radians clockwise from the nose, seen from above
+}
+
+Light_Color :: enum { Red, Green, White }
 
 // An object of the model that turns with something else.
 Moving_Part :: struct {
@@ -33,12 +47,51 @@ exterior_read :: proc(folder, file: string, allocator := context.allocator) -> (
 	r: Reader
 	defer reader_destroy(&r)
 	reader_open(&r, folder, file)
-	fields(&r, {{name = "model", to = &exterior.model}, {name = "moving", to = Table{}}})
+	fields(&r, {{name = "model", to = &exterior.model}, {name = "moving", to = Table{}}, {name = "lights", to = Table{}}})
 	model_check(&r, folder, exterior.model)
 	exterior.model = strings.clone(exterior.model, allocator)
 
 	exterior.moving = moving_read(&r, allocator)
+	exterior.lights = lights_read(&r, allocator)
 	return exterior, strings.clone(r.error, allocator)
+}
+
+@(private="file")
+lights_read :: proc(r: ^Reader, allocator: runtime.Allocator) -> (lights: []Light) {
+	if !enter(r, "lights", optional = true) { return }
+	list := names(r, 64)
+	lights = make([]Light, len(list), allocator)
+	for name, i in list {
+		if !enter(r, name) { break }
+		light := &lights[i]
+		load, color: string
+		fields(r, {
+			{name = "load", to = &load},
+			{name = "position", to = &light.position, low = -100, high = 100},
+			{name = "color", to = &color},
+			{name = "candela", to = &light.candela, low = 0.1, high = 1e6},
+			{name = "sector", to = Table{}},
+		})
+		light.name = strings.clone(name, allocator)
+		light.load = strings.clone(load, allocator)
+		switch color {
+		case "red":   light.color = .Red
+		case "green": light.color = .Green
+		case "white": light.color = .White
+		case: fail(r, "color", "must be red, green or white")
+		}
+		if enter(r, "sector", optional = true) {
+			from, to := element(r, 1, -360, 360), element(r, 2, -360, 360)
+			if count(r) != 2 || from >= to || to - from > 360 { fail(r, "", "must be {{ from, to }}, in degrees clockwise from the nose, with from below to") }
+			light.sector = {math.to_radians(from), math.to_radians(to)}
+			leave(r)
+		} else {
+			light.sector = {-math.PI, math.PI}
+		}
+		leave(r)
+	}
+	leave(r)
+	return
 }
 
 // The field `moving` of the current table, which is optional.
