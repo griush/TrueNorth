@@ -79,7 +79,7 @@ uninstall() {
 case "${1:-}" in
 	test)
 		mkdir -p build
-		for package in flight earth astronomy terrain airports roads buildings weather vegetation folders source pack asset_manager; do
+		for package in aircraft flight earth astronomy terrain airports roads buildings weather vegetation folders source pack asset_manager; do
 			odin test $package -collection:forge=forge -out:"build/$(basename $package)_test" -vet -strict-style
 		done
 		exec forge/build.sh test ;;

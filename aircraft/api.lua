@@ -1,0 +1,41 @@
+---@meta
+
+-- Interface for aircraft, version 1. This file is not executed: it documents the format, and provides completion in editors with the Lua language
+-- server. To use it, add to .luarc.json in the directory of the aircraft:
+--
+--     { "runtime.version": "Lua 5.4", "workspace.library": ["/path/to/TrueNorth/aircraft/api.lua"] }
+--
+-- The files are executed once, when the aircraft is read. The functions of string, table, math and utf8 are available, and most basic ones, but no files,
+-- modules or metatables. print writes to the terminal.
+
+-- The files that describe an aircraft. All are .lua files, with paths relative to the directory of the aircraft. Only aircraft.lua is read for now, so
+-- their contents are not defined yet, but those listed must exist.
+---@class Files
+---@field airframe? string wings, fuselage and landing gear
+---@field mass? string mass and balance
+---@field engine? string engine and propeller
+---@field controls? string input actions
+---@field systems? string electrical system, fuel and others
+---@field exterior? string exterior model and its moving parts
+---@field interior? string cockpit model and its switches
+
+-- A variant has all files of the aircraft, except for those that it replaces.
+---@class Variant: Files
+---@field name string name in the menu, such as "DA40 NG"
+
+-- The table that aircraft.lua returns:
+--
+--     ---@type Aircraft
+--     local aircraft = {
+--         api = 1,
+--         name = "Diamond DA40",
+--         variants = {
+--             ng = { name = "DA40 NG" },
+--         },
+--     }
+--     return aircraft
+--
+---@class Aircraft: Files
+---@field api integer version of this interface, 1
+---@field name string name of the family, such as "Diamond DA40"
+---@field variants table<string, Variant> at least one. The keys identify them, and should not change.

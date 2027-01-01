@@ -1,0 +1,92 @@
+package aircraft
+
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:testing"
+
+@(private="file")
+read :: proc(text: string, folder := "") -> (aircraft: Aircraft, error: string) {
+	aircraft.folder = folder
+	error = entry_read(&aircraft, transmute([]u8)text, context.temp_allocator)
+	return
+}
+
+@(private="file")
+fails :: proc(t: ^testing.T, text, expected: string, loc := #caller_location) {
+	_, error := read(text)
+	testing.expectf(t, strings.contains(error, expected), "got error %q, expected %q", error, expected, loc = loc)
+}
+
+@(test)
+variants_replace_shared_files :: proc(t: ^testing.T) {
+	FOLDER :: "build/test_aircraft/plane"
+	defer os.remove_all("build/test_aircraft")
+	os.make_directory_all(FOLDER + "/b")
+	for file in ([]string{"mass.lua", "engine.lua", "b/engine.lua"}) { _ = os.write_entire_file(fmt.tprintf("%s/%s", FOLDER, file), "") }
+	_ = os.write_entire_file(FOLDER + "/" + ENTRY, `
+		local engine = "engine.lua"
+		return {
+			api = 1, name = "Plane", mass = "mass.lua", engine = engine,
+			variants = {
+				b = { name = "Plane B", engine = "b/" .. engine },
+				a = { name = "Plane A" },
+			},
+		}`)
+	plane, error := aircraft_read(FOLDER, context.temp_allocator)
+	testing.expect_value(t, error, "")
+	testing.expect_value(t, plane.id, "plane")
+	testing.expect_value(t, plane.name, "Plane")
+	if !testing.expect_value(t, len(plane.variants), 2) { return }
+	a, b := plane.variants[0], plane.variants[1]
+	testing.expect_value(t, a.name, "Plane A")
+	testing.expect_value(t, a.files[.Engine], "engine.lua")
+	testing.expect_value(t, b.id, "b")
+	testing.expect_value(t, b.files[.Engine], "b/engine.lua")
+	testing.expect_value(t, b.files[.Mass], "mass.lua")
+	testing.expect_value(t, b.files[.Interior], "")
+}
+
+@(test)
+errors_name_the_problem :: proc(t: ^testing.T) {
+	fails(t, "", "must return a table")
+	fails(t, "return {\n\tapi = = 1\n}", "aircraft.lua:2:")
+	fails(t, "\n\nreturn { api = missing.field }", "aircraft.lua:3:")
+	fails(t, "error({})", "error without a message")
+	fails(t, "return {}", "api must be")
+	fails(t, "return { api = '1' }", "api must be")
+	fails(t, "return { api = 99, something_new = 1 }", "api is 99")
+	fails(t, "return { api = 1, variants = {} }", "name is missing")
+	fails(t, "return { api = 1, name = 5 }", "name must be a text")
+	fails(t, "return { api = 1, name = 'A' }", "variants must be a table")
+	fails(t, "return { api = 1, name = 'A', variants = {} }", "variants is empty")
+	fails(t, "return { api = 1, name = 'A', variants = { { name = 'B' } } }", "variants must have names")
+	fails(t, "return { api = 1, name = 'A', variants = { b = {} } }", "variants.b.name is missing")
+	fails(t, "return { api = 1, name = 'A', variants = { b = { name = 'B', engin = 'x.lua' } } }", "variants.b.engin is not a known field")
+	fails(t, "return { api = 1, name = 'A', variants = { b = { name = 'B', engine = 'none.lua' } } }", "variants.b.engine: none.lua not found")
+	fails(t, "return { api = 1, name = 'A', engine = '../other/engine.lua' }", "inside the aircraft directory")
+}
+
+@(test)
+paths_stay_inside :: proc(t: ^testing.T) {
+	for path in ([]string{"a.lua", "ng/a.lua", "a..b.lua"}) { testing.expect(t, path_allowed(path), path) }
+	for path in ([]string{"", "a.txt", "/a.lua", "../a.lua", "a/../b.lua", "./a.lua", "a//b.lua", "C:/a.lua", "a\\b.lua", "a\x00.lua"}) {
+		testing.expect(t, !path_allowed(path), path)
+	}
+}
+
+@(test)
+scripts_are_confined :: proc(t: ^testing.T) {
+	// None of these exist.
+	fails(t, `for _, name in ipairs { "io", "os", "debug", "package", "require", "coroutine", "load", "loadfile", "dofile", "setmetatable", "collectgarbage" } do
+		if _G[name] then error("has " .. name) end
+	end
+	if string.dump then error("has string.dump") end
+	error("confined")`, "confined")
+	fails(t, "\x1bLua", "binary chunk")
+	fails(t, "local a = 1\nwhile true do end", "aircraft.lua:2: the script takes too long")
+	// Catching the error must not help.
+	fails(t, "while true do pcall(function() while true do end end) end", "takes too long")
+	fails(t, "return ('x'):rep(1000000000)", "not enough memory")
+	fails(t, "local t = {} for i = 1, 1e9 do t[i] = ('x'):rep(100000) .. i end", "not enough memory")
+}

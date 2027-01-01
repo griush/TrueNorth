@@ -150,12 +150,16 @@ aircraft_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, v
 			switch {
 			case installed.folder == "":
 				mu.text(ctx, "There is no data directory, see the log")
-			case len(installed.names) == 0:
+			case len(installed.list) == 0:
 				mu.label(ctx, "No aircraft found in")
 				mu.text(ctx, installed.folder)
 			case:
-				for name in installed.names { mu.label(ctx, name) }
-				mu.text(ctx, "Loading them is not supported yet.")
+				for entry in installed.list {
+					mu.label(ctx, entry.name if entry.name == entry.id else fmt.tprintf("%s (%s)", entry.name, entry.id))
+					if entry.error != "" { mu.text(ctx, entry.error) }
+					for variant in entry.variants { mu.label(ctx, fmt.tprintf("    %s", variant.name)) }
+				}
+				mu.text(ctx, "Flying them is not supported yet. The files are read again when this panel is opened.")
 			}
 		}
 		if sim.has_aircraft { flight_sections(ui, sim, ground, view) }

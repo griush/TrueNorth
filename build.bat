@@ -8,7 +8,8 @@ cd /d "%~dp0"
 if not exist build\shaders mkdir build\shaders
 
 if "%~1"=="test" (
-	for %%p in (flight earth astronomy terrain airports roads buildings weather vegetation folders source pack asset_manager) do (
+	call :copy_lua build || exit /b 1
+	for %%p in (aircraft flight earth astronomy terrain airports roads buildings weather vegetation folders source pack asset_manager) do (
 		odin test %%p -collection:forge=forge -out:build/%%~np_test.exe -vet -strict-style || exit /b 1
 	)
 	call forge\build.bat test
@@ -35,6 +36,7 @@ goto next
 :build
 if not exist data\terrain mkdir data\terrain
 call :build_game build/truenorth-dev.exe || exit /b 1
+call :copy_lua build || exit /b 1
 if not defined run exit /b
 rem Use the data directory of the repository. setlocal limits this to the child process.
 set "TRUENORTH_DATA=%cd%"
@@ -53,8 +55,14 @@ copy /y README.md build\truenorth >nul || exit /b 1
 rem The windows subsystem prevents a console window.
 set flags=-o:speed -define:BUNDLE=true -subsystem:windows
 call :build_game build/truenorth/truenorth.exe || exit /b 1
+call :copy_lua build\truenorth || exit /b 1
 echo Bundle created in build\truenorth
 if exist build\truenorth\data echo build\truenorth\data contains installed assets and user data. Remove it before distribution.
+exit /b 0
+
+rem On Windows, the Lua library of Odin is only available as a DLL, which must be next to the executable.
+:copy_lua
+for /f "delims=" %%r in ('odin root') do copy /y "%%r\vendor\lua\5.4\windows\lua54.dll" %1 >nul || exit /b 1
 exit /b 0
 
 rem Builds the executable %1 with %flags%. The flags are not passed as an argument, as cmd splits -define:BUNDLE=true at the =.
