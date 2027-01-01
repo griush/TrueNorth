@@ -45,6 +45,9 @@
 --     ---@type Exterior
 --     local exterior = {
 --         model = "exterior.glb",
+--         moving = {
+--             Rudder = { control = "rudder", axis = "z" },
+--         },
 --     }
 --     return exterior
 --
@@ -52,6 +55,13 @@
 -- the color, roughness and metalness of the materials.
 ---@class Exterior
 ---@field model string path of the .glb file
+---@field moving? table<string, Moving> parts that move. The keys are the names of the objects in Blender.
+
+-- An object that turns around its origin, which must be on the hinge. How far is defined by the surface with the same name in the airframe.
+---@class Moving
+---@field control "aileron"|"elevator"|"rudder"|"flaps"
+---@field axis "x"|"y"|"z"|"-x"|"-y"|"-z" the local axis of the object along the hinge. It must point to the right, or up for a rudder, and otherwise needs the minus.
+---@field side? "left"|"right" required for ailerons
 
 -- A position or size in meters, as { x, y, z }: x is right, y is forward and z is up, from the same origin as the exterior.
 ---@alias Vector number[]

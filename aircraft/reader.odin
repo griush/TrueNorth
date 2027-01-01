@@ -34,6 +34,7 @@ Target :: union {
 	^f64,
 	^[3]f64,
 	^bool,
+	^string, // allocated with the temporary allocator
 	Angle,
 	Table,
 }
@@ -144,6 +145,10 @@ fields :: proc(r: ^Reader, all: []Field) {
 		case ^bool:
 			if lua.type(L, -1) != .BOOLEAN { fail(r, field.name, "must be true or false"); return }
 			to^ = bool(lua.toboolean(L, -1))
+		case ^string:
+			value, ok := script_string(L, -1, context.temp_allocator)
+			if !ok || value == "" { fail(r, field.name, "must be a text"); return }
+			to^ = value
 		case ^[3]f64:
 			ok := lua.type(L, -1) == .TABLE && lua.rawlen(L, -1) == 3
 			for axis in 0..<3 {

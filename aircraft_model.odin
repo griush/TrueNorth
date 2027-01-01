@@ -6,6 +6,7 @@ import "core:log"
 import "core:math"
 import "core:math/linalg"
 import "core:mem/virtual"
+import "core:strings"
 import "core:time"
 import "earth"
 import "flight"
@@ -25,6 +26,7 @@ Aircraft_Model :: struct {
 	lowest:            f64, // m, relative to the origin
 	design:            flight.Design, // for the physics
 	has_design:        bool, // otherwise it is only parked
+	controls:          flight.Controls, // positions of the moving parts. Set it before drawing.
 	arena:             virtual.Arena,
 }
 
@@ -36,6 +38,9 @@ Aircraft_Part :: struct {
 	low, size:       [3]f32, // bounding box, for the quantized vertices
 	uv_low, uv_size: [2]f32,
 	ranges:          []Aircraft_Range,
+	surface:         flight.Control_Surface, // that moves it, or none
+	side:            f64,    // of that, see `aircraft.Moving_Part`
+	axis:            [3]f64, // hinge
 }
 
 // Triangles with a common material.
@@ -95,6 +100,10 @@ aircraft_model_load :: proc(device: ^gpu.Device, plane: aircraft.Aircraft, varia
 			for n, c in ([3]f32{1, m.roughness, m.metalness}) { to.orm[c] = unorm8(n) }
 		}
 	}
+	if error = aircraft_model_connect(model, exterior, file); error != "" {
+		aircraft_model_destroy(device, model)
+		return nil, error
+	}
 	poses := aircraft_poses(model)
 	lowest := math.INF_F64
 	for from, i in scene.parts {
@@ -114,6 +123,27 @@ aircraft_model_load :: proc(device: ^gpu.Device, plane: aircraft.Aircraft, varia
 	}
 	log.infof("Aircraft: %s, %s: %d parts, %d triangles, in %.0f ms", plane.name, variant.name, len(model.parts), len(indices) / 3, time.duration_milliseconds(time.tick_since(started)))
 	return
+}
+
+// Assigns the control surfaces of the design to the parts. Without a design, they don't move.
+@(private="file")
+aircraft_model_connect :: proc(model: ^Aircraft_Model, exterior: aircraft.Exterior, file: string) -> (error: string) {
+	for moving in exterior.moving {
+		part: ^Aircraft_Part
+		for &p in model.parts { if p.name == moving.object { part = &p } }
+		if part == nil {
+			known := make([]string, len(model.parts), context.temp_allocator)
+			for p, i in model.parts { known[i] = p.name }
+			return fmt.tprintf("%s: moving.%s: %s has no object with this name, only %s", file, moving.object, exterior.model, strings.join(known, ", ", context.temp_allocator))
+		}
+		if !model.has_design { continue }
+		for wing in model.design.wings[:model.design.wing_count] {
+			for surface in wing.surfaces { if surface.control == moving.control { part.surface = surface } }
+		}
+		if part.surface.control == .None { return fmt.tprintf("%s: moving.%s: no wing of the airframe has this control", file, moving.object) }
+		part.side, part.axis = moving.side, moving.axis
+	}
+	return ""
 }
 
 // The GPU must be done with it.
@@ -160,7 +190,8 @@ aircraft_poses :: proc(model: ^Aircraft_Model) -> []Pose {
 	poses := make([]Pose, len(model.parts), context.temp_allocator)
 	for part, i in model.parts {
 		parent := poses[part.parent] if part.parent >= 0 else Pose{rotation = 1}
-		poses[i] = {parent.rotation * part.rotation, parent.position + linalg.mul(parent.rotation, part.translation)}
+		turned := linalg.quaternion_angle_axis_f64(flight.surface_angle(part.surface, part.side, model.controls), part.axis) if part.surface.control != .None else 1
+		poses[i] = {parent.rotation * part.rotation * turned, parent.position + linalg.mul(parent.rotation, part.translation)}
 	}
 	return poses
 }

@@ -164,13 +164,8 @@ wing_read :: proc(r: ^Reader, wing: ^flight.Wing) {
 		for name, i in names(r, flight.MAX_SURFACES) {
 			if !enter(r, name) { break }
 			s := &wing.surfaces[i]
-			switch name {
-			case "aileron":  s.control = .Aileron
-			case "elevator": s.control = .Elevator
-			case "rudder":   s.control = .Rudder
-			case "flaps":    s.control = .Flaps
-			case: fail(r, "", "is not a known surface: they are aileron, elevator, rudder and flaps")
-			}
+			s.control = control_named(name)
+			if s.control == .None { fail(r, "", "is not a known surface: they are aileron, elevator, rudder and flaps") }
 			fields(r, {
 				{name = "from", to = &s.from, high = 1},
 				{name = "to", to = &s.to, high = 1},

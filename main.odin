@@ -367,6 +367,13 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		ground_update(&ground, camera, plane.position, graphics.terrain_detail)
 		windsocks_update(&scene.windsocks, &sim, &ground, camera, dt)
 
+		if installed.model != nil {
+			surfaces := plane.surfaces
+			surfaces.roll += sim.model.roll_tab
+			surfaces.yaw  += sim.model.yaw_tab
+			installed.model.controls = surfaces
+		}
+
 		here := earth.location(camera.position)
 		scene_draw(&scene, &ground, frame, {
 			hour              = clock_hour(&clock, math.to_degrees(here.latitude), math.to_degrees(here.longitude), sim.time),
