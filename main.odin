@@ -243,6 +243,8 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 	last_start: int
 	mode := Camera_Mode.Cockpit
 	placing_camera := 0.0 // s, remaining time during which the free camera follows the ground below the start position, as coarse terrain can be much higher
+	loading := 60.0 when !BENCH else 0.0 // s, the most that the window about it remains at the start, in case something never loads
+	frames: int
 	title_age: f64
 	last_tick := time.tick_now()
 
@@ -284,6 +286,12 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		if .Airports    in panels { airports_panel(ui, &sim, &ground.airports) }
 		if .Models      in panels { models_panel(ui, &sim, &ground, &models, &scene.forests, editor) }
 		if .Assets      in panels { asset_manager_window(ui, &manager) }
+		if loading > 0 {
+			loading_window(ui, window)
+			frames  += 1
+			loading -= dt
+			if frames > 10 && ground.loading == 0 && !aircraft_textures_loading(installed.model) { loading = 0 } // nothing is requested in the first frames
+		}
 		debug_ui.end(ui)
 		camera.fov_y = math.to_radians(graphics.field_of_view)
 		typing := debug_ui.wants_keyboard(ui)

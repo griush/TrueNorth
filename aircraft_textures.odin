@@ -154,6 +154,16 @@ aircraft_textures_upload :: proc(model: ^Aircraft_Model, device: ^gpu.Device, cm
 	}
 }
 
+// `model` can be nil.
+aircraft_textures_loading :: proc(model: ^Aircraft_Model) -> bool {
+	if model == nil { return false }
+	for &texture in model.textures {
+		state := load_state(&texture.state)
+		if state == .Loading || state == .Loaded { return true }
+	}
+	return false
+}
+
 // Descriptor index of a texture of this material, or NO_TEXTURE.
 aircraft_texture :: proc(model: ^Aircraft_Model, material: int, kind: Aircraft_Texture_Kind) -> u32 {
 	number := model.materials[material][kind]

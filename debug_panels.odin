@@ -15,6 +15,7 @@ import "forge:debug_draw"
 import "forge:debug_ui"
 import "forge:gpu"
 import "forge:input"
+import "forge:platform"
 import "pack"
 import "terrain"
 import mu "vendor:microui"
@@ -202,6 +203,18 @@ draw_air :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation, g
 				debug_draw.arrow(lines, at, flight.to_world(plane, moved * METERS), color, 2)
 			}
 		}
+	}
+}
+
+// In the middle of the screen, without any controls.
+loading_window :: proc(ui: ^debug_ui.State, window: ^platform.Window) {
+	SIZE :: [2]i32{160, 44}
+	ctx  := &ui.ctx
+	from := (linalg.array_cast(window.size, i32) / i32(ui.scale) - SIZE) / 2
+	if mu.window(ctx, "Loading", {from.x, from.y, SIZE.x, SIZE.y}, {.NO_TITLE, .NO_CLOSE, .NO_RESIZE, .NO_SCROLL, .NO_INTERACT}) {
+		mu.get_current_container(ctx).rect = {from.x, from.y, SIZE.x, SIZE.y} // after a resize of the screen
+		mu.layout_row(ctx, {-1}, -1)
+		mu.draw_control_text(ctx, "Loading...", mu.layout_next(ctx), .TEXT, {.ALIGN_CENTER})
 	}
 }
 
