@@ -2,7 +2,6 @@ package gltf
 
 import "base:runtime"
 import "core:fmt"
-import "core:log"
 import "core:math/linalg"
 import "core:mem/virtual"
 import "core:slice"
@@ -34,12 +33,13 @@ Scene_Vertex :: struct {
 
 Scene_Range :: struct { first, count, material: int } // in `indices`
 
-// Textures are not supported yet, so materials that use them only have their factors.
+// The maps are indices of textures in the file, or -1. They are read later, with `read_image`.
 Scene_Material :: struct {
 	color:                [3]f32, // linear albedo
 	roughness, metalness: f32,
 	glass:                bool, // alpha mode BLEND or transmission, as in packs
 	opacity:              f32,  // of the glass
+	color_map, normal_map, rough_map, open_map: int, // the third one also has the metalness, and the last one is the occlusion
 }
 
 // The result is allocated with `allocator`, which should be an arena. `problem` is a user-facing message.
@@ -64,22 +64,25 @@ scene_read :: proc(path: string, allocator: runtime.Allocator) -> (scene: Scene,
 	scene.parts = parts[:]
 
 	scene.materials = make([]Scene_Material, len(source.materials), allocator)
-	textured := false
 	for m, i in source.materials {
 		pbr   := m.pbrMetallicRoughness
 		color := pbr.baseColorFactor.? or_else 1
 		transmission := m.extensions.KHR_materials_transmission.transmissionFactor
 		scene.materials[i] = {
-			color     = color.rgb,
-			roughness = pbr.roughnessFactor.? or_else 1,
-			metalness = pbr.metallicFactor.? or_else 1,
-			glass     = m.alphaMode == "BLEND" || transmission > 0,
-			opacity   = color.a * (1 - transmission),
+			color      = color.rgb,
+			roughness  = pbr.roughnessFactor.? or_else 1,
+			metalness  = pbr.metallicFactor.? or_else 1,
+			glass      = m.alphaMode == "BLEND" || transmission > 0,
+			opacity    = color.a * (1 - transmission),
+			color_map  = index_of(pbr.baseColorTexture),
+			normal_map = index_of(m.normalTexture),
+			rough_map  = index_of(pbr.metallicRoughnessTexture),
+			open_map   = m.occlusionTexture.?.index if m.occlusionTexture != nil else -1,
 		}
-		textured ||= pbr.baseColorTexture != nil || pbr.metallicRoughnessTexture != nil || m.normalTexture != nil
 	}
-	if textured { log.warnf("%s: textures of aircraft are not supported yet, only the colors of the materials are used", path) }
 	return
+
+	index_of :: proc(texture: Maybe(Texture)) -> int { return texture.?.index if texture != nil else -1 }
 }
 
 // `parent_to_world` includes scale, and `parent_pose` is its rigid part.

@@ -199,7 +199,7 @@ _add_gltf_material :: proc(b: ^Builder, source: gltf.Source, index: int, notice:
 		alpha += p.a / f32(len(color.pixels))
 	}
 	if has_alpha && alpha > 0.999 { return 0, fmt.aprintf("the material %q is transparent, but its texture has no alpha channel. Use PNG instead of JPEG", name) }
-	color = _resize(color, most)
+	color = resize(color, most)
 	material := Material{surface = surface, cut = from.alphaCutoff.? or_else 0.5 if is_tested else 0}
 	material.average = average_color(color.pixels)
 
@@ -212,7 +212,7 @@ _add_gltf_material :: proc(b: ^Builder, source: gltf.Source, index: int, notice:
 	if bumps, has_bumps := from.normalTexture.?; has_bumps && surface != .Foliage {
 		normal = gltf.read_image(source, bumps) or_return
 		for &p in normal.pixels { p = p * 2 - 1 }
-		normal = _resize(normal, options.pixels)
+		normal = resize(normal, options.pixels)
 		material.normal = _add_texture(b, fmt.aprintf("%s normal", name), notice, _encode(normal, .BC5), .BC5, normal.size) or_return
 	}
 	_add_orm(b, source, from, surface, normal, name, notice, options, &material) or_return
@@ -236,17 +236,33 @@ _add_orm :: proc(b: ^Builder, source: gltf.Source, from: gltf.Material, surface:
 	material.average_orm = factor
 	if surface == .Foliage { return nil }
 
+	orm, has_maps := read_orm(source, from, options.pixels, options.packed_occlusion) or_return
+	if !has_maps { return nil }
+	material.average_orm = average_orm(orm.pixels)
+
+	blocks := make([dynamic]u8)
+	append_orm_mipmaps(&blocks, orm.pixels, normal.pixels if normal.size == orm.size else nil, orm.size)
+	material.orm = _add_texture(b, fmt.aprintf("%s orm", name), notice, blocks[:], .BC1_Linear, orm.size) or_return
+	return nil
+}
+
+/*
+Occlusion, roughness and metalness of a material, including its factors. Images larger than `most` are reduced. With `packed_occlusion`, the red channel of
+the roughness map is always occlusion, otherwise only if the material says so.
+*/
+read_orm :: proc(source: gltf.Source, from: gltf.Material, most: int, packed_occlusion := false) -> (orm: Image, has_maps: bool, problem: Problem) {
+	pbr    := from.pbrMetallicRoughness
+	factor := [3]f32{1, clamp(pbr.roughnessFactor.? or_else 1, 0, 1), clamp(pbr.metallicFactor.? or_else 1, 0, 1)}
 	rough, has_rough := pbr.metallicRoughnessTexture.?
 	open, has_open   := from.occlusionTexture.?
-	if !has_rough && !has_open { return nil }
-	orm: Image
+	if !has_rough && !has_open { return }
 	if has_rough {
 		orm = gltf.read_image(source, rough) or_return
-		if !has_open && !options.packed_occlusion { for &p in orm.pixels { p.r = 1 } } // the red channel is undefined
-		orm = _resize(orm, options.pixels)
+		if !has_open && !packed_occlusion { for &p in orm.pixels { p.r = 1 } } // the red channel is undefined
+		orm = resize(orm, most)
 	}
 	if has_open && (!has_rough || open.index != rough.index) {
-		occlusion := _resize(gltf.read_image(source, open.texture) or_return, options.pixels)
+		occlusion := resize(gltf.read_image(source, open.texture) or_return, most)
 		if !has_rough {
 			orm = occlusion
 			for &p in orm.pixels { p.g, p.b = 1, 1 }
@@ -259,12 +275,7 @@ _add_orm :: proc(b: ^Builder, source: gltf.Source, from: gltf.Material, surface:
 	}
 	strength := clamp(open.strength.? or_else 1, 0, 1) if has_open else 1
 	for &p in orm.pixels { p = {1 + (p.r - 1) * strength, p.g * factor.g, p.b * factor.b, 0} }
-	material.average_orm = average_orm(orm.pixels)
-
-	blocks := make([dynamic]u8)
-	append_orm_mipmaps(&blocks, orm.pixels, normal.pixels if normal.size == orm.size else nil, orm.size)
-	material.orm = _add_texture(b, fmt.aprintf("%s orm", name), notice, blocks[:], .BC1_Linear, orm.size) or_return
-	return nil
+	return orm, true, nil
 }
 
 average_color :: proc(pixels: [][4]f32) -> [3]f32 {
@@ -298,8 +309,7 @@ mipmap_count :: proc(size: [2]int) -> (count: int) {
 }
 
 // Downscales to the largest powers of 2 within `most` and the image size, with an area-weighted box filter.
-@(private="file")
-_resize :: proc(image: Image, most: int) -> Image {
+resize :: proc(image: Image, most: int) -> Image {
 	size := [2]int{1, 1}
 	for n, i in image.size { for size[i] * 2 <= min(n, most) { size[i] *= 2 } }
 	if size == image.size { return image }

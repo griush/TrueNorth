@@ -51,8 +51,9 @@
 --     }
 --     return exterior
 --
--- In Blender, the nose points to +Y, up is +Z, and the units are meters. Export with "+Y Up" and "Apply Modifiers". Textures are not supported yet, only
--- the color, roughness and metalness of the materials. A material with an alpha below 1, or with transmission, is glass.
+-- In Blender, the nose points to +Y, up is +Z, and the units are meters. Export with "+Y Up" and "Apply Modifiers". Materials can
+-- have a color, roughness, metalness and normal map, as PNG or JPEG of up to 4096 pixels. The color is multiplied by that of the material, so several
+-- materials can share the maps. A material with an alpha below 1, or with transmission, is glass.
 ---@class Exterior
 ---@field model string path of the .glb file
 ---@field moving? table<string, Moving> parts that move. The keys are the names of the objects in Blender.

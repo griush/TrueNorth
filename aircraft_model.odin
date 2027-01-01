@@ -27,6 +27,10 @@ Aircraft_Model :: struct {
 	design:            flight.Design, // for the physics
 	has_design:        bool, // otherwise it is only parked
 	controls:          flight.Controls, // positions of the moving parts. Set it before drawing.
+	path:              string, // of the .glb
+	textures:          []Aircraft_Texture,
+	materials:         [][Aircraft_Texture_Kind]int, // indices of their textures, or -1
+	loader:            ^Loader, // that loads the textures
 	arena:             virtual.Arena,
 }
 
@@ -49,10 +53,11 @@ Aircraft_Range :: struct {
 	tint:         [4]u8, // sRGB, and the opacity of glass
 	orm:          [4]u8,
 	glass:        bool,
+	material:     int, // in `Aircraft_Model.materials`
 }
 
 // `error` is for the author of the aircraft, and allocated with the temporary allocator. Free the model with `aircraft_model_destroy`, unless this fails.
-aircraft_model_load :: proc(device: ^gpu.Device, plane: aircraft.Aircraft, variant: aircraft.Variant) -> (model: ^Aircraft_Model, error: string) {
+aircraft_model_load :: proc(device: ^gpu.Device, loader: ^Loader, plane: aircraft.Aircraft, variant: aircraft.Variant) -> (model: ^Aircraft_Model, error: string) {
 	started := time.tick_now()
 	file := variant.files[.Exterior]
 	if file == "" { return nil, "It has no exterior" }
@@ -62,13 +67,15 @@ aircraft_model_load :: proc(device: ^gpu.Device, plane: aircraft.Aircraft, varia
 
 	work: virtual.Arena
 	defer virtual.arena_destroy(&work)
-	scene, problem := gltf.read_scene(fmt.tprintf("%s/%s", plane.folder, exterior.model), virtual.arena_allocator(&work))
+	path := fmt.tprintf("%s/%s", plane.folder, exterior.model)
+	scene, problem := gltf.read_scene(path, virtual.arena_allocator(&work))
 	if text, failed := problem.?; failed { return nil, fmt.tprintf("%s: %s", exterior.model, text) }
 
 	model = new(Aircraft_Model)
 	allocator := virtual.arena_allocator(&model.arena)
 	model.aircraft = fmt.aprint(plane.id, allocator = allocator)
 	model.variant  = fmt.aprint(variant.id, allocator = allocator)
+	model.path     = fmt.aprint(path, allocator = allocator)
 	if variant.files[.Airframe] != "" || variant.files[.Mass] != "" {
 		model.has_design = true
 		if model.design, error = aircraft.design_read(plane, variant, allocator); error != "" {
@@ -77,6 +84,7 @@ aircraft_model_load :: proc(device: ^gpu.Device, plane: aircraft.Aircraft, varia
 			return nil, error
 		}
 	}
+	aircraft_textures_find(model, scene.materials)
 	model.parts    = make([]Aircraft_Part, len(scene.parts), allocator)
 	vertices := make([dynamic]pack.Vertex, virtual.arena_allocator(&work))
 	indices  := make([dynamic]u32, virtual.arena_allocator(&work))
@@ -97,7 +105,7 @@ aircraft_model_load :: proc(device: ^gpu.Device, plane: aircraft.Aircraft, varia
 			to := &part.ranges[r]
 			to.first, to.count = first_index + range.first, range.count
 			for c in 0..<3 { to.tint[c] = unorm8(pack.from_linear(clamp(m.color[c], 0, 1))) }
-			to.glass  = m.glass
+			to.glass, to.material = m.glass, range.material
 			to.tint.a = unorm8(m.opacity) if m.glass else 255
 			for n, c in ([3]f32{1, m.roughness, m.metalness}) { to.orm[c] = unorm8(n) }
 		}
@@ -123,7 +131,8 @@ aircraft_model_load :: proc(device: ^gpu.Device, plane: aircraft.Aircraft, varia
 		aircraft_model_destroy(device, model)
 		return nil, fmt.tprintf("%s: not enough graphics memory: %v", exterior.model, err)
 	}
-	log.infof("Aircraft: %s, %s: %d parts, %d triangles, in %.0f ms", plane.name, variant.name, len(model.parts), len(indices) / 3, time.duration_milliseconds(time.tick_since(started)))
+	aircraft_textures_load(model, loader)
+	log.infof("Aircraft: %s, %s: %d parts, %d triangles, %d textures, in %.0f ms", plane.name, variant.name, len(model.parts), len(indices) / 3, len(model.textures), time.duration_milliseconds(time.tick_since(started)))
 	return
 }
 
@@ -158,6 +167,7 @@ aircraft_model_connect :: proc(model: ^Aircraft_Model, exterior: aircraft.Exteri
 // The GPU must be done with it.
 aircraft_model_destroy :: proc(device: ^gpu.Device, model: ^Aircraft_Model) {
 	if model == nil { return }
+	aircraft_textures_destroy(model, device)
 	if model.vertices != {} { gpu.buffer_destroy(device, model.vertices) }
 	if model.indices  != {} { gpu.buffer_destroy(device, model.indices) }
 	virtual.arena_destroy(&model.arena)
@@ -219,13 +229,13 @@ aircraft_model_draw :: proc(model: ^Aircraft_Model, device: ^gpu.Device, cmd: ^g
 			size     = part.size,
 			uv_low   = part.uv_low,
 			uv_size  = part.uv_size,
-			color    = NO_TEXTURE,
-			normal   = NO_TEXTURE,
-			orm      = NO_TEXTURE,
 		}
 		for range in part.ranges {
 			if range.glass != glass { continue }
 			constants.tint, constants.average_orm = range.tint, range.orm
+			constants.color  = aircraft_texture(model, range.material, .Color)
+			constants.normal = aircraft_texture(model, range.material, .Normal)
+			constants.orm    = aircraft_texture(model, range.material, .Orm)
 			gpu.cmd_push_constants(cmd, &constants)
 			gpu.cmd_draw_indexed(cmd, model.indices, range.first, range.count)
 		}

@@ -99,7 +99,7 @@ Model_Constants :: struct {
 	surface:         pack.Surface,
 	orm:             u32,
 	average_orm:     [4]u8, // unorm, due to the size limit of push constants
-	tint:            [4]u8, // sRGB, if `color` is NO_TEXTURE
+	tint:            [4]u8, // sRGB, multiplies the color texture, if there is one
 }
 
 models_create :: proc(models: ^Models, device: ^gpu.Device, loader: ^Loader) -> gpu.Error {
@@ -417,6 +417,7 @@ part_material :: proc(models: ^Models, model: Model, version, part: int, constan
 	for n, i in m.average_orm { constants.average_orm[i] = u8(clamp(n, 0, 1) * 255 + 0.5) }
 	constants.cut         = m.cut
 	constants.surface     = m.surface
+	constants.tint        = 255
 }
 
 // Descriptor index of a resident texture.

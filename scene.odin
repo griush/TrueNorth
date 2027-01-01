@@ -313,6 +313,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	gpu.cmd_time(cmd, "Uploads")
 	ground_upload(ground, frame)
 	models_update(view.models, cmd, view.dt)
+	if plane != nil { aircraft_textures_upload(plane, scene.device, cmd) }
 	constants.materials = materials_update(&scene.materials, view.models, frame, earth.height(camera.position))
 
 	plane_pose := Pose{view.plane_pose.rotation, view.plane_pose.position - camera.position} // camera-relative

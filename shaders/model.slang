@@ -30,7 +30,7 @@ struct Model_Constants {
 	uint             surface;
 	uint             orm;         // see `orm_at`
 	uint             average_orm; // 8 bits each
-	uint             tint;        // sRGB, 8 bits each, replaces the color texture if there is none
+	uint             tint;        // sRGB, 8 bits each, multiplies the color texture, if there is one
 
 	float3 average() { return float3(average_orm & 255, average_orm >> 8 & 255, average_orm >> 16 & 255) / 255; }
 };
@@ -62,9 +62,9 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 }
 
 float4 color_at(float2 uv) {
-	if (constants.color != NO_TEXTURE) return sample_texture(constants.color, Sampler.Sharp_Repeat, uv);
 	float4 c = float4(constants.tint & 255, constants.tint >> 8 & 255, constants.tint >> 16 & 255, constants.tint >> 24) / 255;
-	return float4(select(c.rgb <= 0.04045, c.rgb / 12.92, pow((c.rgb + 0.055) / 1.055, 2.4)), c.a);
+	c.rgb = select(c.rgb <= 0.04045, c.rgb / 12.92, pow((c.rgb + 0.055) / 1.055, 2.4));
+	return constants.color != NO_TEXTURE ? c * sample_texture(constants.color, Sampler.Sharp_Repeat, uv) : c;
 }
 
 float4 model_light(Varyings input) {

@@ -272,7 +272,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		asset_manager_update(&manager, world, editor, controls) or_return
 		if terrain_generator_update(maker) { world_reload_ground(world) or_return }
 
-		installed_aircraft_update(&installed, .Aircraft in panels, device, &sim)
+		installed_aircraft_update(&installed, .Aircraft in panels, device, &loader, &sim)
 		_ = debug_ui.begin(ui, window)
 		if .Aircraft    in panels { aircraft_panel(ui, &sim, &ground, &force_view, &installed) }
 		if .World       in panels { world_panel(ui, &sim, &ground, weather_view, &road_view, &building_view, &clock, maker) }

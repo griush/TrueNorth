@@ -32,7 +32,7 @@ Installed_Entry :: struct {
 Call once per frame, not during command recording. The files are read each time the panel is opened. If the selected one can't be loaded,
 the previous one remains.
 */
-installed_aircraft_update :: proc(installed: ^Installed_Aircraft, visible: bool, device: ^gpu.Device, sim: ^Simulation) {
+installed_aircraft_update :: proc(installed: ^Installed_Aircraft, visible: bool, device: ^gpu.Device, loader: ^Loader, sim: ^Simulation) {
 	if visible && !installed.listed { installed_aircraft_read(installed) }
 	installed.listed = visible
 	if !installed.wanted.ok { return }
@@ -40,7 +40,7 @@ installed_aircraft_update :: proc(installed: ^Installed_Aircraft, visible: bool,
 	wanted := installed.wanted
 	installed.wanted = {}
 	entry := installed.list[wanted.aircraft]
-	model, error := aircraft_model_load(device, entry.aircraft, entry.variants[wanted.variant])
+	model, error := aircraft_model_load(device, loader, entry.aircraft, entry.variants[wanted.variant])
 	installed.error = strings.clone(error, virtual.arena_allocator(&installed.arena))
 	if error != "" { return }
 	// Before the previous one is freed, as the simulation refers to its names.
