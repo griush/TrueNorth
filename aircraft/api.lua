@@ -58,20 +58,24 @@
 
 -- The table that the airframe file returns. Flight characteristics are derived from it. F1 can draw it over the exterior, with "Geometry and masses".
 --
--- Angles are in degrees. Only the right side is described: anything with x > 0 also exists on the left.
+-- Angles are in degrees. With mirrored = true, a wing or wheel on the right also exists on the left.
 ---@class Airframe
 ---@field wings table<string, Wing> all lifting surfaces, including the tail. "main" is required, and the others can have any name.
 ---@field fuselage Fuselage
----@field wheels table<string, Wheel> with any names. At least 3, including those on the left.
+---@field wheels table<string, Wheel> with any names. At least 3, including mirrored ones.
 ---@field full_control_speed? number m/s, above this the controls no longer deflect fully, as the forces on them are too high. Unlimited by default.
 ---@field flaps_time? number s, for full extension. 5 by default.
 
 -- A surface between two edges. A vertical tail has its tip above the root.
+--
+-- Wings continue through the fuselage, as it carries part of their lift. So extend the edges of the visible part to x = 0, which is required for the main
+-- wing. With a gap, each side would be a wing of its own, with strong vortices in the middle, in front of the tail.
 ---@class Wing
 ---@field root Wing_End
 ---@field tip Wing_End
 ---@field profile Profile
 ---@field surfaces? Surfaces up to 2
+---@field mirrored? boolean adds the left side. Required for the main wing. false by default, as for a vertical tail.
 
 ---@class Wing_End
 ---@field position Vector of the leading edge
@@ -119,6 +123,7 @@
 ---@field travel number m, of the suspension. Its stiffness follows from the load: a third is used when standing.
 ---@field steering? number largest angle, with full rudder. 0 by default.
 ---@field brake? boolean
+---@field mirrored? boolean adds a left wheel. false by default.
 
 -- The table that the mass file returns.
 ---@class Mass_And_Balance
@@ -130,5 +135,22 @@
 ---@field position Vector of its center
 ---@field size Vector
 
--- The table that the engine file returns. Only its mass is used for now.
+-- The table that the engine file returns: a piston engine with a fixed-pitch propeller. Without a propeller, only the mass is used.
+--
+-- The torque and the slipstream of a propeller pull the aircraft to one side. Real ones are rigged to fly straight in cruise, for example with a bent tab on
+-- the rudder. Likewise, the deflections of ailerons and rudder for straight and level flight at cruise_speed, at 1000 m, are computed once and always added to
+-- the controls. At other speeds or power settings, the pilot has to correct the rest. It doesn't affect performance or the elevator trim.
 ---@class Engine: Mass
+---@field max_power? number W, at sea level and max_speed. Required with a propeller.
+---@field max_speed? number rpm of the propeller, also if the engine has a gearbox. Required with a propeller.
+---@field cruise_speed? number m/s, only for the trim of ailerons and rudder, see above. Without it, there is none.
+---@field propeller? Propeller
+
+-- It turns clockwise, as seen by the pilot.
+---@class Propeller
+---@field position Vector of its center
+---@field blades integer
+---@field radius number m
+---@field pitch number m, how far it would advance per revolution without slip. Low is better for the climb, and high for the cruise.
+---@field blade_chord number m, the largest
+---@field inertia number kg m², including the rotating parts of the engine

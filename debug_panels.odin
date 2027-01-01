@@ -140,6 +140,9 @@ draw_design :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation
 			debug_draw.line(lines, at, at + up * w.travel, WHEEL) // suspension travel
 		}
 	}
+	if p := d.engine.propeller; p.blades > 0 {
+		debug_draw.circle(lines, world(plane, origin, d.engine.position), flight.to_world(plane, {p.radius, 0, 0}), up * p.radius, WHEEL)
+	}
 	for m in d.masses[:d.mass_count] { debug_draw.box(lines, world(plane, origin, m.position), m.size, plane.orientation, MASS) }
 	debug_draw.point(lines, plane.position, {1, 1, 1})
 }
@@ -228,7 +231,7 @@ aircraft_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, v
 					mu.pop_id(ctx)
 				}
 				if installed.error != "" { mu.text(ctx, installed.error) }
-				mu.text(ctx, "Engines are not supported yet. Without an airframe and masses, an aircraft is only parked at the start position (R). Select it again after editing its files.")
+				mu.text(ctx, "Without an airframe and masses, an aircraft is only parked at the start position (R). Select it again after editing its files.")
 			}
 		}
 		if sim.has_aircraft { flight_sections(ui, sim, ground, view) }
@@ -244,7 +247,7 @@ flight_sections :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, 
 
 	mu.checkbox(ctx, "Freeze aircraft", &sim.stopped) // allows inspection with the free camera (C)
 
-	// There is no engine to test the landing gear with.
+	// For gliders, and aircraft without an engine yet.
 	if sim.design.engine.propeller.blades == 0 {
 		if .SUBMIT in mu.button(ctx, "Push (+5 m/s)") {
 			sim.parked = false
@@ -347,7 +350,7 @@ design_section :: proc(ui: ^debug_ui.State, sim: ^Simulation) {
 		debug_ui.value(ui, "Total mass", "%.0f kg", sim.model.mass)
 		debug_ui.value(ui, "Center of mass", "y %.2f m, z %.2f m", sim.model.center.y, sim.model.center.z)
 		for w in sim.model.wheels[:sim.model.wheel_count] {
-			if w.position.x + sim.model.center.x < 0 { continue } // the same as on the right
+			if w.mirrored && w.position.x + sim.model.center.x < 0 { continue } // the same as on the right
 			debug_ui.value(ui, fmt.tprintf("Load on %s", w.name), "%.0f %%", w.share / (sim.model.mass * flight.GRAVITY) * 100)
 		}
 		for &m in d.masses[:d.mass_count] {

@@ -113,7 +113,7 @@ float4 glass_fragment(Varyings input) : SV_Target {
 	if (facing < 0) { normal = -normal; facing = -facing; } // the rear side is visible too
 
 	Surface mirror  = { 0, normal, max(orm_at(constants.orm, constants.average(), input.uv).y, 0.05), 1, 0, 1 };
-	float4  light   = surface_light(f, color.rgb, input.relative, normal) * color.a + surface_light(f, mirror, input.relative);
+	float4  light   = surface_light(f, color.rgb, input.relative, normal) * color.a * input.open + surface_light(f, mirror, input.relative);
 	float   opacity = lerp(color.a, 1, 0.04 + 0.96 * pow(1 - saturate(facing), 5));
 	light.rgb /= opacity;
 	return float4(stored(f, through_air(air_until(f, input.relative), light)).rgb, opacity);

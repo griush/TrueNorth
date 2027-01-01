@@ -9,8 +9,8 @@ import "../flight"
 @(private="file") FAR :: 100.0 // m, largest coordinate
 
 /*
-Reads the airframe, mass and engine of a variant, as a design for the flight model. Without an engine it is a glider, and for now also with one, as only
-its mass is supported.
+Reads the airframe, mass and engine of a variant, as a design for the flight model. Without an engine, or with
+one that has no propeller, it is a glider.
 
 Names in the design are allocated with `allocator`, and so is `error`.
 */
@@ -59,6 +59,9 @@ airframe_read :: proc(folder, file: string, design: ^flight.Design, allocator :=
 			if !enter(&r, name) { break }
 			wing := &design.wings[design.wing_count]
 			wing_read(&r, wing)
+			if name == "main" && !wing.mirrored { fail(&r, "mirrored", "must be true, as the main wing has two sides") }
+			// A gap would make them two wings, with vortices at their inner ends, which make the tail ineffective.
+			if name == "main" && wing.position.x != 0 { fail(&r, "root.position", "must have x = 0, as the wing continues through the fuselage") }
 			wing.name = strings.clone(name, allocator)
 			design.wing_count += 1
 			strips += wing.strips * (2 if wing.mirrored else 1)
@@ -82,15 +85,15 @@ airframe_read :: proc(folder, file: string, design: ^flight.Design, allocator :=
 				{name = "travel", to = &wheel.travel, low = 0.02, high = 3},
 				{name = "steering", to = Angle(&wheel.steering), high = 90, optional = true},
 				{name = "brake", to = &wheel.brake, optional = true},
+				{name = "mirrored", to = &wheel.mirrored, optional = true},
 			})
-			if wheel.position.x < 0 { fail(&r, "position", "must be on the right side, as the left wheel is added automatically") }
-			wheel.name     = strings.clone(name, allocator)
-			wheel.mirrored = wheel.position.x > 0
+			if wheel.mirrored && wheel.position.x <= 0 { fail(&r, "position", "must be on the right side, as the wheel is mirrored") }
+			wheel.name = strings.clone(name, allocator)
 			design.wheel_count += 1
 			wheels += 2 if wheel.mirrored else 1
 			leave(&r)
 		}
-		if wheels < 3 || wheels > flight.MAX_WHEELS { fail(&r, "", "must be from 3 to %d, including those on the left", flight.MAX_WHEELS) }
+		if wheels < 3 || wheels > flight.MAX_WHEELS { fail(&r, "", "must be from 3 to %d, including mirrored ones", flight.MAX_WHEELS) }
 		leave(&r)
 	}
 	return r.error
@@ -102,7 +105,7 @@ quarter-chord line, as a length with angles.
 */
 @(private="file")
 wing_read :: proc(r: ^Reader, wing: ^flight.Wing) {
-	fields(r, {{name = "root", to = Table{}}, {name = "tip", to = Table{}}, {name = "profile", to = Table{}}, {name = "surfaces", to = Table{}}})
+	fields(r, {{name = "root", to = Table{}}, {name = "tip", to = Table{}}, {name = "profile", to = Table{}}, {name = "surfaces", to = Table{}}, {name = "mirrored", to = &wing.mirrored, optional = true}})
 
 	edges: [2][3]f64
 	chords, angles: [2]f64
@@ -113,7 +116,7 @@ wing_read :: proc(r: ^Reader, wing: ^flight.Wing) {
 			{name = "chord", to = &chords[i], low = 0.02, high = 50},
 			{name = "incidence", to = Angle(&angles[i]), low = -45, high = 45, optional = true},
 		})
-		if edges[i].x < 0 { fail(r, "position", "must be on the right side, as the left wing is added automatically") }
+		if wing.mirrored && edges[i].x < 0 { fail(r, "position", "must be on the right side, as the wing is mirrored") }
 		leave(r)
 	}
 	if r.error != "" { return }
@@ -122,14 +125,23 @@ wing_read :: proc(r: ^Reader, wing: ^flight.Wing) {
 		fail(r, "tip", "must be at least 0.05 m away from the root, to the side or up")
 		return
 	}
+	if wing.mirrored && edges[0].x == 0 && edges[1].x == 0 {
+		fail(r, "mirrored", "must not be set for a wing in the center")
+		return
+	}
+	// Its lift would point down.
+	if across.x < -abs(across.z) {
+		fail(r, "tip", "must not be on the left of the root. For a left side, describe the right one, with mirrored = true")
+		return
+	}
 	wing.dihedral = math.atan2(across.z, across.x)
 	wing.root_angle, wing.tip_angle = angles[0], angles[1]
 	wing.root_chord, wing.tip_chord = chords[0], chords[1]
-	wing.mirrored = edges[0].x > 0 || edges[1].x > 0
 	quarters: [2][3]f64
 	for &quarter, i in quarters { quarter = edges[i] - flight.wing_axes(wing^, f64(i), 1).forward * chords[i] / 4 }
 	across        = quarters[1] - quarters[0]
 	wing.position = quarters[0]
+	if edges[0].x == 0 { wing.position.x = 0 } // incidence and dihedral together move it by less than 1 mm, which would be a gap
 	wing.length   = math.hypot(across.x, across.z)
 	wing.dihedral = math.atan2(across.z, across.x)
 	wing.sweep    = math.atan(-across.y / wing.length)
@@ -253,8 +265,35 @@ engine_read :: proc(folder, file: string, design: ^flight.Design, allocator := c
 	defer reader_destroy(&r)
 	reader_open(&r, folder, file)
 	m := &design.masses[design.mass_count] // `mass_read` leaves one
-	fields(&r, mass_fields(m))
+	e := &design.engine
+	p := &e.propeller
+	all := make([dynamic]Field, context.temp_allocator)
+	append(&all, ..mass_fields(m))
+	append(&all, ..[]Field{
+		{name = "max_power", to = &e.max_power, low = 1, high = 1e8, optional = true},
+		{name = "max_speed", to = &e.max_speed, low = 10, high = 20_000, optional = true},
+		{name = "cruise_speed", to = &design.cruise_speed, low = 5, high = 400, optional = true},
+		{name = "propeller", to = Table{}},
+	})
+	fields(&r, all[:])
 	m.name = strings.clone("engine", allocator)
+	if enter(&r, "propeller", optional = true) {
+		blades: f64
+		fields(&r, {
+			{name = "position", to = &e.position, low = -FAR, high = FAR},
+			{name = "blades", to = &blades, low = 1, high = 12},
+			{name = "radius", to = &p.radius, low = 0.1, high = 10},
+			{name = "pitch", to = &p.pitch, low = 0.05, high = 20},
+			{name = "blade_chord", to = &p.blade_chord, low = 0.01, high = 2},
+			{name = "inertia", to = &p.inertia, low = 0.001, high = 1e4},
+		})
+		if blades != math.floor(blades) { fail(&r, "blades", "must be a whole number") }
+		p.blades = int(blades)
+		leave(&r)
+		if e.max_power == 0 { fail(&r, "max_power", "is missing, it is required with a propeller") }
+		if e.max_speed == 0 { fail(&r, "max_speed", "is missing, it is required with a propeller") }
+	}
+	e.max_speed *= math.TAU / 60 // from rpm
 	for other in design.masses[:design.mass_count] {
 		if other.name == m.name { fail(&r, "mass", "is also in the masses, as %s. Remove it there", other.name) }
 	}
@@ -280,6 +319,9 @@ design_check :: proc(design: flight.Design, variant: Variant) -> (error: string)
 	for corner in model.corners[:model.corner_count] { lowest = min(lowest, height + corner.z) }
 	if lowest <= 0 {
 		return fmt.tprintf("%s: the fuselage or a wing would be %.2f m below the ground when it stands on its wheels", variant.files[.Airframe], -lowest)
+	}
+	if p := model.engine.propeller; p.blades > 0 && height + model.engine.position.z - p.radius <= 0 {
+		return fmt.tprintf("%s: the propeller would be %.2f m below the ground when the aircraft stands on its wheels", variant.files[.Engine], p.radius - height - model.engine.position.z)
 	}
 	return ""
 }
