@@ -246,7 +246,7 @@ model_use :: proc(models: ^Models, index: int) -> Load_State {
 	switch load_state(&model.state) {
 	case .Empty:
 		model.state = .Loading
-		loader_add(models.loader, {model_read, models, index})
+		loader_add(models.loader, {run = model_read, owner = models, index = index})
 		return .Loading
 	case .Loading, .Loaded: return .Loading
 	case .Failed:           return .Failed
@@ -271,7 +271,7 @@ texture_use :: proc(models: ^Models, index: int) -> Load_State {
 	state := load_state(&texture.state)
 	if state == .Empty {
 		texture.state = .Loading
-		loader_add(models.loader, {texture_read, models, index})
+		loader_add(models.loader, {run = texture_read, owner = models, index = index})
 	}
 	return state if state == .Ready || state == .Failed else .Loading
 }

@@ -73,7 +73,7 @@ aircraft_textures_load :: proc(model: ^Aircraft_Model, loader: ^Loader) {
 	model.loader = loader
 	for &texture, i in model.textures {
 		texture.state = .Loading
-		loader_add(loader, {aircraft_texture_read, model, i})
+		loader_add(loader, {run = aircraft_texture_read, owner = model, index = i, slow = true})
 	}
 }
 
