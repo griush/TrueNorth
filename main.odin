@@ -237,7 +237,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 
 	graphics := graphics_default()
 	camera   := Camera{near = NEAR_PLANE}
-	head     := Head{zoom = 1}
+	head     := HEAD_AHEAD
 	chase_direction: [3]f64
 	chase_look: [2]f64 // radians, right and up
 	last_start: int
@@ -347,9 +347,9 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		case .Cockpit:
 			placing_camera = 0
 			camera_turn(&head.look, looking, dt)
-			if input.pressed(controls, Action.Look_Reset) { head = {zoom = 1} }
+			if input.pressed(controls, Action.Look_Reset) { head = HEAD_AHEAD }
 			if !on_panel { head_move(&head, camera, window) }
-			camera_cockpit(&camera, plane_pose(&sim, &ground, installed.model, plane), installed.model.eyes.?, &head)
+			camera_cockpit(&camera, plane_pose(&sim, &ground, installed.model, plane), installed.model.eyes.?, &head, dt)
 		case .Chase:
 			camera_turn(&chase_look, looking, dt)
 			if input.pressed(controls, Action.Look_Reset) { chase_look = 0 }

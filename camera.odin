@@ -181,9 +181,12 @@ camera_place :: proc(camera: ^Camera, ground: ^Ground, place: Place, has_aircraf
 
 // How the pilot looks around.
 Head :: struct {
-	look: [2]f64, // radians, right and up from straight ahead
-	zoom: f64,    // 1 is none
+	look:   [2]f64, // radians, right and up from straight ahead
+	zoom:   f64,    // 1 is none
+	zoomed: f64,    // where the zoom moves to, set by the wheel
 }
+
+HEAD_AHEAD :: Head{zoom = 1, zoomed = 1}
 
 // Turns the head with the mouse while the right button is held, and zooms with the wheel. Call before `camera_cockpit`.
 head_move :: proc(head: ^Head, camera: Camera, window: ^platform.Window) {
@@ -191,14 +194,16 @@ head_move :: proc(head: ^Head, camera: Camera, window: ^platform.Window) {
 	held := platform.mouse_down(window, .Right)
 	platform.mouse_set_captured(window, held)
 	if held { head.look += mouse_turn(camera, window) / head.zoom }
-	head.zoom = clamp(head.zoom * math.pow(1.15, window.scroll_delta.y), 1, MOST_ZOOM)
+	head.zoomed = clamp(head.zoomed * math.pow(1.15, window.scroll_delta.y), 1, MOST_ZOOM)
 }
 
-// Camera at the eyes of the pilot, which are relative to the pose of the aircraft. Changes the field of view if zoomed.
-camera_cockpit :: proc(camera: ^Camera, aircraft: Pose, eyes: [3]f64, head: ^Head) {
-	NECK  :: 0.1 // m, from its axis forward to the eyes. Turning the head also moves them.
-	LOOK  :: [2]f64{2.8, 1.45} // radians, limits
-	head.look = linalg.clamp(head.look, -LOOK, LOOK)
+// Camera at the eyes of the pilot, which are relative to the pose of the aircraft. Changes the field of view if zoomed, smoothly. Call once per frame.
+camera_cockpit :: proc(camera: ^Camera, aircraft: Pose, eyes: [3]f64, head: ^Head, dt: f64) {
+	NECK     :: 0.1 // m, from its axis forward to the eyes. Turning the head also moves them.
+	LOOK     :: [2]f64{2.8, 1.45} // radians, limits
+	ZOOM_LAG :: 0.08 // s, time constant
+	head.zoom *= math.pow(head.zoomed / head.zoom, 1 - math.exp(-dt / ZOOM_LAG)) // by factors, so that it looks equally fast at any zoom
+	head.look  = linalg.clamp(head.look, -LOOK, LOOK)
 	turned   := linalg.quaternion_angle_axis_f64(-head.look.x, {0, 0, 1}) * linalg.quaternion_angle_axis_f64(head.look.y, {1, 0, 0})
 	forward  := [3]f64{0, NECK, 0}
 	camera.position = aircraft.position + linalg.mul(aircraft.rotation, eyes - forward + linalg.mul(turned, forward))
