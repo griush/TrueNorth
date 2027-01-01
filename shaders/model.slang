@@ -106,7 +106,7 @@ void aircraft_depth_fragment() {}
 [shader("fragment")]
 float4 glass_fragment(Varyings input) : SV_Target {
 	Frame_Constants *f = constants.frame;
-	float4 color  = sample_texture(constants.color, Sampler.Sharp_Repeat, input.uv);
+	float4 color  = color_at(input.uv);
 	float3 normal = normalize(input.normal);
 	if (constants.normal != 0xFFFFFFFF) normal = bumpy(normal, sample_texture(constants.normal, Sampler.Sharp_Repeat, input.uv).xy * 2 - 1, input.relative, input.uv);
 	float  facing = -dot(normal, normalize(input.relative));

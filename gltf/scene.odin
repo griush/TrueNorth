@@ -38,6 +38,8 @@ Scene_Range :: struct { first, count, material: int } // in `indices`
 Scene_Material :: struct {
 	color:                [3]f32, // linear albedo
 	roughness, metalness: f32,
+	glass:                bool, // alpha mode BLEND or transmission, as in packs
+	opacity:              f32,  // of the glass
 }
 
 // The result is allocated with `allocator`, which should be an arena. `problem` is a user-facing message.
@@ -66,7 +68,14 @@ scene_read :: proc(path: string, allocator: runtime.Allocator) -> (scene: Scene,
 	for m, i in source.materials {
 		pbr   := m.pbrMetallicRoughness
 		color := pbr.baseColorFactor.? or_else 1
-		scene.materials[i] = {color.rgb, pbr.roughnessFactor.? or_else 1, pbr.metallicFactor.? or_else 1}
+		transmission := m.extensions.KHR_materials_transmission.transmissionFactor
+		scene.materials[i] = {
+			color     = color.rgb,
+			roughness = pbr.roughnessFactor.? or_else 1,
+			metalness = pbr.metallicFactor.? or_else 1,
+			glass     = m.alphaMode == "BLEND" || transmission > 0,
+			opacity   = color.a * (1 - transmission),
+		}
 		textured ||= pbr.baseColorTexture != nil || pbr.metallicRoughnessTexture != nil || m.normalTexture != nil
 	}
 	if textured { log.warnf("%s: textures of aircraft are not supported yet, only the colors of the materials are used", path) }

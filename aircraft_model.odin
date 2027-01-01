@@ -46,8 +46,9 @@ Aircraft_Part :: struct {
 // Triangles with a common material.
 Aircraft_Range :: struct {
 	first, count: int, // in the index buffer
-	tint:         [4]u8, // sRGB
+	tint:         [4]u8, // sRGB, and the opacity of glass
 	orm:          [4]u8,
+	glass:        bool,
 }
 
 // `error` is for the author of the aircraft, and allocated with the temporary allocator. Free the model with `aircraft_model_destroy`, unless this fails.
@@ -96,7 +97,8 @@ aircraft_model_load :: proc(device: ^gpu.Device, plane: aircraft.Aircraft, varia
 			to := &part.ranges[r]
 			to.first, to.count = first_index + range.first, range.count
 			for c in 0..<3 { to.tint[c] = unorm8(pack.from_linear(clamp(m.color[c], 0, 1))) }
-			to.tint.a = 255
+			to.glass  = m.glass
+			to.tint.a = unorm8(m.opacity) if m.glass else 255
 			for n, c in ([3]f32{1, m.roughness, m.metalness}) { to.orm[c] = unorm8(n) }
 		}
 	}
@@ -203,8 +205,9 @@ aircraft_poses :: proc(model: ^Aircraft_Model) -> []Pose {
 	return poses
 }
 
-// The pipeline must be one for model.slang. `frame` determines the view, and `at` is the camera-relative pose of the aircraft.
-aircraft_model_draw :: proc(model: ^Aircraft_Model, device: ^gpu.Device, cmd: ^gpu.Command_Buffer, frame: gpu.Address, at: Pose) {
+// The pipeline must be one for model.slang. `frame` determines the view, and `at` is the camera-relative pose of the aircraft. With `glass`, only the
+// glass is drawn, otherwise everything else.
+aircraft_model_draw :: proc(model: ^Aircraft_Model, device: ^gpu.Device, cmd: ^gpu.Command_Buffer, frame: gpu.Address, at: Pose, glass := false) {
 	poses := aircraft_poses(model)
 	for part, i in model.parts {
 		constants := Model_Constants{
@@ -221,6 +224,7 @@ aircraft_model_draw :: proc(model: ^Aircraft_Model, device: ^gpu.Device, cmd: ^g
 			orm      = NO_TEXTURE,
 		}
 		for range in part.ranges {
+			if range.glass != glass { continue }
 			constants.tint, constants.average_orm = range.tint, range.orm
 			gpu.cmd_push_constants(cmd, &constants)
 			gpu.cmd_draw_indexed(cmd, model.indices, range.first, range.count)

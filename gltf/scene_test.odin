@@ -13,6 +13,11 @@ In ours these are 0, x and z.
 @(private="file")
 FILE :: `{{
 	"asset": {{"version": "2.0"}}, "scene": 0, "scenes": [{{"nodes": [0]}}],
+	"materials": [
+		{{"alphaMode": "BLEND", "pbrMetallicRoughness": {{"baseColorFactor": [1, 1, 1, 0.25]}}}},
+		{{"extensions": {{"KHR_materials_transmission": {{"transmissionFactor": 0.75}}}}}},
+		{{"pbrMetallicRoughness": {{"baseColorFactor": [1, 1, 1, 0.25]}}}}
+	],
 	"nodes": [
 		{{"name": "body", "mesh": 0, "scale": [2, 2, 2], "translation": [0, 1, 0], "children": [1, 2]}},
 		{{"name": "rudder", "mesh": 0, "translation": [0, 0, 3], "rotation": [%.8f, 0, 0, %.8f]}},
@@ -54,4 +59,8 @@ parts_keep_their_hinges :: proc(t: ^testing.T) {
 	}
 	material := scene.materials[body.ranges[0].material]
 	testing.expect_value(t, material.color, [3]f32{DEFAULT_GREY, DEFAULT_GREY, DEFAULT_GREY})
+	for glass, i in ([4]bool{true, true, false, false}) { // the last one is the default material
+		testing.expect_value(t, scene.materials[i].glass, glass)
+		if glass { testing.expect_value(t, scene.materials[i].opacity, 0.25) }
+	}
 }

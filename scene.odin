@@ -430,6 +430,10 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	gpu.cmd_time(cmd, "Models")
 	gpu.cmd_begin_rendering(cmd, frame.size, {{texture = scene.picture.image, load_op = .Load}}, gpu.Depth_Target{texture = scene.depth, load_op = .Load})
 	models_draw(view.models, cmd, frame_address, camera, view.model_version, glass = true)
+	if plane != nil {
+		gpu.cmd_set_pipeline(cmd, view.models.glass)
+		aircraft_model_draw(plane, scene.device, cmd, frame_address, plane_pose, glass = true)
+	}
 	gpu.cmd_end_rendering(cmd)
 
 	gpu.cmd_time(cmd, "TAA")
