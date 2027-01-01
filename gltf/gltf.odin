@@ -71,10 +71,7 @@ Material :: struct {
 	alphaMode:            string,
 	alphaCutoff:          Maybe(f32),
 	normalTexture:        Maybe(Texture),
-	occlusionTexture:     Maybe(struct {
-		using texture: Texture,
-		strength:      Maybe(f32),
-	}),
+	occlusionTexture:     Maybe(Texture),
 	pbrMetallicRoughness: struct {
 		baseColorFactor:  Maybe([4]f32),
 		baseColorTexture: Maybe(Texture),
@@ -95,6 +92,7 @@ Material :: struct {
 Texture :: struct {
 	index:      int,
 	texCoord:   int,
+	strength:   Maybe(f32), // of the occlusion
 	extensions: struct {
 		KHR_texture_transform: struct {
 			offset:   [2]f32,

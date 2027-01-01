@@ -262,7 +262,7 @@ read_orm :: proc(source: gltf.Source, from: gltf.Material, most: int, packed_occ
 		orm = resize(orm, most)
 	}
 	if has_open && (!has_rough || open.index != rough.index) {
-		occlusion := resize(gltf.read_image(source, open.texture) or_return, most)
+		occlusion := resize(gltf.read_image(source, open) or_return, most)
 		if !has_rough {
 			orm = occlusion
 			for &p in orm.pixels { p.g, p.b = 1, 1 }

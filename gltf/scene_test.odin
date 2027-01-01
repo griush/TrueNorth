@@ -17,7 +17,7 @@ FILE :: `{{
 		{{"alphaMode": "BLEND", "pbrMetallicRoughness": {{"baseColorFactor": [1, 1, 1, 0.25]}}}},
 		{{"extensions": {{"KHR_materials_transmission": {{"transmissionFactor": 0.75}}}}}},
 		{{"pbrMetallicRoughness": {{"baseColorFactor": [1, 1, 1, 0.25]}}}},
-		{{"pbrMetallicRoughness": {{"baseColorTexture": {{"index": 2}}, "metallicRoughnessTexture": {{"index": 0}}}}, "normalTexture": {{"index": 1}}}}
+		{{"pbrMetallicRoughness": {{"baseColorTexture": {{"index": 2}}, "metallicRoughnessTexture": {{"index": 0}}}}, "normalTexture": {{"index": 1}}, "occlusionTexture": {{"index": 3, "strength": 0.5}}}}
 	],
 	"nodes": [
 		{{"name": "body", "mesh": 0, "scale": [2, 2, 2], "translation": [0, 1, 0], "children": [1, 2]}},
@@ -61,7 +61,8 @@ parts_keep_their_hinges :: proc(t: ^testing.T) {
 	material := scene.materials[body.ranges[0].material]
 	testing.expect_value(t, material.color, [3]f32{DEFAULT_GREY, DEFAULT_GREY, DEFAULT_GREY})
 	textured := scene.materials[3]
-	testing.expect_value(t, [4]int{textured.color_map, textured.normal_map, textured.rough_map, textured.open_map}, [4]int{2, 1, 0, -1})
+	testing.expect_value(t, [4]int{textured.color_map, textured.normal_map, textured.rough_map, textured.open_map}, [4]int{2, 1, 0, 3})
+	testing.expect_value(t, scene.materials[0].open_map, -1)
 	testing.expect_value(t, scene.materials[0].color_map, -1)
 	for glass, i in ([5]bool{true, true, false, false, false}) { // the last one is the default material
 		testing.expect_value(t, scene.materials[i].glass, glass)

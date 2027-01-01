@@ -77,7 +77,7 @@ scene_read :: proc(path: string, allocator: runtime.Allocator) -> (scene: Scene,
 			color_map  = index_of(pbr.baseColorTexture),
 			normal_map = index_of(m.normalTexture),
 			rough_map  = index_of(pbr.metallicRoughnessTexture),
-			open_map   = m.occlusionTexture.?.index if m.occlusionTexture != nil else -1,
+			open_map   = index_of(m.occlusionTexture),
 		}
 	}
 	return
