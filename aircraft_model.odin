@@ -29,9 +29,11 @@ Aircraft_Model :: struct {
 	design:            flight.Design, // for the physics
 	has_design:        bool, // otherwise it is only parked
 	controls:          aircraft.Controls,
-	values, targets:   []f64, // of these controls and then the flaps lever: where they are, and where they move to
+	values, targets:   []f64, // of these controls and then the built-in ones: where they are, and where they move to
 	held:              int, // the button or selector that the mouse holds, or -1
 	flaps_steps:       int, // that the mouse moved the flaps lever, until `flight_controls`
+	parking_clicked:   bool, // the lever of the parking brake, until `flight_controls`
+	instruments:       [aircraft.Instrument]f64, // what they show, in the units of their dials. Set it before drawing.
 	circuit:           electrical.Circuit,
 	power:             electrical.State, // of that circuit
 	lights:            []Aircraft_Light,
@@ -56,7 +58,9 @@ Aircraft_Part :: struct {
 	surface:         flight.Control_Surface, // that moves it
 	side:            f64,    // of that, see `aircraft.Moving_Part`
 	wheel:           int,    // in the physics model
-	control:         int,    // in `Aircraft_Model.controls`, or their number for the flaps lever
+	control:         int,    // in `Aircraft_Model.values`
+	instrument:      aircraft.Instrument,
+	dial:            aircraft.Dial,
 	angle:           f64,    // radians, with the control at 1
 	slide:           f64,    // m, the same
 	axis:            [3]f64, // hinge
@@ -127,7 +131,7 @@ aircraft_model_load :: proc(device: ^gpu.Device, loader: ^Loader, plane: aircraf
 		aircraft_model_destroy(device, model)
 		return nil, error
 	}
-	model.values, model.targets = make([]f64, len(model.controls.list) + 1, allocator), make([]f64, len(model.controls.list) + 1, allocator)
+	model.values, model.targets = make([]f64, len(model.controls.list) + len(aircraft.Built_In), allocator), make([]f64, len(model.controls.list) + len(aircraft.Built_In), allocator)
 	for control, i in model.controls.list { model.values[i], model.targets[i] = control.start, control.start }
 	if model.circuit, error = aircraft.electrical_read(plane.folder, variant.files[.Electrical], model.controls, allocator); error != "" {
 		error = fmt.tprint(error)
@@ -234,6 +238,7 @@ aircraft_model_connect :: proc(model: ^Aircraft_Model, parts: []Aircraft_Part, f
 		needs_side := false
 		switch moving.with {
 		case .Nothing:
+		case .Instrument: part.instrument, part.dial = moving.instrument, moving.dial
 		case .Surface:
 			for wing in model.design.wings[:model.design.wing_count] {
 				for surface in wing.surfaces {
@@ -252,7 +257,7 @@ aircraft_model_connect :: proc(model: ^Aircraft_Model, parts: []Aircraft_Part, f
 		case .Control:
 			part.control, part.angle, part.slide = -1, moving.angle, moving.slide
 			for control, i in model.controls.list { if control.name == moving.name { part.control = i } }
-			if moving.name == aircraft.FLAPS { part.control = len(model.controls.list) }
+			for name, i in aircraft.BUILT_IN { if name == moving.name { part.control = built_in_control(model, i) } }
 			if part.control < 0 { return fmt.tprintf("%s: moving.%s: the controls file has no control %s", file, moving.object, moving.name) }
 		}
 		if needs_side && moving.side == 0 {
@@ -298,7 +303,7 @@ part_vertices :: proc(part: ^Aircraft_Part, from: []gltf.Scene_Vertex, to: ^[dyn
 	part.low, part.size       = low, linalg.max(high - low, [3]f32{1e-6, 1e-6, 1e-6})
 	part.uv_low, part.uv_size = uv_low, linalg.max(uv_high - uv_low, [2]f32{1e-6, 1e-6})
 	for v in from {
-		vertex := pack.Vertex{open = max(u16), normal = pack.fold_direction(v.normal if v.normal != 0 else {0, 0, 1})}
+		vertex := pack.Vertex{open = pack.fraction(v.open), normal = pack.fold_direction(v.normal if v.normal != 0 else {0, 0, 1})}
 		for n, c in (v.position - part.low) / part.size  { vertex.position[c] = pack.fraction(n) }
 		for n, c in (v.uv - part.uv_low) / part.uv_size { vertex.uv[c] = pack.fraction(n) }
 		append(to, vertex)
@@ -322,6 +327,7 @@ part_angle :: proc(model: ^Aircraft_Model, part: Aircraft_Part) -> f64 {
 	case .Wheel:     return -math.mod(motion.wheels[part.wheel].turned, math.TAU) // the top moves forward
 	case .Propeller: return math.mod(motion.propeller_angle, math.TAU)
 	case .Control:   return part.angle * part_value(model, part)
+	case .Instrument: return aircraft.dial_angle(part.dial, model.instruments[part.instrument])
 	case .Steering:
 		index := 0
 		for wheel in model.design.wheels[:model.design.wheel_count] {
@@ -332,8 +338,17 @@ part_angle :: proc(model: ^Aircraft_Model, part: Aircraft_Part) -> f64 {
 	return 0
 }
 
-// Of its control, 0 to 1, with a smooth start and end.
-part_value :: proc(model: ^Aircraft_Model, part: Aircraft_Part) -> f64 { return math.smoothstep(0.0, 1.0, model.values[part.control]) }
+// Of its control. What moves between positions has a smooth start and end.
+part_value :: proc(model: ^Aircraft_Model, part: Aircraft_Part) -> f64 {
+	value := model.values[part.control]
+	return value if part.control > built_in_control(model, .Parking_Brake) else math.smoothstep(0.0, 1.0, value)
+}
+
+// Those that move between positions, and take time for it. They come first in the enum.
+BUILT_IN_LEVERS :: bit_set[aircraft.Built_In]{.Flaps, .Parking_Brake}
+
+// Index in `values`.
+built_in_control :: proc(model: ^Aircraft_Model, control: aircraft.Built_In) -> int { return len(model.controls.list) + int(control) }
 
 // Of each part, in the axes of the aircraft. Allocated with the temporary allocator.
 aircraft_poses :: proc(model: ^Aircraft_Model) -> []Pose {

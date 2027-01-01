@@ -413,6 +413,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			surfaces := &installed.model.motion.surfaces
 			surfaces.roll += sim.model.roll_tab
 			surfaces.yaw  += sim.model.yaw_tab
+			installed.model.instruments = instruments_at(&sim, plane)
 		}
 
 		here := earth.location(camera.position)

@@ -37,14 +37,51 @@ Light_Color :: enum { Red, Green, White }
 
 // An object of the model that turns or slides with something else.
 Moving_Part :: struct {
-	object:  string, // its name in the model
-	with:    Moves_With,
-	name:    string, // of the surface or wheel in the airframe, or the control
-	side:    f64,    // 1 is right, -1 is left, and 0 if it is not specified
-	axis:    [3]f64, // in the axes of the object, see `Moving` in api.lua for its direction
-	blurred: bool,   // when it turns fast
-	angle:   f64,    // radians, when the control is at 1
-	slide:   f64,    // m along the axis, when the control is at 1
+	object:     string, // its name in the model
+	with:       Moves_With,
+	name:       string, // of the surface or wheel in the airframe, or the control
+	side:       f64,    // 1 is right, -1 is left, and 0 if it is not specified
+	axis:       [3]f64, // in the axes of the object, see `Moving` in api.lua for its direction
+	blurred:    bool,   // when it turns fast
+	angle:      f64,    // radians, when the control is at 1
+	slide:      f64,    // m along the axis, when the control is at 1
+	instrument: Instrument,
+	dial:       Dial,
+}
+
+// What a needle can show.
+Instrument :: enum {
+	Airspeed, // indicated, in knots
+}
+
+@(rodata)
+INSTRUMENTS := [Instrument]string{
+	.Airspeed = "airspeed",
+}
+
+// Marks of a dial, in ascending order. The needle moves linearly between them, and stops at the first and last one.
+Dial :: struct {
+	marks: [MOST_MARKS]Mark,
+	count: int,
+}
+
+Mark :: struct {
+	reading: f64,
+	angle:   f64, // radians
+}
+
+MOST_MARKS :: 32
+
+dial_angle :: proc(dial: Dial, reading: f64) -> f64 {
+	if dial.count == 0 { return 0 }
+	dial := dial
+	for to, i in dial.marks[:dial.count] {
+		if reading > to.reading { continue }
+		if i == 0 { return to.angle }
+		from := dial.marks[i - 1]
+		return math.lerp(from.angle, to.angle, (reading - from.reading) / (to.reading - from.reading))
+	}
+	return dial.marks[dial.count - 1].angle
 }
 
 Moves_With :: enum {
@@ -54,6 +91,7 @@ Moves_With :: enum {
 	Steering, // the same wheel, but around the strut
 	Propeller,
 	Control,  // of the controls file
+	Instrument,
 }
 
 // `folder` is that of the aircraft, and `file` a path in it.
@@ -140,7 +178,7 @@ moving_read :: proc(r: ^Reader, allocator: runtime.Allocator) -> (moving: []Movi
 			if !enter(r, object) { break }
 			part := &moving[i]
 			part.object = strings.clone(object, allocator)
-			surface, wheel, steering, control, axis, side: string
+			surface, wheel, steering, control, instrument, axis, side: string
 			propeller: bool
 			fields(r, {
 				{name = "surface", to = &surface, optional = true},
@@ -149,6 +187,8 @@ moving_read :: proc(r: ^Reader, allocator: runtime.Allocator) -> (moving: []Movi
 				{name = "propeller", to = &propeller, optional = true},
 				{name = "control", to = &control, optional = true},
 				{name = "angle", to = Angle(&part.angle), low = -360, high = 360, optional = true},
+				{name = "instrument", to = &instrument, optional = true},
+				{name = "dial", to = Table{}},
 				{name = "slide", to = &part.slide, low = -10, high = 10, optional = true},
 				{name = "axis", to = &axis},
 				{name = "side", to = &side, optional = true},
@@ -166,7 +206,14 @@ moving_read :: proc(r: ^Reader, allocator: runtime.Allocator) -> (moving: []Movi
 				choices, part.with = choices + 1, .Control
 				part.name = strings.clone(control, allocator)
 			}
-			if choices != 1 { fail(r, "", "must have one of surface, wheel, steering, propeller and control") }
+			if instrument != "" {
+				choices, part.with = choices + 1, .Instrument
+				known := false
+				for name, i in INSTRUMENTS { if name == instrument { part.instrument, known = i, true } }
+				if !known { fail(r, "instrument", "must be airspeed") }
+			}
+			if choices != 1 { fail(r, "", "must have one of surface, wheel, steering, propeller, control and instrument") }
+			if instrument != "" { part.dial = dial_read(r) } else if enter(r, "dial", optional = true) { fail(r, "", "is only for instruments") }
 			if part.with == .Control && part.angle == 0 && part.slide == 0 { fail(r, "angle", "is missing. It is how far the control turns it. Or use slide, for how far it moves it.") }
 			if part.with != .Control && part.angle != 0 { fail(r, "angle", "is only for controls") }
 			if part.with != .Control && part.slide != 0 { fail(r, "slide", "is only for controls") }
@@ -190,5 +237,24 @@ moving_read :: proc(r: ^Reader, allocator: runtime.Allocator) -> (moving: []Movi
 		}
 		leave(r)
 	}
+	return
+}
+
+// The field `dial` of the current table.
+@(private="file")
+dial_read :: proc(r: ^Reader) -> (dial: Dial) {
+	if !enter(r, "dial") { return }
+	dial.count = count(r)
+	if dial.count < 2 || dial.count > MOST_MARKS {
+		fail(r, "", "must have 2 to %d marks", MOST_MARKS)
+		return {}
+	}
+	for &mark, i in dial.marks[:dial.count] {
+		if !enter_element(r, i + 1) { return }
+		mark = {element(r, 1, -1e6, 1e6), math.to_radians(element(r, 2, -3600, 3600))}
+		if r.error == "" && i > 0 && mark.reading <= dial.marks[i - 1].reading { fail(r, "1", "must be larger than that of the mark before") }
+		leave(r)
+	}
+	leave(r)
 	return
 }

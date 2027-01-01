@@ -239,7 +239,7 @@ _corner_at :: proc(points: [][3]f32, t: [3]Corner, point: u32) -> Corner {
 	uu, uv, vv := linalg.dot(u, u), linalg.dot(u, v), linalg.dot(v, v)
 	pu, pv     := linalg.dot(p, u), linalg.dot(p, v)
 	area := uu * vv - uv * uv
-	if area <= 1e-12 * uu * vv { return {point, t[0].normal, t[0].uv, t[0].material} }
+	if area <= 1e-12 * uu * vv { return {point, t[0].normal, t[0].uv, t[0].open, t[0].material} }
 	// Limits extrapolation for sliver triangles.
 	x, y := clamp((pu * vv - pv * uv) / area, -2, 3), clamp((pv * uu - pu * uv) / area, -2, 3)
 	return {

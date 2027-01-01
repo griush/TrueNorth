@@ -26,6 +26,7 @@ Action :: enum {
 	Brake,    // 1 is full braking. With the rudder, only on that side.
 	Brake_Left, // for pedals
 	Brake_Right,
+	Parking_Brake, // sets or releases it
 	Flaps_Down, // one step
 	Flaps_Up,
 	Look_X,   // rotates the chase camera. Positive is right
@@ -45,6 +46,7 @@ ACTION_KINDS := [Action]input.Kind{
 	.Brake         = .Axis,
 	.Brake_Left    = .Axis,
 	.Brake_Right   = .Axis,
+	.Parking_Brake = .Button,
 	.Flaps_Down    = .Button,
 	.Flaps_Up      = .Button,
 	.Look_X        = .Axis,
@@ -54,7 +56,7 @@ ACTION_KINDS := [Action]input.Kind{
 	.Restart       = .Button,
 }
 
-FLIGHT_ACTIONS :: bit_set[Action]{.Pitch, .Roll, .Yaw, .Throttle, .Trim, .Brake, .Brake_Left, .Brake_Right, .Flaps_Down, .Flaps_Up}
+FLIGHT_ACTIONS :: bit_set[Action]{.Pitch, .Roll, .Yaw, .Throttle, .Trim, .Brake, .Brake_Left, .Brake_Right, .Parking_Brake, .Flaps_Down, .Flaps_Up}
 
 // Where bindings come from. Later ones replace those of the same device.
 Bindings_Source :: enum {
@@ -209,9 +211,11 @@ aircraft_controls_update :: proc(plane: ^Aircraft_Model, controls: ^input.State,
 		step := dt / max(control.time, dt) if dt > 0 else 0
 		plane.values[i] += clamp(target^ - plane.values[i], -step, step)
 	}
-	FLAPS_LEVER_TIME :: 0.3 // s
-	flaps := len(plane.controls.list)
-	plane.values[flaps] += clamp(plane.targets[flaps] - plane.values[flaps], -dt / FLAPS_LEVER_TIME, dt / FLAPS_LEVER_TIME)
+	LEVER_TIME :: 0.3 // s
+	for lever in BUILT_IN_LEVERS {
+		n := built_in_control(plane, lever)
+		plane.values[n] += clamp(plane.targets[n] - plane.values[n], -dt / LEVER_TIME, dt / LEVER_TIME)
+	}
 	electrical.update(plane.circuit, &plane.power, plane.values, plane.motion.propeller_speed * 60 / math.TAU, dt)
 	// The button of a tripped breaker pops out.
 	for state, i in plane.power.switches {
@@ -239,12 +243,14 @@ flight_controls :: proc(controls: ^input.State, last: flight.Controls, plane: ^A
 		#reverse for position in positions { if position < last.flaps - SAME { flaps = position; break } }
 	}
 
-	if plane != nil { plane.targets[len(plane.controls.list)] = flaps }
+	parking := last.parking_brake
+	if input.pressed(controls, Action.Parking_Brake) { parking = !parking }
+	if plane != nil && plane.parking_clicked { parking, plane.parking_clicked = !parking, false }
 
 	// Few devices have a brake for each side, so the rudder releases the opposite one. Aircraft with a caster need this to steer.
 	brake := max(input.value(controls, Action.Brake), 0)
 	yaw   := input.value(controls, Action.Yaw)
-	return {
+	now   := flight.Controls{
 		pitch    = input.value(controls, Action.Pitch),
 		roll     = input.value(controls, Action.Roll),
 		yaw      = yaw,
@@ -252,6 +258,20 @@ flight_controls :: proc(controls: ^input.State, last: flight.Controls, plane: ^A
 		trim     = input.value(controls, Action.Trim) * 2 - 1,
 		brake_left  = max(brake * (1 - max(yaw, 0)), input.value(controls, Action.Brake_Left)),
 		brake_right = max(brake * (1 - max(-yaw, 0)), input.value(controls, Action.Brake_Right)),
+		parking_brake = parking,
 		flaps    = flaps,
 	}
+	if plane != nil {
+		// What moves with them in the cockpit.
+		positions := [aircraft.Built_In]f64{
+			.Flaps = flaps, .Parking_Brake = 1 if parking else 0, .Throttle = now.throttle, .Pitch = now.pitch, .Roll = now.roll, .Yaw = now.yaw, .Trim = now.trim,
+			.Brake_Left = now.brake_left, .Brake_Right = now.brake_right,
+		}
+		for position, i in positions {
+			n := built_in_control(plane, i)
+			plane.targets[n] = position
+			if i not_in BUILT_IN_LEVERS { plane.values[n] = position } // these take time, see `aircraft_controls_update`
+		}
+	}
+	return now
 }

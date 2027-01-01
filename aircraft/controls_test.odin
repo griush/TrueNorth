@@ -24,6 +24,9 @@ reads_controls :: proc(t: ^testing.T) {
 		testing.expect_value(t, controls.list[0], Control{name = "door", time = 2, keys = "L"})
 		testing.expect_value(t, controls.list[1], Control{name = "heat", kind = .Lever, start = 0.5})
 	}
+	controls, error = read("return { controls = { cap = {}, fire = { guard = 'cap' } } }")
+	testing.expect_value(t, error, "")
+	if testing.expect_value(t, len(controls.list), 2) { testing.expect_value(t, controls.list[1].guard, 0) }
 	for c in ([][2]string{
 		{"return { flaps = { 0 } }", "flaps must have at least two"},
 		{"return { flaps = { 0, 1, 0.5 } }", "flaps must be in ascending order"},
@@ -31,6 +34,8 @@ reads_controls :: proc(t: ^testing.T) {
 		{"return { flaps = { 0, '1' } }", "flaps.2 must be a number"},
 		{"return { controls = { ['my door'] = {} } }", "must only have letters"},
 		{"return { controls = { door = { kind = 'knob' } } }", "controls.door.kind must be switch, button, lever or selector"},
+		{"return { controls = { door = { guard = 'cap' } } }", "controls.door.guard is cap, but there is no other control"},
+		{"return { controls = { pitch = {} } }", "needs another name"},
 		{"return { controls = { door = { start = 0.5 } } }", "controls.door.start must be 0 or 1"},
 		{"return { controls = { door = { key = 'L' } } }", "controls.door.key is not a known field"},
 	}) {

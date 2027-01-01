@@ -29,6 +29,7 @@ Scene_Part :: struct {
 Scene_Vertex :: struct {
 	position, normal: [3]f32,
 	uv:               [2]f32,
+	open:             f32, // to the sky, 0 to 1, if the file has the custom attribute _OPEN. Otherwise 1.
 }
 
 Scene_Range :: struct { first, count, material: int } // in `indices`
@@ -117,7 +118,7 @@ add_part :: proc(
 			piece := read_piece(source, primitive, linalg.inverse(pose) * to_world) or_return
 			first := len(indices)
 			for corner in piece.corners {
-				vertex := Scene_Vertex{piece.points[corner.point], linalg.normalize0(corner.normal) + 0, corner.uv + 0}
+				vertex := Scene_Vertex{piece.points[corner.point], linalg.normalize0(corner.normal) + 0, corner.uv + 0, corner.open}
 				number, found := known[vertex]
 				if !found {
 					number = u32(len(vertices))

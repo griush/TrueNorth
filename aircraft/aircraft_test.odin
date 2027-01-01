@@ -131,7 +131,17 @@ exterior_has_a_model :: proc(t: ^testing.T) {
 	exterior, error = read("return { model = 'a.glb', moving = { door = { control = 'door', axis = 'y', angle = 180 } } }")
 	testing.expect_value(t, error, "")
 	if testing.expect_value(t, len(exterior.moving), 1) { testing.expect_value(t, exterior.moving[0], Moving_Part{object = "door", with = .Control, name = "door", axis = {0, 1, 0}, angle = math.PI}) }
+	exterior, error = read("return { model = 'a.glb', moving = { needle = { instrument = 'airspeed', axis = '-z', dial = { { 0, 0 }, { 40, 20 }, { 200, 340 } } } } }")
+	testing.expect_value(t, error, "")
+	if testing.expect_value(t, len(exterior.moving), 1) {
+		dial := exterior.moving[0].dial
+		for c in ([][2]f64{{-5, 0}, {0, 0}, {20, 10}, {40, 20}, {120, 180}, {200, 340}, {300, 340}}) { testing.expectf(t, abs(math.to_degrees(dial_angle(dial, c[0])) - c[1]) < 1e-6, "%v", c) }
+	}
 	for c in ([][2]string{
+		{"return { model = 'a.glb', moving = { n = { instrument = 'airspeed', axis = 'z' } } }", "moving.n.dial is missing"},
+		{"return { model = 'a.glb', moving = { n = { instrument = 'fuel', axis = 'z', dial = { { 0, 0 }, { 1, 1 } } } } }", "moving.n.instrument must be airspeed"},
+		{"return { model = 'a.glb', moving = { n = { instrument = 'airspeed', axis = 'z', dial = { { 0, 0 }, { 0, 1 } } } } }", "moving.n.dial.2.1 must be larger"},
+		{"return { model = 'a.glb', moving = { n = { control = 'door', angle = 5, axis = 'z', dial = { { 0, 0 }, { 1, 1 } } } } }", "moving.n.dial is only"},
 		{"return { model = 'a.glb', moving = { door = { control = 'door', axis = 'y' } } }", "moving.door.angle is missing"},
 		{"return { model = 'a.glb', moving = { fin = { surface = 'rudder', axis = 'z', angle = 5 } } }", "moving.fin.angle is only"},
 		{"", "exterior.lua: must return a table"},

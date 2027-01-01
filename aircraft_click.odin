@@ -6,7 +6,7 @@ import "forge:platform"
 
 // What a click moves.
 Clickable :: struct {
-	control: int, // in `Aircraft_Model.controls`, or their number for the flaps lever
+	control: int, // in `Aircraft_Model.values`
 	by:      int, // for what has several positions: a step forwards with 1, or backwards with -1
 	cursor:  platform.Cursor,
 }
@@ -38,7 +38,11 @@ aircraft_control_at :: proc(model: ^Aircraft_Model, at: Pose, from, direction: [
 		part := model.parts[i]
 		if part.with != .Control { continue }
 		found = {control = part.control, cursor = .Hand}
+		if part.control == built_in_control(model, .Parking_Brake) { return found, true }
+		if part.control > built_in_control(model, .Flaps) { return found, false }
 		if part.control < len(model.controls.list) {
+			// Through an opening of its cover, a click moves the cover.
+			if guard, guarded := model.controls.list[part.control].guard.?; guarded && model.values[guard] < 0.5 { return {control = guard, cursor = .Hand}, true }
 			#partial switch model.controls.list[part.control].kind {
 			case .Lever:           return found, false // these need dragging
 			case .Switch, .Button: return found, true
@@ -54,8 +58,12 @@ aircraft_control_at :: proc(model: ^Aircraft_Model, at: Pose, from, direction: [
 // Moves it as its key does. A button stays pressed until `model.held` is -1 again.
 aircraft_control_click :: proc(model: ^Aircraft_Model, clicked: Clickable) {
 	n := clicked.control
-	if n == len(model.controls.list) {
+	if n == built_in_control(model, .Flaps) {
 		model.flaps_steps = clicked.by
+		return
+	}
+	if n == built_in_control(model, .Parking_Brake) {
+		model.parking_clicked = true
 		return
 	}
 	switch control := model.controls.list[n]; control.kind {

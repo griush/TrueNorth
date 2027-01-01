@@ -1,5 +1,6 @@
 package truenorth
 
+import "aircraft"
 import "astronomy"
 import "core:log"
 import "core:math"
@@ -41,7 +42,6 @@ Simulation :: struct {
 	stopped:           bool,  // aircraft state is frozen, while time continues
 	start:             Place,
 	starts:            int,   // number of teleports to `start`, for change detection
-	parked:            bool,  // brakes set until power is applied
 	placing:           f64,   // s, remaining time during which the aircraft is snapped to the ground
 }
 
@@ -49,7 +49,6 @@ STEP :: 1.0 / 120 // s
 
 START_AIRSPEED   :: 60  // m/s
 MIN_START_HEIGHT :: 100 // m AGL
-PARKED_THROTTLE  :: 0.1
 PLACING_TIME     :: 1.0 // s after loading, as finer terrain levels can change the ground height
 
 // Without an aircraft, see `simulation_set_aircraft`.
@@ -108,15 +107,13 @@ simulation_teleport :: proc(sim: ^Simulation, place: Place) {
 	}
 	if place.on_ground {
 		sim.current  = flight.state_make(place_position(place), place_orientation(place), 0)
-		sim.controls = {}
+		sim.controls = {parking_brake = true}
 		sim.placing  = PLACING_TIME
-		sim.parked   = true
 		flight.settle(&sim.current, &sim.model, sim.controls, environment_at(sim, sim.current, nil))
 		sim.previous = sim.current
 		return
 	}
 	sim.placing  = 0
-	sim.parked   = false
 	sim.current  = flight.state_make(place_position(place), place_orientation(place), START_AIRSPEED)
 	level, ok   := flight.level_flight(&sim.model, START_AIRSPEED, {density = environment_at(sim, sim.current, nil).air.density})
 	if !ok { level = {throttle = 0.75} }
@@ -187,9 +184,6 @@ simulation_advance :: proc(sim: ^Simulation, ground: ^Ground, dt: f64) {
 		return
 	}
 
-	if sim.controls.throttle > PARKED_THROTTLE { sim.parked = false }
-	if sim.parked { sim.controls.brake = 1 }
-
 	sim.unspent += passed
 	for sim.unspent >= STEP {
 		sim.unspent -= STEP
@@ -233,6 +227,15 @@ simulation_put_on_ground :: proc(sim: ^Simulation, ground: ^Ground) {
 	sim.current.position    = position + slope * flight.standing_height(&sim.model)
 	sim.current.velocity    = 0
 	sim.previous = sim.current
+}
+
+// What the instruments of the aircraft show.
+instruments_at :: proc(sim: ^Simulation, state: flight.State) -> (shown: [aircraft.Instrument]f64) {
+	SEA_LEVEL_DENSITY :: 1.225 // kg/m³, for which airspeed indicators are made
+	air     := environment_at(sim, state, nil).air
+	forward := max(flight.readings(state, air).velocity.y, 0) // the pitot tube points ahead
+	shown[.Airspeed] = forward * math.sqrt(air.density / SEA_LEVEL_DENSITY) * KNOTS
+	return
 }
 
 // External conditions acting on the aircraft. Without `ground`, terrain is ignored.

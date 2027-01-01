@@ -60,6 +60,9 @@
 -- In Blender, the nose points to +Y, up is +Z, and the units are meters. Export with "+Y Up" and "Apply Modifiers". Materials can
 -- have a color, roughness, metalness and normal map, as PNG or JPEG of up to 4096 pixels. The color is multiplied by that of the material, so several
 -- materials can share the maps. A material with an alpha below 1, or with transmission, is glass.
+--
+-- Cockpits are darker than the outside. Without more information, every surface gets the full light of the sky. To change that, give the mesh an attribute
+-- called _OPEN in Blender, with a float per vertex: 1 sees the whole sky, and 0 none of it. Enable Attributes under Data > Mesh in the exporter.
 ---@class Exterior
 ---@field model string path of the .glb file
 ---@field moving? table<string, Moving> parts that move. The keys are the names of the objects in Blender.
@@ -95,7 +98,9 @@
 ---@field wheel? string name of a wheel in the airframe, to roll with it
 ---@field steering? string name of a wheel in the airframe, to turn left and right with it, such as its fork
 ---@field propeller? boolean turns with the propeller, such as its blades and spinner
----@field control? string name of a control in the controls file, such as a door, or "flaps" for the flaps lever of all aircraft
+---@field control? string name of a control in the controls file, such as a door, or one that all aircraft have: "flaps", "parking_brake", "throttle", "brake_left" and "brake_right" go from 0 to 1, and "pitch", "roll", "yaw" and "trim" from -1 to 1, where 1 is nose up, right wing down and nose right
+---@field instrument? "airspeed" for a needle: the indicated airspeed in knots
+---@field dial? number[][] of an instrument: marks as { reading, degrees } in ascending order, 2 to 32. The degrees are as for `angle`, from how the object is modeled. The needle moves evenly between two marks, and stops at the first and last.
 ---@field slide? number m that it moves along the axis with the control at 1, such as the button of a breaker. A control needs this or an angle, or both.
 ---@field angle? number degrees that it turns with the control at 1. Seen with the axis pointing at you, positive is counterclockwise.
 ---@field axis "x"|"y"|"z"|"-x"|"-y"|"-z" the local axis of the object along the hinge, as Blender shows it with the Local orientation. It must point to the right for wings and wheels, up for a rudder and steering, and forward for a propeller. If it is opposite, add the minus. Any for a control.
@@ -261,6 +266,7 @@
 ---@field returns? boolean for a selector: its last position returns to the one before when released, such as the START of a key
 ---@field time? number s, to move from one end to the other. At once by default.
 ---@field start? number initial value. 0 by default.
+---@field guard? string name of the control of its cover. While that is at 0, a click on this one moves the cover instead, as it may be visible through an opening. Keys still move it.
 ---@field keys? string default keys, until the pilot saves others. For a lever, two keys for up and down, and the change per second. For a selector, a step forwards. The one for a step backwards has the same name with _back in the Controls panel.
 
 -- The table that the electrical file returns. Batteries, alternators and other sources feed buses, which feed loads, through switches that follow the controls:

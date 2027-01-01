@@ -33,8 +33,8 @@ Controls :: struct {
 	yaw:      f64, // -1 to 1, positive is nose right
 	throttle: f64, //  0 to 1
 	trim:     f64, // -1 to 1, added to pitch
-	brake:    f64, //  0 to 1, on both sides
-	brake_left, brake_right: f64, // 0 to 1, each side. The stronger one of these and `brake` counts.
+	brake_left, brake_right: f64, // 0 to 1, each side
+	parking_brake: bool, // brakes both sides fully
 	flaps:    f64, //  0 to 1
 }
 

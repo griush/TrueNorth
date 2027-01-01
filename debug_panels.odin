@@ -275,10 +275,9 @@ electrical_section :: proc(ui: ^debug_ui.State, plane: ^Aircraft_Model) {
 }
 
 @(private="file")
-brakes_text :: proc(parked: bool, c: flight.Controls) -> string {
-	if parked { return "parking" }
-	left, right := max(c.brake, c.brake_left), max(c.brake, c.brake_right)
-	return fmt.tprintf("left %.0f %%, right %.0f %%", left * 100, right * 100) if left > 0 || right > 0 else "off"
+brakes_text :: proc(c: flight.Controls) -> string {
+	if c.parking_brake { return "parking" }
+	return fmt.tprintf("left %.0f %%, right %.0f %%", c.brake_left * 100, c.brake_right * 100) if c.brake_left > 0 || c.brake_right > 0 else "off"
 }
 
 // Flight telemetry and live editing of the flight model. Sliders accept drag, or shift + click for text input.
@@ -293,8 +292,7 @@ flight_sections :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, 
 	// For gliders, and aircraft without an engine yet.
 	if sim.design.engine.propeller.blades == 0 {
 		if .SUBMIT in mu.button(ctx, "Push (+5 m/s)") {
-			sim.parked = false
-			sim.controls.brake = 0
+			sim.controls.parking_brake = false
 			sim.current.velocity += flight.nose(sim.current) * 5
 		}
 	}
@@ -320,7 +318,7 @@ flight_sections :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, 
 		debug_ui.value(ui, "Propeller",       "%.0f rpm", state.propeller_speed * 60 / math.TAU)
 		debug_ui.value(ui, "Trim",            "%+.0f %%", sim.controls.trim * 100)
 		debug_ui.value(ui, "Flaps",           "%.0f %%", state.surfaces.flaps * 100)
-		debug_ui.value(ui, "Brakes",          "%s", brakes_text(sim.parked, state.surfaces))
+		debug_ui.value(ui, "Brakes",          "%s", brakes_text(state.surfaces))
 	}
 
 	if .ACTIVE in mu.header(ctx, "Forces", {.EXPANDED}) {

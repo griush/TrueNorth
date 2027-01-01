@@ -292,7 +292,7 @@ test_simplify :: proc(t: ^testing.T) {
 	defer delete(corners)
 	for i in 0..<N * N {
 		a := u32(i / N * (N + 1) + i % N)
-		for point in ([]u32{a, a + 1, a + N + 2, a, a + N + 2, a + N + 1}) { append(&corners, Corner{point, {0, 0, 1}, points[point].xy, 0}) }
+		for point in ([]u32{a, a + 1, a + N + 2, a, a + N + 2, a + N + 1}) { append(&corners, Corner{point, {0, 0, 1}, points[point].xy, 1, 0}) }
 	}
 	simple := _simplify({0, points[:], corners[:]}, 200)
 	defer delete(simple.corners)

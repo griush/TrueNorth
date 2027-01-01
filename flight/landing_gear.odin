@@ -101,7 +101,7 @@ wheel_angle :: proc(w: Wheel, motion: Wheel_Motion, controls: Controls) -> f64 {
 wheel_brake :: proc(w: Model_Wheel, controls: Controls) -> f64 {
 	if !w.brake { return 0 }
 	own := controls.brake_right if w.side > 0 else controls.brake_left if w.side < 0 else 0
-	return clamp(max(controls.brake, own), 0, 1)
+	return 1 if controls.parking_brake else clamp(own, 0, 1)
 }
 
 // Ground reaction on one wheel. `up` is the ground normal in body axes.

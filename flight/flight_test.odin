@@ -578,7 +578,7 @@ drive :: proc(state: ^State, model: ^Model, controls: Controls, seconds: f64) {
 parked :: proc(model: ^Model) -> (state: State) {
 	state = {position = {0, 0, standing_height(model)}, orientation = 1}
 	settle(&state, model, {}, runway(state))
-	drive(&state, model, {brake = 1}, 2)
+	drive(&state, model, {parking_brake = true}, 2)
 	return
 }
 
@@ -593,9 +593,9 @@ stands_on_its_wheels :: proc(t: ^testing.T) {
 	model := model_make(TRAINER)
 	state := parked(&model)
 	before := state.position
-	drive(&state, &model, {brake = 1}, 10)
+	drive(&state, &model, {parking_brake = true}, 10)
 	testing.expectf(t, linalg.distance(state.position, before) < 0.15, "displacement with brakes applied: %.2f m", linalg.distance(state.position, before))
-	near(t, forces(state, &model, {brake = 1}, runway(state)).ground.z / (model.mass * GRAVITY), 1, 0.02, "load on the wheels")
+	near(t, forces(state, &model, {parking_brake = true}, runway(state)).ground.z / (model.mass * GRAVITY), 1, 0.02, "load on the wheels")
 	testing.expect(t, !touches_ground(state, &model, runway(state).ground), "ground contact other than the wheels")
 }
 
@@ -640,7 +640,7 @@ brakes_and_steers :: proc(t: ^testing.T) {
 	start := state.position.y
 	for _ in 0..<int(30 / DT) {
 		if state.velocity.y < 0.5 { break }
-		step(&state, &model, {brake = 1, yaw = clamp(-6 * heading(state), -1, 1)}, runway(state), DT)
+		step(&state, &model, {parking_brake = true, yaw = clamp(-6 * heading(state), -1, 1)}, runway(state), DT)
 	}
 	near(t, state.position.y - start, 140, 40, "braking distance")
 
@@ -677,7 +677,7 @@ steers_with_the_brakes :: proc(t: ^testing.T) {
 	state = parked(&model)
 	state.velocity.y = 25
 	state.wheels[nose].angle = 20 * DEG
-	drive(&state, &model, {brake = 1}, 2)
+	drive(&state, &model, {parking_brake = true}, 2)
 	near(t, state.wheels[nose].angle / DEG, 0, 1, "angle of the nose wheel")
 	near(t, heading(state) / DEG, 0, 3, "heading")
 }
@@ -692,8 +692,8 @@ wheels_roll_without_slipping :: proc(t: ^testing.T) {
 	near(t, (state.wheels[0].turned - turned) * model.wheels[0].radius, state.position.y - start, 0.1, "distance that the wheel rolled")
 	// In the air they stop, at once with the brakes.
 	state.position.z += 50
-	step(&state, &model, {brake = 1}, {gravity = {0, 0, -GRAVITY}, air = standard_air(0)}, DT)
-	for _ in 0..<int(1 / DT) { step(&state, &model, {brake = 1}, {gravity = {0, 0, -GRAVITY}, air = standard_air(0)}, DT) }
+	step(&state, &model, {parking_brake = true}, {gravity = {0, 0, -GRAVITY}, air = standard_air(0)}, DT)
+	for _ in 0..<int(1 / DT) { step(&state, &model, {parking_brake = true}, {gravity = {0, 0, -GRAVITY}, air = standard_air(0)}, DT) }
 	near(t, state.wheels[0].speed, 0, 1, "speed of the wheel")
 }
 
@@ -706,7 +706,7 @@ nose_dives_little_when_braking :: proc(t: ^testing.T) {
 	state.velocity.y = 20
 	lowest, last: f64
 	for _ in 0..<int(12 / DT) {
-		step(&state, &model, {brake = 1}, runway(state), DT)
+		step(&state, &model, {parking_brake = true}, runway(state), DT)
 		last   = pitch(state) - level
 		lowest = min(lowest, last)
 	}
@@ -802,7 +802,7 @@ lands_with_flaps :: proc(t: ^testing.T) {
 		controls.throttle = clamp(0.3 + 0.15 * (32 - state.velocity.y), 0, 1) if above > 4 && touched == 0 else 0
 		controls.roll     = clamp(2 * right.z, -1, 1)
 		controls.yaw      = clamp(-4 * heading(state), -1, 1)
-		if touched > 0 { controls.pitch, controls.brake = 0.1, 1 }
+		if touched > 0 { controls.pitch, controls.parking_brake = 0.1, true }
 		step(&state, &model, controls, runway(state), DT)
 		if !testing.expect(t, !touches_ground(state, &model, runway(state).ground), "ground contact other than the wheels") { return }
 		if touched == 0 && forces(state, &model, controls, runway(state)).ground.z > 0 {
@@ -843,11 +843,11 @@ test_parked_in_the_wind :: proc(t: ^testing.T) {
 			state := State{position = {0, 0, standing_height(&model)}, orientation = 1}
 			environment := runway(state)
 			environment.air.velocity = wind
-			settle(&state, &model, {brake = 1}, environment)
+			settle(&state, &model, {parking_brake = true}, environment)
 			fastest: f64
 			for _ in 0..<int(2 / DT) {
 				environment.ground.height = state.position.z
-				step(&state, &model, {brake = 1}, environment, DT)
+				step(&state, &model, {parking_brake = true}, environment, DT)
 				fastest = max(fastest, linalg.length(state.velocity))
 			}
 			testing.expectf(t, linalg.length(state.velocity) < 0.1 && fastest < 0.5, "wind of %v m/s at %v degrees: displacement of %v m/s", speed, degrees, fastest)

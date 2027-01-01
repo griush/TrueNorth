@@ -102,6 +102,8 @@ float4 aircraft_depth_vertex(uint index : SV_VulkanVertexID) : SV_Position { ret
 [shader("fragment")]
 void aircraft_depth_fragment() {}
 
+static const float INSIDE = 0.15; // the part of the sky that the rear side of glass reflects. It usually faces a dark cabin or room.
+
 // Thin glass: the texture is the tint, and its alpha the opacity. Reflections are added on top, and hide the background according to Fresnel.
 [shader("fragment")]
 float4 glass_fragment(Varyings input) : SV_Target {
@@ -110,9 +112,10 @@ float4 glass_fragment(Varyings input) : SV_Target {
 	float3 normal = normalize(input.normal);
 	if (constants.normal != 0xFFFFFFFF) normal = bumpy(normal, sample_texture(constants.normal, Sampler.Sharp_Repeat, input.uv).xy * 2 - 1, input.relative, input.uv);
 	float  facing = -dot(normal, normalize(input.relative));
-	if (facing < 0) { normal = -normal; facing = -facing; } // the rear side is visible too
+	float  open   = input.open;
+	if (facing < 0) { normal = -normal; facing = -facing; open *= INSIDE; } // the rear side is visible too
 
-	Surface mirror  = { 0, normal, max(orm_at(constants.orm, constants.average(), input.uv).y, 0.05), 1, 0, 1 };
+	Surface mirror  = { 0, normal, max(orm_at(constants.orm, constants.average(), input.uv).y, 0.05), 1, 0, open };
 	float4  light   = surface_light(f, color.rgb, input.relative, normal) * color.a * input.open + surface_light(f, mirror, input.relative);
 	float   opacity = lerp(color.a, 1, 0.04 + 0.96 * pow(1 - saturate(facing), 5));
 	light.rgb /= opacity;

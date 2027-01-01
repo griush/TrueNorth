@@ -17,6 +17,7 @@ Control :: struct {
 	positions: int,    // of a selector, evenly spaced from 0 to 1
 	returns:   bool,   // from the last position to the one before, when released
 	keys:      string, // default binding of the keyboard, as in a device profile, or empty
+	guard:     Maybe(int), // index of the control that covers it while at 0. A click moves the cover then.
 }
 
 Control_Kind :: enum {
@@ -31,8 +32,21 @@ DEFAULT_FLAPS := []f64{0, 1.0 / 3, 2.0 / 3, 1}
 
 MOST_CONTROLS :: 128
 
-// The lever that all aircraft have. Objects can move with it, as with the controls in the file.
-FLAPS :: "flaps"
+// Controls that all aircraft have. Objects can move with them, as with those in the file. Some go from -1 to 1, see `Moving` in api.lua.
+Built_In :: enum { Flaps, Parking_Brake, Throttle, Pitch, Roll, Yaw, Trim, Brake_Left, Brake_Right }
+
+@(rodata)
+BUILT_IN := [Built_In]string{
+	.Flaps         = "flaps",
+	.Parking_Brake = "parking_brake",
+	.Throttle      = "throttle",
+	.Pitch         = "pitch",
+	.Roll          = "roll",
+	.Yaw           = "yaw",
+	.Trim          = "trim",
+	.Brake_Left    = "brake_left",
+	.Brake_Right   = "brake_right",
+}
 
 // `folder` is that of the aircraft, and `file` a path in it, or empty if it has none.
 controls_read :: proc(folder, file: string, allocator := context.allocator) -> (controls: Controls, error: string) {
@@ -56,6 +70,7 @@ controls_read :: proc(folder, file: string, allocator := context.allocator) -> (
 	if enter(&r, "controls", optional = true) {
 		list := names(&r, MOST_CONTROLS)
 		controls.list = make([]Control, len(list), allocator)
+		guards := make([]string, len(list), context.temp_allocator)
 		for name, i in list {
 			if !enter(&r, name) { break }
 			control := &controls.list[i]
@@ -76,6 +91,7 @@ controls_read :: proc(folder, file: string, allocator := context.allocator) -> (
 				{name = "positions", to = &positions, low = 2, high = 32, optional = true},
 				{name = "returns", to = &control.returns, optional = true},
 				{name = "keys", to = &keys, optional = true},
+				{name = "guard", to = &guards[i], optional = true},
 			})
 			control.keys      = strings.clone(keys, allocator)
 			control.positions = int(positions)
@@ -94,8 +110,12 @@ controls_read :: proc(folder, file: string, allocator := context.allocator) -> (
 				between := control.start * f64(control.positions - 1)
 				if abs(between - math.round(between)) > 0.01 { fail(&r, "start", "must be one of the positions, which are evenly spaced from 0 to 1") }
 			} else if control.positions != 0 || control.returns { fail(&r, "", "has positions or returns, which are only for a selector") }
-			if name == FLAPS { fail(&r, "", "needs another name, as all aircraft have this one") }
+			for taken in BUILT_IN { if name == taken { fail(&r, "", "needs another name, as all aircraft have this one") } }
 			if control.kind == .Button && control.start != 0 { fail(&r, "start", "must be 0 for a button") }
+			if guards[i] != "" {
+				for other, n in list { if other == guards[i] && n != i { control.guard = n } }
+				if control.guard == nil { fail(&r, "guard", "is %s, but there is no other control with this name", guards[i]) }
+			}
 			leave(&r)
 		}
 		leave(&r)

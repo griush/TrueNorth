@@ -50,7 +50,10 @@ Node :: struct {
 }
 
 Primitive :: struct {
-	attributes: struct { POSITION, NORMAL, TEXCOORD_0, TEXCOORD_1: Maybe(int) },
+	attributes: struct {
+		POSITION, NORMAL, TEXCOORD_0, TEXCOORD_1: Maybe(int),
+		open: Maybe(int) `json:"_OPEN"`,
+	},
 	indices:    Maybe(int),
 	material:   Maybe(int),
 	mode:       Maybe(int),
@@ -124,6 +127,7 @@ Corner :: struct {
 	point:  u32,
 	normal: [3]f32,
 	uv:     [2]f32,
+	open:   f32, // to the sky, 0 to 1. From the custom attribute _OPEN, which is optional.
 	material: int, // only set in clusters.odin, where pieces are combined
 }
 
@@ -359,6 +363,12 @@ read_piece :: proc(source: Source, primitive: Primitive, transform: matrix[4, 4]
 	uvs := numbers(source, uv_at, "VEC2", 2) or_return if has_uv else make([][2]f32, len(positions))
 	if len(uvs) != len(positions) || (normals != nil && len(normals) != len(positions)) { return piece, "vertex attributes have different lengths" }
 
+	opens: [][1]f32
+	if o, ok := primitive.attributes.open.?; ok {
+		opens = numbers(source, o, "SCALAR", 1) or_return
+		if len(opens) != len(positions) { return piece, "vertex attributes have different lengths" }
+	}
+
 	indices: []u32
 	if i, ok := primitive.indices.?; ok {
 		indices = read_indices(source, i, len(positions)) or_return
@@ -397,6 +407,7 @@ read_piece :: proc(source: Source, primitive: Primitive, transform: matrix[4, 4]
 			i   := indices[t + ((3 - k) % 3 if mirror else k)]
 			uv  := uvs[i] * scale
 			c.point = which[i]
+			c.open  = opens[i][0] if opens != nil else 1
 			c.uv    = place.offset + {uv.x * cosine + uv.y * sine, -uv.x * sine + uv.y * cosine}
 			if normals != nil {
 				n := turned * normals[i]
