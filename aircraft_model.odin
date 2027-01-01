@@ -29,8 +29,9 @@ Aircraft_Model :: struct {
 	design:            flight.Design, // for the physics
 	has_design:        bool, // otherwise it is only parked
 	controls:          aircraft.Controls,
-	values, targets:   []f64, // of these controls: where they are, and where they move to
-	held:              int, // the button that the mouse holds, or -1
+	values, targets:   []f64, // of these controls and then the flaps lever: where they are, and where they move to
+	held:              int, // the button or selector that the mouse holds, or -1
+	flaps_steps:       int, // that the mouse moved the flaps lever, until `flight_controls`
 	circuit:           electrical.Circuit,
 	power:             electrical.State, // of that circuit
 	lights:            []Aircraft_Light,
@@ -55,8 +56,9 @@ Aircraft_Part :: struct {
 	surface:         flight.Control_Surface, // that moves it
 	side:            f64,    // of that, see `aircraft.Moving_Part`
 	wheel:           int,    // in the physics model
-	control:         int,    // in `Aircraft_Model.controls`
+	control:         int,    // in `Aircraft_Model.controls`, or their number for the flaps lever
 	angle:           f64,    // radians, with the control at 1
+	slide:           f64,    // m, the same
 	axis:            [3]f64, // hinge
 	blurred:         bool,   // when it turns fast
 }
@@ -125,7 +127,7 @@ aircraft_model_load :: proc(device: ^gpu.Device, loader: ^Loader, plane: aircraf
 		aircraft_model_destroy(device, model)
 		return nil, error
 	}
-	model.values, model.targets = make([]f64, len(model.controls.list), allocator), make([]f64, len(model.controls.list), allocator)
+	model.values, model.targets = make([]f64, len(model.controls.list) + 1, allocator), make([]f64, len(model.controls.list) + 1, allocator)
 	for control, i in model.controls.list { model.values[i], model.targets[i] = control.start, control.start }
 	if model.circuit, error = aircraft.electrical_read(plane.folder, variant.files[.Electrical], model.controls, allocator); error != "" {
 		error = fmt.tprint(error)
@@ -248,8 +250,9 @@ aircraft_model_connect :: proc(model: ^Aircraft_Model, parts: []Aircraft_Part, f
 		case .Propeller:
 			if model.design.engine.propeller.blades == 0 { return fmt.tprintf("%s: moving.%s: the engine has no propeller", file, moving.object) }
 		case .Control:
-			part.control, part.angle = -1, moving.angle
+			part.control, part.angle, part.slide = -1, moving.angle, moving.slide
 			for control, i in model.controls.list { if control.name == moving.name { part.control = i } }
+			if moving.name == aircraft.FLAPS { part.control = len(model.controls.list) }
 			if part.control < 0 { return fmt.tprintf("%s: moving.%s: the controls file has no control %s", file, moving.object, moving.name) }
 		}
 		if needs_side && moving.side == 0 {
@@ -318,7 +321,7 @@ part_angle :: proc(model: ^Aircraft_Model, part: Aircraft_Part) -> f64 {
 	case .Surface:   return flight.surface_angle(part.surface, part.side, motion.surfaces)
 	case .Wheel:     return -math.mod(motion.wheels[part.wheel].turned, math.TAU) // the top moves forward
 	case .Propeller: return math.mod(motion.propeller_angle, math.TAU)
-	case .Control:   return part.angle * math.smoothstep(0.0, 1.0, model.values[part.control])
+	case .Control:   return part.angle * part_value(model, part)
 	case .Steering:
 		index := 0
 		for wheel in model.design.wheels[:model.design.wheel_count] {
@@ -329,6 +332,9 @@ part_angle :: proc(model: ^Aircraft_Model, part: Aircraft_Part) -> f64 {
 	return 0
 }
 
+// Of its control, 0 to 1, with a smooth start and end.
+part_value :: proc(model: ^Aircraft_Model, part: Aircraft_Part) -> f64 { return math.smoothstep(0.0, 1.0, model.values[part.control]) }
+
 // Of each part, in the axes of the aircraft. Allocated with the temporary allocator.
 aircraft_poses :: proc(model: ^Aircraft_Model) -> []Pose {
 	poses := make([]Pose, len(model.parts), context.temp_allocator)
@@ -336,6 +342,7 @@ aircraft_poses :: proc(model: ^Aircraft_Model) -> []Pose {
 		parent := poses[part.parent] if part.parent >= 0 else Pose{rotation = 1}
 		turned := linalg.quaternion_angle_axis_f64(part_angle(model, part), part.axis) if part.with != .Nothing else 1
 		poses[i] = {parent.rotation * part.rotation * turned, parent.position + linalg.mul(parent.rotation, part.translation)}
+		if part.slide != 0 { poses[i].position += linalg.mul(poses[i].rotation, part.axis) * part.slide * part_value(model, part) }
 	}
 	return poses
 }

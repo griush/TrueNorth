@@ -30,7 +30,7 @@ reads_controls :: proc(t: ^testing.T) {
 		{"return { flaps = { 0, 20 } }", "flaps.2 must be a number from 0 to 1"},
 		{"return { flaps = { 0, '1' } }", "flaps.2 must be a number"},
 		{"return { controls = { ['my door'] = {} } }", "must only have letters"},
-		{"return { controls = { door = { kind = 'knob' } } }", "controls.door.kind must be switch, button or lever"},
+		{"return { controls = { door = { kind = 'knob' } } }", "controls.door.kind must be switch, button, lever or selector"},
 		{"return { controls = { door = { start = 0.5 } } }", "controls.door.start must be 0 or 1"},
 		{"return { controls = { door = { key = 'L' } } }", "controls.door.key is not a known field"},
 	}) {

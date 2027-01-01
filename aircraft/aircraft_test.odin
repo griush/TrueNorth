@@ -125,6 +125,9 @@ exterior_has_a_model :: proc(t: ^testing.T) {
 		testing.expect_value(t, exterior.lights[0].beam, Beam{math.PI / 2, math.PI / 4, 0, math.PI / 4})
 		testing.expect_value(t, exterior.lights[0].flash, Flash{45, 0.25})
 	}
+	exterior, error = read("return { model = 'a.glb', moving = { button = { control = 'breaker', axis = '-y', slide = 0.004 } } }")
+	testing.expect_value(t, error, "")
+	if testing.expect_value(t, len(exterior.moving), 1) { testing.expect_value(t, exterior.moving[0].slide, 0.004) }
 	exterior, error = read("return { model = 'a.glb', moving = { door = { control = 'door', axis = 'y', angle = 180 } } }")
 	testing.expect_value(t, error, "")
 	if testing.expect_value(t, len(exterior.moving), 1) { testing.expect_value(t, exterior.moving[0], Moving_Part{object = "door", with = .Control, name = "door", axis = {0, 1, 0}, angle = math.PI}) }

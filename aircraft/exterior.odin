@@ -35,7 +35,7 @@ Flash :: struct {
 
 Light_Color :: enum { Red, Green, White }
 
-// An object of the model that turns with something else.
+// An object of the model that turns or slides with something else.
 Moving_Part :: struct {
 	object:  string, // its name in the model
 	with:    Moves_With,
@@ -44,6 +44,7 @@ Moving_Part :: struct {
 	axis:    [3]f64, // in the axes of the object, see `Moving` in api.lua for its direction
 	blurred: bool,   // when it turns fast
 	angle:   f64,    // radians, when the control is at 1
+	slide:   f64,    // m along the axis, when the control is at 1
 }
 
 Moves_With :: enum {
@@ -148,6 +149,7 @@ moving_read :: proc(r: ^Reader, allocator: runtime.Allocator) -> (moving: []Movi
 				{name = "propeller", to = &propeller, optional = true},
 				{name = "control", to = &control, optional = true},
 				{name = "angle", to = Angle(&part.angle), low = -360, high = 360, optional = true},
+				{name = "slide", to = &part.slide, low = -10, high = 10, optional = true},
 				{name = "axis", to = &axis},
 				{name = "side", to = &side, optional = true},
 				{name = "blurred", to = &part.blurred, optional = true},
@@ -165,8 +167,9 @@ moving_read :: proc(r: ^Reader, allocator: runtime.Allocator) -> (moving: []Movi
 				part.name = strings.clone(control, allocator)
 			}
 			if choices != 1 { fail(r, "", "must have one of surface, wheel, steering, propeller and control") }
-			if part.with == .Control && part.angle == 0 { fail(r, "angle", "is missing. It is how far the control turns it.") }
+			if part.with == .Control && part.angle == 0 && part.slide == 0 { fail(r, "angle", "is missing. It is how far the control turns it. Or use slide, for how far it moves it.") }
 			if part.with != .Control && part.angle != 0 { fail(r, "angle", "is only for controls") }
+			if part.with != .Control && part.slide != 0 { fail(r, "slide", "is only for controls") }
 			if part.blurred && !propeller { fail(r, "blurred", "is only for propellers") }
 			switch axis {
 			case "x":  part.axis = {1, 0, 0}

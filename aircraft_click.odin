@@ -1,13 +1,22 @@
 package truenorth
 
+import "core:math"
 import "core:math/linalg"
+import "forge:platform"
+
+// What a click moves.
+Clickable :: struct {
+	control: int, // in `Aircraft_Model.controls`, or their number for the flaps lever
+	by:      int, // for what has several positions: a step forwards with 1, or backwards with -1
+	cursor:  platform.Cursor,
+}
 
 /*
 Finds the control of the aircraft that a ray reaches, such as the switch below the cursor. Both vectors are in the world, and `at` is the pose of the aircraft.
 
 Only the interior can be clicked. The nearest surface counts, so guards and sticks cover what is behind them, but glass doesn't.
 */
-aircraft_control_at :: proc(model: ^Aircraft_Model, at: Pose, from, direction: [3]f64) -> (control: int, ok: bool) {
+aircraft_control_at :: proc(model: ^Aircraft_Model, at: Pose, from, direction: [3]f64) -> (found: Clickable, ok: bool) {
 	poses   := aircraft_poses(model)
 	nearest := max(f32)
 	hit     := -1
@@ -28,18 +37,62 @@ aircraft_control_at :: proc(model: ^Aircraft_Model, at: Pose, from, direction: [
 	for i := hit; i >= 0; i = model.parts[i].parent {
 		part := model.parts[i]
 		if part.with != .Control { continue }
-		return part.control, model.controls.list[part.control].kind != .Lever // these need dragging
+		found = {control = part.control, cursor = .Hand}
+		if part.control < len(model.controls.list) {
+			#partial switch model.controls.list[part.control].kind {
+			case .Lever:           return found, false // these need dragging
+			case .Switch, .Button: return found, true
+			}
+		}
+		to_plane := conj(at.rotation)
+		found.by, found.cursor = part_side(part, part_value(model, part), poses[i], linalg.mul(to_plane, from - at.position), linalg.mul(to_plane, direction))
+		return found, true
 	}
 	return
 }
 
 // Moves it as its key does. A button stays pressed until `model.held` is -1 again.
-aircraft_control_click :: proc(model: ^Aircraft_Model, control: int) {
-	switch model.controls.list[control].kind {
-	case .Switch: model.targets[control] = 1 - model.targets[control]
-	case .Button: model.held = control
-	case .Lever:
+aircraft_control_click :: proc(model: ^Aircraft_Model, clicked: Clickable) {
+	n := clicked.control
+	if n == len(model.controls.list) {
+		model.flaps_steps = clicked.by
+		return
 	}
+	switch control := model.controls.list[n]; control.kind {
+	case .Switch: model.targets[n] = 1 - model.targets[n]
+	case .Button: model.held = n
+	case .Lever:
+	case .Selector:
+		model.held = n
+		selector_step(control, &model.targets[n], clicked.by)
+	}
+}
+
+/*
+A click above the middle of the travel of a part moves it up, and one below moves it down, as the pilot sees it. If its front can't move like that, because it
+turns like a key or a knob, the right side turns it clockwise. `value` is where it is. The ray is in the axes of the aircraft.
+*/
+@(private="file")
+part_side :: proc(part: Aircraft_Part, value: f64, pose: Pose, from, direction: [3]f64) -> (by: int, cursor: platform.Cursor) {
+	KNOB :: 0.5 // m/m, how little its middle moves per distance from the hinge
+	axis   := linalg.mul(pose.rotation, part.axis)
+	middle := linalg.mul(pose.rotation, linalg.array_cast(part.low + part.size / 2, f64)) // from the hinge, with the control at 0.5
+	middle  = linalg.mul(linalg.quaternion_angle_axis_f64(part.angle * (0.5 - value), axis), middle) + axis * part.slide * (0.5 - value)
+	// The point of the ray that is closest to it.
+	away   := from - pose.position - middle
+	away   -= direction * linalg.dot(away, direction) / linalg.dot(direction, direction)
+	moves  := axis * part.slide // as the control increases
+	if part.angle != 0 {
+		moves = linalg.cross(axis, middle) * math.sign(part.angle)
+		if linalg.length(moves) < KNOB * linalg.length(middle) {
+			beyond := away.x > 0
+			return 1 if beyond == (axis.y * part.angle > 0) else -1, .Right if beyond else .Left
+		}
+	}
+	by = 1 if linalg.dot(away, moves) > 0 else -1
+	moves *= f64(by)
+	if abs(moves.z) >= abs(moves.x) { return by, .Up if moves.z > 0 else .Down }
+	return by, .Right if moves.x > 0 else .Left
 }
 
 @(private="file")

@@ -88,16 +88,17 @@
 ---@field rate number flashes per minute
 ---@field duration number s, of each flash
 
--- An object that turns around its origin, which must be on the hinge or axle. It moves with exactly one of surface, wheel, steering, propeller and control. Children
+-- An object that turns around its origin, which must be on the hinge or axle, or slides. It moves with exactly one of surface, wheel, steering, propeller and control. Children
 -- move along with their parent, such as a nose wheel with its fork.
 ---@class Moving
 ---@field surface? string name of a surface in the airframe, which defines how far it turns
 ---@field wheel? string name of a wheel in the airframe, to roll with it
 ---@field steering? string name of a wheel in the airframe, to turn left and right with it, such as its fork
 ---@field propeller? boolean turns with the propeller, such as its blades and spinner
----@field control? string name of a control in the controls file, such as a door
----@field angle? number degrees that it turns with the control at 1. Required with it. Seen with the axis pointing at you, positive is counterclockwise.
----@field axis "x"|"y"|"z"|"-x"|"-y"|"-z" the local axis of the object along the hinge. It must point to the right for wings and wheels, up for a rudder and steering, and forward for a propeller. If it is opposite, add the minus. Any for a control.
+---@field control? string name of a control in the controls file, such as a door, or "flaps" for the flaps lever of all aircraft
+---@field slide? number m that it moves along the axis with the control at 1, such as the button of a breaker. A control needs this or an angle, or both.
+---@field angle? number degrees that it turns with the control at 1. Seen with the axis pointing at you, positive is counterclockwise.
+---@field axis "x"|"y"|"z"|"-x"|"-y"|"-z" the local axis of the object along the hinge, as Blender shows it with the Local orientation. It must point to the right for wings and wheels, up for a rudder and steering, and forward for a propeller. If it is opposite, add the minus. Any for a control.
 ---@field side? "left"|"right" required if both sides move differently, such as ailerons and mirrored wheels
 ---@field blurred? boolean for blades: when they turn fast, they are drawn as a transparent disc. Not for the spinner, so it must be another object.
 
@@ -247,19 +248,22 @@
 --     return controls
 --
 -- Pilots can bind them to any device in the Controls panel (F4), and save that for this aircraft. In the cockpit, switches and
--- buttons can also be clicked, on any object of the interior that moves with them. For now, controls only move objects.
+-- buttons can also be clicked, on any object of the interior that moves with them. A click on a selector, or on the flaps lever, moves it up above the
+-- middle of its travel, and down below. If it turns like a key, the right side turns it clockwise and the left side back. The cursor shows the direction.
 ---@class Controls
 ---@field flaps? number[] positions of the flaps lever in ascending order, as a fraction of the full deflection. Thirds by default.
----@field controls? table<string, Control> up to 64. The names have only letters, digits and _, and should not change, as the settings of pilots refer to them.
+---@field controls? table<string, Control> up to 128. The names have only letters, digits and _, and should not change, as the settings of pilots refer to them.
 
 -- It has a value from 0 to 1.
 ---@class Control
----@field kind? "switch"|"button"|"lever" a switch goes to the other end each time it is pressed, which is the default. A button returns when released. A lever stays anywhere.
+---@field kind? "switch"|"button"|"lever"|"selector" a switch goes to the other end each time it is pressed, which is the default. A button returns when released. A lever stays anywhere. A selector has several positions, and moves one step at a time.
+---@field positions? integer of a selector, 2 to 32, evenly spaced: with 3, they are 0, 0.5 and 1
+---@field returns? boolean for a selector: its last position returns to the one before when released, such as the START of a key
 ---@field time? number s, to move from one end to the other. At once by default.
 ---@field start? number initial value. 0 by default.
----@field keys? string default keys, until the pilot saves others. For a lever, two keys for up and down, and the change per second.
+---@field keys? string default keys, until the pilot saves others. For a lever, two keys for up and down, and the change per second. For a selector, a step forwards. The one for a step backwards has the same name with _back in the Controls panel.
 
--- The table that the electrical file returns. Sources feed buses, which feed loads, through switches that follow the controls:
+-- The table that the electrical file returns. Batteries, alternators and other sources feed buses, which feed loads, through switches that follow the controls:
 --
 --     ---@type Electrical
 --     local electrical = {
@@ -268,45 +272,76 @@
 --             master = { control = "master" },
 --             avionics = { control = "avionics_master" },
 --             landing_light = { control = "landing_light" },
+--             landing_light_breaker = { control = "landing_light_breaker", opens = true, amps = 5 },
+--             alternator_fuse = { amps = 100 },
 --         },
---         sources = {
---             battery = { bus = "main", volts = 24, through = { "master" } },
+--         batteries = {
+--             main = { bus = "main", volts = 24, capacity = 13.6, through = { "master" } },
+--         },
+--         alternators = {
+--             main = { bus = "main", volts = 28, amps = 70, rpm = 500, through = { "alternator_fuse" } },
 --         },
 --         links = {
 --             avionics = { buses = { "main", "avionics" }, through = { "avionics" } },
 --         },
 --         loads = {
---             landing_light = { bus = "main", watts = 50, through = { "landing_light" } },
+--             landing_light = { bus = "main", watts = 50, through = { "landing_light", "landing_light_breaker" } },
 --             radio = { bus = "avionics", watts = 30 },
 --         },
 --     }
 --     return electrical
 --
--- Wires have no resistance, so all buses that are connected have the voltage of their highest source. For now, sources are constant: batteries don't run down,
--- and nothing overheats. F1 shows the state of everything, under "Electrical".
+-- Wires have no resistance, so all buses that are connected have the voltage of their highest source. F1 shows the state of everything, under "Electrical". A
+-- restart (R) charges the batteries and resets the fuses.
 ---@class Electrical
 ---@field buses string[] names, 1 to 32
----@field sources table<string, Source> up to 32
----@field switches? table<string, Contact> up to 64
+---@field switches? table<string, Contact> also breakers and fuses, up to 256
+---@field batteries? table<string, Battery> up to 32
+---@field alternators? table<string, Alternator> up to 32
+---@field sources? table<string, Source> others, which never run out, such as external power. Up to 32.
 ---@field links? table<string, Link> connections between buses, up to 64
 ---@field loads? table<string, Load> what consumes power, up to 256
 
 -- It is closed while its control is beyond the middle, regardless of whether the mouse, a key or a device moved it. Several can follow the same control.
+--
+-- With `amps`, it is a breaker, which trips if more flows through it: after 2 s at twice as much, at once at ten times, and never below 10% too much. Then its
+-- control moves to the open position, and moving it back resets it. Without a control it is a fuse, which remains open.
 ---@class Contact
----@field control string name of a control in the controls file
+---@field control? string name of a control in the controls file. Required without `amps`.
+---@field opens? boolean the opposite: it is open while its control is beyond the middle. For breakers, whose button is pulled out to open them, and for switches that disconnect something.
+---@field from? number position of the control beyond which it counts, 0.5 by default. For a selector with OFF, ON and START, 0.25 is from ON, and 0.75 only START.
+---@field amps? number rating of a breaker or fuse
+
+-- Lead and acid. Without load, it has 6% more than its nominal voltage when it is full, and 4% less when it is nearly empty. It charges from anything with a
+-- higher voltage, with at most half of its capacity per hour, and less when it is nearly full.
+---@class Battery
+---@field bus string that it feeds
+---@field volts number nominal, such as 12 or 24
+---@field capacity number Ah
+---@field charge? number at the start, 0 to 1. Full without it.
+---@field through? string[] switches between both, which must all be closed. Without it, they are always connected.
+
+-- It feeds the loads and charges the batteries. If the loads need more than it can deliver, the batteries help, and without them its voltage falls. It doesn't need
+-- a battery to start.
+---@class Alternator
+---@field bus string that it feeds
+---@field volts number such as 14 or 28
+---@field amps number the most that it delivers
+---@field rpm number speed of the propeller from which it works. F1 shows that speed, under "State".
+---@field through? string[] switches in between, as for a battery
 
 ---@class Source
 ---@field bus string that it feeds
 ---@field volts number 1 to 1000
----@field through? string[] switches between both, which must all be closed. Without it, they are always connected.
+---@field through? string[] switches in between, as for a battery
 
 -- It conducts in both directions.
 ---@class Link
 ---@field buses string[] two
----@field through? string[] switches in between, as for a source
+---@field through? string[] switches in between, as for a battery
 
 -- It works while it has power: its bus has voltage, and its switches are closed.
 ---@class Load
 ---@field bus string that feeds it
 ---@field watts number while it has power
----@field through? string[] switches in between, as for a source
+---@field through? string[] switches in between, as for a battery

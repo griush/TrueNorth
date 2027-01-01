@@ -9,6 +9,7 @@ import "core:os"
 @(require) import "core:mem" // only used in debug builds
 import "core:time"
 import "earth"
+import "electrical"
 import "flight"
 import "folders"
 import "generator"
@@ -324,6 +325,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			// After a teleport, reset the camera instead of interpolating from the previous direction.
 			last_start      = sim.starts
 			wake^           = {}
+			if installed.model != nil { electrical.state_reset(installed.model.circuit, &installed.model.power) }
 			input.set_lever(controls, Action.Throttle, sim.controls.throttle)
 			input.set_lever(controls, Action.Trim, (sim.controls.trim + 1) / 2)
 			if sim.has_aircraft {
@@ -364,9 +366,9 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			if !on_panel && !window.mouse_captured && window.size.y > 0 {
 				at  := window.mouse_position * window.pixel_scale / linalg.array_cast(window.size, f64) * {2, -2} + {-1, 1}
 				ray := camera_ray(camera, aspect_ratio(window.size), at)
-				if control, ok := aircraft_control_at(installed.model, pose, camera.position, ray); ok {
-					cursor = .Hand
-					if platform.mouse_pressed(window, .Left) { aircraft_control_click(installed.model, control) }
+				if found, ok := aircraft_control_at(installed.model, pose, camera.position, ray); ok {
+					cursor = found.cursor
+					if platform.mouse_pressed(window, .Left) { aircraft_control_click(installed.model, found) }
 				}
 			}
 		case .Chase:

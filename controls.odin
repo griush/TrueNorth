@@ -4,6 +4,7 @@ import "aircraft"
 import "base:runtime"
 import "core:fmt"
 import "core:log"
+import "core:math"
 import "core:os"
 import "core:reflect"
 import "core:strings"
@@ -70,10 +71,12 @@ controls_create :: proc() -> ^input.State {
 
 // Call when another aircraft is selected, as it has other controls and bindings. Unsaved changes are discarded. `error` is for the author of the aircraft.
 controls_open :: proc(controls: ^input.State, plane: ^Aircraft_Model) -> (error: string) {
-	KINDS := [aircraft.Control_Kind]input.Kind{.Switch = .Button, .Button = .Button, .Lever = .Lever}
-	extra := make([]input.Extra, len(plane.controls.list), context.temp_allocator)
-	for control, i in plane.controls.list { extra[i] = {control.name, KINDS[control.kind]} }
-	input.set_extra(controls, extra)
+	KINDS := [aircraft.Control_Kind]input.Kind{.Switch = .Button, .Button = .Button, .Lever = .Lever, .Selector = .Button}
+	extra := make([dynamic]input.Extra, context.temp_allocator)
+	for control in plane.controls.list { append(&extra, input.Extra{control.name, KINDS[control.kind]}) }
+	// Selectors have a second one, for a step back.
+	for control in plane.controls.list { if control.kind == .Selector { append(&extra, input.Extra{fmt.tprintf("%s_back", control.name), .Button}) } }
+	input.set_extra(controls, extra[:])
 	for control, i in plane.controls.list { if control.kind == .Lever { input.set_extra_lever(controls, i, control.start) } }
 	return controls_reload(controls, plane)
 }
@@ -190,29 +193,53 @@ aircraft_controls_read :: proc(plane: aircraft.Aircraft, variant: aircraft.Varia
 
 // Moves the controls of the aircraft, and what depends on them. Call after `input.update`.
 aircraft_controls_update :: proc(plane: ^Aircraft_Model, controls: ^input.State, dt: f64) {
+	back := len(plane.controls.list)
 	for control, i in plane.controls.list {
 		target := &plane.targets[i]
 		switch control.kind {
 		case .Switch: if input.extra_pressed(controls, i) { target^ = 1 - target^ }
 		case .Button: target^ = 1 if input.extra_down(controls, i) || plane.held == i else 0
 		case .Lever:  target^ = input.extra_value(controls, i)
+		case .Selector:
+			if input.extra_pressed(controls, i)    { selector_step(control, target, 1) }
+			if input.extra_pressed(controls, back) { selector_step(control, target, -1) }
+			back += 1
+			if control.returns && target^ == 1 && plane.held != i && !input.extra_down(controls, i) { selector_step(control, target, -1) }
 		}
 		step := dt / max(control.time, dt) if dt > 0 else 0
 		plane.values[i] += clamp(target^ - plane.values[i], -step, step)
 	}
-	electrical.update(plane.circuit, &plane.power, plane.values)
+	FLAPS_LEVER_TIME :: 0.3 // s
+	flaps := len(plane.controls.list)
+	plane.values[flaps] += clamp(plane.targets[flaps] - plane.values[flaps], -dt / FLAPS_LEVER_TIME, dt / FLAPS_LEVER_TIME)
+	electrical.update(plane.circuit, &plane.power, plane.values, plane.motion.propeller_speed * 60 / math.TAU, dt)
+	// The button of a tripped breaker pops out.
+	for state, i in plane.power.switches {
+		contact := plane.circuit.switches[i]
+		if state.tripped && contact.control >= 0 { plane.targets[contact.control] = 1 if contact.opens else 0 }
+	}
+}
+
+// To the next position, or the previous one with -1.
+selector_step :: proc(control: aircraft.Control, target: ^f64, by: int) {
+	last   := control.positions - 1
+	target^ = f64(clamp(int(math.round(target^ * f64(last))) + by, 0, last)) / f64(last)
 }
 
 flight_controls :: proc(controls: ^input.State, last: flight.Controls, plane: ^Aircraft_Model) -> flight.Controls {
 	SAME :: 0.001
 	positions := plane.controls.flaps if plane != nil else aircraft.DEFAULT_FLAPS
 	flaps     := last.flaps
-	if input.pressed(controls, Action.Flaps_Down) {
+	clicked := 0
+	if plane != nil { clicked, plane.flaps_steps = plane.flaps_steps, 0 }
+	if input.pressed(controls, Action.Flaps_Down) || clicked > 0 {
 		for position in positions { if position > last.flaps + SAME { flaps = position; break } }
 	}
-	if input.pressed(controls, Action.Flaps_Up) {
+	if input.pressed(controls, Action.Flaps_Up) || clicked < 0 {
 		#reverse for position in positions { if position < last.flaps - SAME { flaps = position; break } }
 	}
+
+	if plane != nil { plane.targets[len(plane.controls.list)] = flaps }
 
 	// Few devices have a brake for each side, so the rudder releases the opposite one. Aircraft with a caster need this to steer.
 	brake := max(input.value(controls, Action.Brake), 0)

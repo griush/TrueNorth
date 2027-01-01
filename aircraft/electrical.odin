@@ -14,6 +14,8 @@ electrical_read :: proc(folder, file: string, controls: Controls, allocator := c
 	fields(&r, {
 		{name = "buses", to = Table{}},
 		{name = "switches", to = Table{}},
+		{name = "batteries", to = Table{}},
+		{name = "alternators", to = Table{}},
 		{name = "sources", to = Table{}},
 		{name = "links", to = Table{}},
 		{name = "loads", to = Table{}},
@@ -30,34 +32,60 @@ electrical_read :: proc(folder, file: string, controls: Controls, allocator := c
 		leave(&r)
 	}
 	if enter(&r, "switches", optional = true) {
-		list := names(&r, MOST_CONTROLS)
+		list := names(&r, 256)
 		circuit.switches = make([]electrical.Switch, len(list), allocator)
 		for name, i in list {
 			if !enter(&r, name) { break }
 			control: string
-			fields(&r, {{name = "control", to = &control}})
-			circuit.switches[i] = {strings.clone(name, allocator), -1}
-			for c, n in controls.list { if c.name == control { circuit.switches[i].control = n } }
-			if circuit.switches[i].control < 0 { fail(&r, "control", "is %s, but the controls file has no control with this name", control) }
+			to := &circuit.switches[i]
+			to^ = {name = strings.clone(name, allocator), control = -1, from = 0.5}
+			fields(&r, {
+				{name = "control", to = &control, optional = true},
+				{name = "opens", to = &to.opens, optional = true},
+				{name = "from", to = &to.from, low = 0.01, high = 0.99, optional = true},
+				{name = "amps", to = &to.amps, low = 0.1, high = 10_000, optional = true},
+			})
+			if control == "" {
+				if to.amps == 0 { fail(&r, "", "needs a control, or amps if it is a fuse") }
+				if to.opens     { fail(&r, "opens", "is only for switches with a control") }
+				leave(&r)
+				continue
+			}
+			for c, n in controls.list { if c.name == control { to.control = n } }
+			if to.control < 0 { fail(&r, "control", "is %s, but the controls file has no control with this name", control) }
 			leave(&r)
 		}
 		leave(&r)
 	}
-	if enter(&r, "sources") {
-		list := names(&r, 32)
-		circuit.sources = make([]electrical.Source, len(list), allocator)
-		for name, i in list {
+	sources := make([dynamic]electrical.Source, allocator)
+	for field, kind in ([electrical.Source_Kind]string{.Constant = "sources", .Battery = "batteries", .Alternator = "alternators"}) {
+		if !enter(&r, field, optional = true) { continue }
+		for name in names(&r, 32) {
 			if !enter(&r, name) { break }
-			source := &circuit.sources[i]
-			source.name = strings.clone(name, allocator)
+			source := electrical.Source{name = strings.clone(name, allocator), kind = kind, charge = 1}
 			bus: string
-			fields(&r, {{name = "bus", to = &bus}, {name = "volts", to = &source.volts, low = 1, high = 1000}, {name = "through", to = Table{}}})
+			common := []Field{{name = "bus", to = &bus}, {name = "volts", to = &source.volts, low = 1, high = 1000}, {name = "through", to = Table{}}}
+			switch kind {
+			case .Constant: fields(&r, common)
+			case .Battery:
+				fields(&r, {common[0], common[1], common[2],
+					{name = "capacity", to = &source.capacity, low = 0.01, high = 10_000},
+					{name = "charge", to = &source.charge, low = 0, high = 1, optional = true},
+				})
+			case .Alternator:
+				fields(&r, {common[0], common[1], common[2],
+					{name = "amps", to = &source.amps, low = 0.1, high = 10_000},
+					{name = "rpm", to = &source.rpm, low = 1, high = 100_000},
+				})
+			}
 			source.bus     = bus_index(&r, circuit, "bus", bus)
 			source.through = through_read(&r, circuit, allocator)
+			append(&sources, source)
 			leave(&r)
 		}
 		leave(&r)
 	}
+	circuit.sources = sources[:]
 	if enter(&r, "links", optional = true) {
 		list := names(&r, 64)
 		circuit.links = make([]electrical.Link, len(list), allocator)

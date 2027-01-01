@@ -1,5 +1,6 @@
 package aircraft
 
+import "core:math"
 import "core:strings"
 
 // What the controls file adds to those that all aircraft have.
@@ -9,23 +10,29 @@ Controls :: struct {
 }
 
 Control :: struct {
-	name:  string, // also of its action in device profiles
-	kind:  Control_Kind,
-	time:  f64,    // s, from one end to the other
-	start: f64,    // 0 to 1
-	keys:  string, // default binding of the keyboard, as in a device profile, or empty
+	name:      string, // also of its action in device profiles
+	kind:      Control_Kind,
+	time:      f64,    // s, from one end to the other
+	start:     f64,    // 0 to 1
+	positions: int,    // of a selector, evenly spaced from 0 to 1
+	returns:   bool,   // from the last position to the one before, when released
+	keys:      string, // default binding of the keyboard, as in a device profile, or empty
 }
 
 Control_Kind :: enum {
-	Switch, // each press moves it to the other end
-	Button, // returns when released
-	Lever,  // any position
+	Switch,   // each press moves it to the other end
+	Button,   // returns when released
+	Lever,    // any position
+	Selector, // some positions, one step at a time
 }
 
 @(rodata)
 DEFAULT_FLAPS := []f64{0, 1.0 / 3, 2.0 / 3, 1}
 
-MOST_CONTROLS :: 64
+MOST_CONTROLS :: 128
+
+// The lever that all aircraft have. Objects can move with it, as with the controls in the file.
+FLAPS :: "flaps"
 
 // `folder` is that of the aircraft, and `file` a path in it, or empty if it has none.
 controls_read :: proc(folder, file: string, allocator := context.allocator) -> (controls: Controls, error: string) {
@@ -61,20 +68,33 @@ controls_read :: proc(folder, file: string, allocator := context.allocator) -> (
 			}
 			kind := "switch"
 			keys: string
+			positions: f64
 			fields(&r, {
 				{name = "kind", to = &kind, optional = true},
 				{name = "time", to = &control.time, low = 0, high = 600, optional = true},
 				{name = "start", to = &control.start, low = 0, high = 1, optional = true},
+				{name = "positions", to = &positions, low = 2, high = 32, optional = true},
+				{name = "returns", to = &control.returns, optional = true},
 				{name = "keys", to = &keys, optional = true},
 			})
-			control.keys = strings.clone(keys, allocator)
+			control.keys      = strings.clone(keys, allocator)
+			control.positions = int(positions)
+			if positions != math.floor(positions) { fail(&r, "positions", "must be a whole number") }
 			switch kind {
 			case "switch": control.kind = .Switch
 			case "button": control.kind = .Button
 			case "lever":  control.kind = .Lever
-			case: fail(&r, "kind", "must be switch, button or lever")
+			case "selector": control.kind = .Selector
+			case: fail(&r, "kind", "must be switch, button, lever or selector")
 			}
 			if control.kind == .Switch && control.start != 0 && control.start != 1 { fail(&r, "start", "must be 0 or 1 for a switch") }
+			if control.kind == .Selector {
+				if control.positions == 0 { fail(&r, "positions", "is missing. It is how many a selector has.") }
+				if control.returns && control.positions == 2 { fail(&r, "returns", "needs at least 3 positions. With 2, use a button.") }
+				between := control.start * f64(control.positions - 1)
+				if abs(between - math.round(between)) > 0.01 { fail(&r, "start", "must be one of the positions, which are evenly spaced from 0 to 1") }
+			} else if control.positions != 0 || control.returns { fail(&r, "", "has positions or returns, which are only for a selector") }
+			if name == FLAPS { fail(&r, "", "needs another name, as all aircraft have this one") }
 			if control.kind == .Button && control.start != 0 { fail(&r, "start", "must be 0 for a button") }
 			leave(&r)
 		}
