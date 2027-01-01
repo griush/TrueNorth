@@ -26,7 +26,7 @@ Design :: struct {
 
 MAX_WINGS    :: 8
 MAX_MASSES   :: 16
-MAX_SURFACES :: 2 // per wing
+MAX_SURFACES :: 4 // per wing
 MAX_STRIPS   :: 96
 MAX_BODY_SECTIONS :: 16
 MAX_WHEELS   :: 8
@@ -64,14 +64,19 @@ Profile :: struct {
 
 // A trailing edge control surface.
 Control_Surface :: struct {
-	control:  Control,
+	name:     string, // empty if there is none
+	inputs:   Surface_Inputs,
 	from, to: f64, // spanwise extent: 0 is the root, and 1 the tip
 	chord:    f64, // fraction of the wing chord, 0 to 1
 	up, down: f64, // maximum trailing edge deflections
 	slotted:  bool, // slotted, which delays separation
 }
 
-Control :: enum { None, Elevator, Aileron, Rudder, Flaps }
+/*
+How much each input of the pilot moves a surface, from -1 to 1. Positive is the usual direction: trailing edge up for pitch, up on the side of the turn for
+roll, towards the turn for yaw, and down for flaps. Those of a surface are added, as for the V-tail with pitch and yaw, or elevons with pitch and roll.
+*/
+Surface_Inputs :: struct { pitch, roll, yaw, flaps: f64 }
 
 // The fuselage and all other non-lifting components.
 Body :: struct {
@@ -283,7 +288,7 @@ add_strips :: proc(model: ^Model, wing: Wing, index: int, side: f64) {
 		strip.chord  *= math.cos(wing.sweep)
 
 		strip.surface = surface_at(wing, i)
-		if strip.surface.control != .None { surface_effect(&strip, strip.surface.chord) }
+		if strip.surface.name != "" { surface_effect(&strip, strip.surface.chord) }
 		model.strips[model.strip_count] = strip
 		model.strip_count += 1
 	}
@@ -332,7 +337,7 @@ wing_axes :: proc(wing: Wing, t, side: f64) -> (axes: Wing_Axes) {
 surface_at :: proc(wing: Wing, strip: int) -> (found: Control_Surface) {
 	middle := (f64(strip) + 0.5) / f64(wing.strips)
 	for surface in wing.surfaces {
-		if surface.control != .None && middle >= surface.from && middle <= surface.to { found = surface }
+		if surface.name != "" && middle >= surface.from && middle <= surface.to { found = surface }
 	}
 	return
 }

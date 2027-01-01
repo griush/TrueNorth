@@ -19,7 +19,7 @@ return {
 			root = { position = { 0, -4, 0.2 }, chord = 1.2 },
 			tip = { position = { 0, -4.6, 1.4 }, chord = 0.8 },
 			profile = symmetric,
-			surfaces = { rudder = { from = 0, to = 1, chord = 0.4, up = 25, down = 25 } },
+			surfaces = { rudder = { inputs = { yaw = 1 }, from = 0, to = 1, chord = 0.4, up = 25, down = 25 } },
 		},
 		main = {
 			mirrored = true,
@@ -27,8 +27,8 @@ return {
 			tip = { position = { 5.5, 0.4, 0.1 }, chord = 1, incidence = 2 },
 			profile = { max_lift = 1.5, drag = 0.008, zero_lift_angle = -3 },
 			surfaces = {
-				aileron = { from = 0.6, to = 1, chord = 0.25, up = 20, down = 15 },
-				flaps = { from = 0, to = 0.6, chord = 0.3, down = 40, slotted = true },
+				aileron = { inputs = { roll = 1 }, from = 0.6, to = 1, chord = 0.25, up = 20, down = 15 },
+				flaps = { inputs = { flaps = 1 }, from = 0, to = 0.6, chord = 0.3, down = 40, slotted = true },
 			},
 		},
 	},
@@ -82,8 +82,8 @@ design_has_the_measured_edges :: proc(t: ^testing.T) {
 		{edge(fin, 0), {0, -4, 0.2}}, {edge(fin, 1), {0, -4.6, 1.4}},
 	}) { testing.expectf(t, linalg.distance(c.at, c.expected) < 1e-3, "edge at %v, expected %v", c.at, c.expected) }
 
-	testing.expect_value(t, wing.surfaces[0].control, flight.Control.Aileron)
-	testing.expect_value(t, wing.surfaces[1].control, flight.Control.Flaps)
+	testing.expect_value(t, wing.surfaces[0].inputs, flight.Surface_Inputs{roll = 1})
+	testing.expect_value(t, wing.surfaces[1].name, "flaps")
 	testing.expect(t, abs(wing.surfaces[1].down - math.to_radians(f64(40))) < 1e-9)
 	testing.expect_value(t, design.wheels[1].name, "nose")
 	testing.expect_value(t, design.wheels[1].mirrored, false)
@@ -134,7 +134,9 @@ design_errors_name_the_field :: proc(t: ^testing.T) {
 		{false, "{ 0, -4.6, 1.4 }", "{ -2, -4.6, 1.4 }", "wings.fin.tip must not be on the left"},
 		{false, "brake = true, mirrored = true", "brake = true", "wheels must be from 3"},
 		{false, "main = {\n", "wing = {\n", "wings.main is missing"},
-		{false, "aileron", "airelon", "wings.main.surfaces.airelon is not a known surface"},
+		{false, "inputs = { roll = 1 }, ", "", "wings.main.surfaces.aileron.inputs is missing"},
+		{false, "{ roll = 1 }", "{}", "wings.main.surfaces.aileron.inputs is empty"},
+		{false, "{ roll = 1 }", "{ rol = 1 }", "wings.main.surfaces.aileron.inputs.rol is not a known field"},
 		{false, "y = -4.5", "y = 4.5", "fuselage.sections.2.y must be less"},
 		{false, "slotted = true", "slotted = 1", "slotted must be true or false"},
 		{false, "nose = {", "nose = 5, other = {", "wheels.nose must be a table"},

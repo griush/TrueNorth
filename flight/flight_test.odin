@@ -26,8 +26,8 @@ TRAINER := Design{
 			tip_angle  = -1.5 * DEG, // washout, so that the ailerons remain effective in a stall
 			profile    = {lift_slope = 6, zero_lift_angle = -2 * DEG, max_lift = 1.6, drag = 0.0085, lift_drag = 0.006, pitching_moment = -0.05},
 			surfaces   = {
-				0 = {control = .Aileron, from = 0.55, to = 1,    chord = 0.2, up = 20 * DEG, down = 15 * DEG},
-				1 = {control = .Flaps,   from = 0.1,  to = 0.55, chord = 0.3, down = 30 * DEG, slotted = true},
+				0 = {name = "aileron", inputs = {roll = 1}, from = 0.55, to = 1,    chord = 0.2, up = 20 * DEG, down = 15 * DEG},
+				1 = {name = "flaps", inputs = {flaps = 1},   from = 0.1,  to = 0.55, chord = 0.3, down = 30 * DEG, slotted = true},
 			},
 			strips     = 12,
 		},
@@ -41,7 +41,7 @@ TRAINER := Design{
 			root_angle = -2 * DEG,
 			tip_angle  = -2 * DEG,
 			profile    = SYMMETRIC,
-			surfaces   = {0 = {control = .Elevator, from = 0, to = 1, chord = 0.4, up = 28 * DEG, down = 23 * DEG}},
+			surfaces   = {0 = {name = "elevator", inputs = {pitch = 1}, from = 0, to = 1, chord = 0.4, up = 28 * DEG, down = 23 * DEG}},
 			strips     = 4,
 		},
 		2 = {
@@ -53,7 +53,7 @@ TRAINER := Design{
 			dihedral   = 90 * DEG,
 			sweep      = 30 * DEG,
 			profile    = SYMMETRIC,
-			surfaces   = {0 = {control = .Rudder, from = 0, to = 1, chord = 0.4, up = 16 * DEG, down = 16 * DEG}},
+			surfaces   = {0 = {name = "rudder", inputs = {yaw = 1}, from = 0, to = 1, chord = 0.4, up = 16 * DEG, down = 16 * DEG}},
 			strips     = 5,
 		},
 	},
@@ -789,4 +789,33 @@ test_parked_in_the_wind :: proc(t: ^testing.T) {
 			testing.expectf(t, linalg.length(state.velocity) < 0.1 && fastest < 0.5, "wind of %v m/s at %v degrees: displacement of %v m/s", speed, degrees, fastest)
 		}
 	}
+}
+
+// A V-tail replaces elevator and rudder, and twin fins both turn to the same side.
+@(test)
+surfaces_follow_several_inputs :: proc(t: ^testing.T) {
+	torque :: proc(model: ^Model, controls: Controls) -> [3]f64 {
+		environment := Environment{gravity = {0, 0, -GRAVITY}, air = standard_air(0)}
+		state := state_make(0, 1, 50)
+		settle(&state, model, controls, environment)
+		return forces(state, model, controls, environment).torque
+	}
+	design := TRAINER
+	design.engine = {} // has asymmetric effects
+	design.cruise_speed = 0
+	design.wing_count = 2
+	tail := &design.wings[1]
+	tail.dihedral = 40 * DEG
+	tail.surfaces = {0 = {name = "ruddervator", inputs = {pitch = 1, yaw = 1}, from = 0, to = 1, chord = 0.4, up = 20 * DEG, down = 20 * DEG}}
+	model := new(Model, context.temp_allocator)
+	model^ = model_make(design)
+	none, up, right := torque(model, {}), torque(model, {pitch = 0.5}), torque(model, {yaw = 0.5})
+	testing.expect(t, up.x - none.x > 500, "nose up")
+	near(t, up.z, none.z, 1, "no yaw from pitch")
+	testing.expect(t, right.z - none.z < -500, "nose right")
+	near(t, right.x, none.x, 0.2 * (up.x - none.x), "little pitch from yaw")
+
+	rudder := Control_Surface{name = "rudder", inputs = {yaw = 1}, up = 1, down = 1}
+	testing.expect_value(t, surface_angle(rudder, 1, {yaw = 0.5}), 0.5)
+	testing.expect_value(t, surface_angle(rudder, -1, {yaw = 0.5}), -0.5) // its lift direction is mirrored
 }

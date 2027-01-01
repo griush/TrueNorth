@@ -46,7 +46,7 @@
 --     local exterior = {
 --         model = "exterior.glb",
 --         moving = {
---             Rudder = { control = "rudder", axis = "z" },
+--             Rudder = { surface = "rudder", axis = "z" },
 --         },
 --     }
 --     return exterior
@@ -57,11 +57,11 @@
 ---@field model string path of the .glb file
 ---@field moving? table<string, Moving> parts that move. The keys are the names of the objects in Blender.
 
--- An object that turns around its origin, which must be on the hinge. How far is defined by the surface with the same name in the airframe.
+-- An object that turns around its origin, which must be on the hinge. How far is defined by the surface in the airframe.
 ---@class Moving
----@field control "aileron"|"elevator"|"rudder"|"flaps"
+---@field surface string name of a surface in the airframe
 ---@field axis "x"|"y"|"z"|"-x"|"-y"|"-z" the local axis of the object along the hinge. It must point to the right, or up for a rudder, and otherwise needs the minus.
----@field side? "left"|"right" required for ailerons
+---@field side? "left"|"right" required if both sides move differently, such as ailerons
 
 -- A position or size in meters, as { x, y, z }: x is right, y is forward and z is up, from the same origin as the exterior.
 ---@alias Vector number[]
@@ -84,7 +84,7 @@
 ---@field root Wing_End
 ---@field tip Wing_End
 ---@field profile Profile
----@field surfaces? Surfaces up to 2
+---@field surfaces? table<string, Surface> up to 4, with any names, such as "rudder"
 ---@field mirrored? boolean adds the left side. Required for the main wing. false by default, as for a vertical tail.
 
 ---@class Wing_End
@@ -101,13 +101,24 @@
 ---@field lift_drag? number additional drag coefficient per lift coefficient squared. 0.006 by default.
 ---@field pitching_moment? number coefficient at the quarter chord, negative is nose down. 0 by default.
 
----@class Surfaces
----@field aileron? Surface
----@field elevator? Surface
----@field rudder? Surface
----@field flaps? Surface
+-- How much the inputs of the pilot move a surface, from -1 to 1. 1 is the usual direction: trailing edge up for pitch, up on the side of the turn for roll,
+-- towards the turn for yaw, and down for flaps. Several are added:
+--
+--     elevator        { pitch = 1 }
+--     aileron         { roll = 1 }
+--     rudder          { yaw = 1 }
+--     V-tail          { pitch = 1, yaw = 1 }
+--     elevon          { pitch = 1, roll = 1 }
+--     flaperon        { roll = 1, flaps = 0.5 }
+--     canard          { pitch = -1 }, as its trailing edge goes down to raise the nose
+---@class Inputs
+---@field pitch? number including the trim
+---@field roll? number
+---@field yaw? number
+---@field flaps? number
 
 ---@class Surface
+---@field inputs Inputs
 ---@field from number where it starts, from 0 at the root to 1 at the tip
 ---@field to number where it ends
 ---@field chord number fraction of the chord of the wing

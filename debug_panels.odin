@@ -106,7 +106,7 @@ draw_design :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation
 			for &c in corners { c = world(plane, origin, c) }
 			debug_draw.quad(lines, corners, WING)
 			for s in wing.surfaces {
-				if s.control == .None { continue }
+				if s.name == "" { continue }
 				corners = patch(wing, side, s.from, s.to, 1 - s.chord)
 				for &c in corners { c = world(plane, origin, c) }
 				debug_draw.quad(lines, corners, SURFACE)

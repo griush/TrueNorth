@@ -163,17 +163,12 @@ velocity_through_air :: proc(state: State, part: [3]f64, environment: Environmen
 	return
 }
 
-// Deflection, positive for trailing edge down. `side` is 1 for the right wing, and -1 for the left one.
+// Deflection, positive for trailing edge down, or right for a vertical surface. `side` is 1 for the right wing and the center, and -1 for the left one.
 surface_angle :: proc(surface: Control_Surface, side: f64, controls: Controls) -> f64 {
-	amount: f64
-	switch surface.control {
-	case .None:     return 0
-	case .Elevator: amount = -(controls.pitch + controls.trim)
-	case .Aileron:  amount = -controls.roll * side
-	case .Rudder:   amount = controls.yaw // trailing edge right for a vertical surface
-	case .Flaps:    amount = controls.flaps
-	}
-	amount = clamp(amount, -1, 1)
+	inputs := surface.inputs
+	// On the other side, roll and yaw need the opposite lift. This includes vertical surfaces, as their lift direction is mirrored.
+	amount := inputs.flaps * controls.flaps - inputs.pitch * (controls.pitch + controls.trim) + (inputs.yaw * controls.yaw - inputs.roll * controls.roll) * side
+	amount  = clamp(amount, -1, 1)
 	return amount * (surface.down if amount > 0 else surface.up)
 }
 

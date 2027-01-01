@@ -104,10 +104,10 @@ exterior_has_a_model :: proc(t: ^testing.T) {
 	exterior, error := read("return { model = 'a.glb' }")
 	testing.expect_value(t, error, "")
 	testing.expect_value(t, exterior.model, "a.glb")
-	exterior, error = read("return { model = 'a.glb', moving = { tip = { control = 'aileron', axis = '-x', side = 'left' } } }")
+	exterior, error = read("return { model = 'a.glb', moving = { tip = { surface = 'aileron', axis = '-x', side = 'left' } } }")
 	testing.expect_value(t, error, "")
 	if testing.expect_value(t, len(exterior.moving), 1) {
-		testing.expect_value(t, exterior.moving[0], Moving_Part{object = "tip", control = .Aileron, side = -1, axis = {-1, 0, 0}})
+		testing.expect_value(t, exterior.moving[0], Moving_Part{object = "tip", surface = "aileron", side = -1, axis = {-1, 0, 0}})
 	}
 	for c in ([][2]string{
 		{"", "exterior.lua: must return a table"},
@@ -116,10 +116,10 @@ exterior_has_a_model :: proc(t: ^testing.T) {
 		{"return { model = '../a.glb' }", "inside the aircraft directory"},
 		{"return { model = 'a.glb', modle = 1 }", "modle is not a known field"},
 		{"return { model = 1 }", "model must be a text"},
-		{"return { model = 'a.glb', moving = { fin = { control = 'rudder' } } }", "moving.fin.axis is missing"},
-		{"return { model = 'a.glb', moving = { fin = { control = 'ruder', axis = 'z' } } }", "moving.fin.control must be"},
-		{"return { model = 'a.glb', moving = { fin = { control = 'rudder', axis = 'w' } } }", "moving.fin.axis must be"},
-		{"return { model = 'a.glb', moving = { a = { control = 'aileron', axis = 'x' } } }", "moving.a.side is missing"},
+		{"return { model = 'a.glb', moving = { fin = { surface = 'rudder' } } }", "moving.fin.axis is missing"},
+		{"return { model = 'a.glb', moving = { fin = { axis = 'z' } } }", "moving.fin.surface is missing"},
+		{"return { model = 'a.glb', moving = { fin = { surface = 'rudder', axis = 'w' } } }", "moving.fin.axis must be"},
+		{"return { model = 'a.glb', moving = { a = { surface = 'aileron', axis = 'x', side = 'up' } } }", "moving.a.side must be"},
 	}) {
 		_, error = read(c[0])
 		testing.expectf(t, strings.contains(error, c[1]), "got error %q, expected %q", error, c[1])

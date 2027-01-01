@@ -3,7 +3,6 @@ package aircraft
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "../flight"
 
 Exterior :: struct {
 	model:  string, // path of the .glb, relative to the folder of the aircraft
@@ -13,8 +12,8 @@ Exterior :: struct {
 // An object of the model that moves with a control surface.
 Moving_Part :: struct {
 	object:  string, // its name in the model
-	control: flight.Control,
-	side:    f64,    // 1 is right or center, and -1 is left
+	surface: string, // that of the airframe
+	side:    f64,    // 1 is right, -1 is left, and 0 if it is not specified
 	axis:    [3]f64, // in the axes of the object. Around it, trailing edge down or right is a positive angle.
 }
 
@@ -40,10 +39,9 @@ exterior_read :: proc(folder, file: string, allocator := context.allocator) -> (
 			if !enter(&r, object) { break }
 			part := &exterior.moving[i]
 			part.object = strings.clone(object, allocator)
-			control, axis, side: string
-			fields(&r, {{name = "control", to = &control}, {name = "axis", to = &axis}, {name = "side", to = &side, optional = true}})
-			part.control = control_named(control)
-			if part.control == .None { fail(&r, "control", "must be aileron, elevator, rudder or flaps") }
+			surface, axis, side: string
+			fields(&r, {{name = "surface", to = &surface}, {name = "axis", to = &axis}, {name = "side", to = &side, optional = true}})
+			part.surface = strings.clone(surface, allocator)
 			switch axis {
 			case "x":  part.axis = {1, 0, 0}
 			case "y":  part.axis = {0, 1, 0}
@@ -57,8 +55,6 @@ exterior_read :: proc(folder, file: string, allocator := context.allocator) -> (
 			case "right": part.side = 1
 			case "left":  part.side = -1
 			case "":
-				part.side = 1
-				if part.control == .Aileron { fail(&r, "side", "is missing, ailerons need left or right") }
 			case: fail(&r, "side", "must be left or right")
 			}
 			leave(&r)
@@ -66,16 +62,4 @@ exterior_read :: proc(folder, file: string, allocator := context.allocator) -> (
 		leave(&r)
 	}
 	return exterior, strings.clone(r.error, allocator)
-}
-
-// .None if it doesn't exist.
-@(private)
-control_named :: proc(name: string) -> flight.Control {
-	switch name {
-	case "aileron":  return .Aileron
-	case "elevator": return .Elevator
-	case "rudder":   return .Rudder
-	case "flaps":    return .Flaps
-	}
-	return .None
 }

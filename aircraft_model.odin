@@ -138,10 +138,17 @@ aircraft_model_connect :: proc(model: ^Aircraft_Model, exterior: aircraft.Exteri
 		}
 		if !model.has_design { continue }
 		for wing in model.design.wings[:model.design.wing_count] {
-			for surface in wing.surfaces { if surface.control == moving.control { part.surface = surface } }
+			for surface in wing.surfaces {
+				if surface.name != moving.surface { continue }
+				part.surface = surface
+				if wing.mirrored && moving.side == 0 && (surface.inputs.roll != 0 || surface.inputs.yaw != 0) {
+					return fmt.tprintf("%s: moving.%s.side is missing. It must be left or right, as both sides of %s move differently", file, moving.object, surface.name)
+				}
+			}
 		}
-		if part.surface.control == .None { return fmt.tprintf("%s: moving.%s: no wing of the airframe has this control", file, moving.object) }
-		part.side, part.axis = moving.side, moving.axis
+		if part.surface.name == "" { return fmt.tprintf("%s: moving.%s.surface: no wing of the airframe has the surface %s", file, moving.object, moving.surface) }
+		part.side = moving.side if moving.side != 0 else 1
+		part.axis = moving.axis
 	}
 	return ""
 }
@@ -190,7 +197,7 @@ aircraft_poses :: proc(model: ^Aircraft_Model) -> []Pose {
 	poses := make([]Pose, len(model.parts), context.temp_allocator)
 	for part, i in model.parts {
 		parent := poses[part.parent] if part.parent >= 0 else Pose{rotation = 1}
-		turned := linalg.quaternion_angle_axis_f64(flight.surface_angle(part.surface, part.side, model.controls), part.axis) if part.surface.control != .None else 1
+		turned := linalg.quaternion_angle_axis_f64(flight.surface_angle(part.surface, part.side, model.controls), part.axis) if part.surface.name != "" else 1
 		poses[i] = {parent.rotation * part.rotation * turned, parent.position + linalg.mul(parent.rotation, part.translation)}
 	}
 	return poses

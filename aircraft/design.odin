@@ -58,7 +58,7 @@ airframe_read :: proc(folder, file: string, design: ^flight.Design, allocator :=
 		for name in list {
 			if !enter(&r, name) { break }
 			wing := &design.wings[design.wing_count]
-			wing_read(&r, wing)
+			wing_read(&r, wing, allocator)
 			if name == "main" && !wing.mirrored { fail(&r, "mirrored", "must be true, as the main wing has two sides") }
 			// A gap would make them two wings, with vortices at their inner ends, which make the tail ineffective.
 			if name == "main" && wing.position.x != 0 { fail(&r, "root.position", "must have x = 0, as the wing continues through the fuselage") }
@@ -104,7 +104,7 @@ In Lua, a wing is defined by its leading edge and chord at the root and the tip,
 quarter-chord line, as a length with angles.
 */
 @(private="file")
-wing_read :: proc(r: ^Reader, wing: ^flight.Wing) {
+wing_read :: proc(r: ^Reader, wing: ^flight.Wing, allocator := context.allocator) {
 	fields(r, {{name = "root", to = Table{}}, {name = "tip", to = Table{}}, {name = "profile", to = Table{}}, {name = "surfaces", to = Table{}}, {name = "mirrored", to = &wing.mirrored, optional = true}})
 
 	edges: [2][3]f64
@@ -164,8 +164,7 @@ wing_read :: proc(r: ^Reader, wing: ^flight.Wing) {
 		for name, i in names(r, flight.MAX_SURFACES) {
 			if !enter(r, name) { break }
 			s := &wing.surfaces[i]
-			s.control = control_named(name)
-			if s.control == .None { fail(r, "", "is not a known surface: they are aileron, elevator, rudder and flaps") }
+			s.name = strings.clone(name, allocator)
 			fields(r, {
 				{name = "from", to = &s.from, high = 1},
 				{name = "to", to = &s.to, high = 1},
@@ -173,7 +172,19 @@ wing_read :: proc(r: ^Reader, wing: ^flight.Wing) {
 				{name = "up", to = Angle(&s.up), high = 90, optional = true},
 				{name = "down", to = Angle(&s.down), high = 90, optional = true},
 				{name = "slotted", to = &s.slotted, optional = true},
+				{name = "inputs", to = Table{}},
 			})
+			if enter(r, "inputs") {
+				n := &s.inputs
+				fields(r, {
+					{name = "pitch", to = &n.pitch, low = -1, high = 1, optional = true},
+					{name = "roll", to = &n.roll, low = -1, high = 1, optional = true},
+					{name = "yaw", to = &n.yaw, low = -1, high = 1, optional = true},
+					{name = "flaps", to = &n.flaps, low = -1, high = 1, optional = true},
+				})
+				if n^ == {} { fail(r, "", "is empty, it needs at least one of pitch, roll, yaw and flaps") }
+				leave(r)
+			}
 			if s.to <= s.from { fail(r, "to", "must be greater than from") }
 			leave(r)
 		}
