@@ -3,7 +3,7 @@ package flight
 /*
 Landing gear: suspension, tires and brakes.
 
-The design only defines wheel positions and suspension travel. Stiffness and damping are derived from the static load of each wheel.
+The design only defines wheel positions and suspension travel. Stiffness and damping are derived from the load of each wheel, standing or braking.
 */
 
 import "core:math"
@@ -25,8 +25,8 @@ Contact :: struct {
 	steering:    f64,    // radians, positive is right
 }
 
-FULL_SPRING    :: 3.0  // force at full compression relative to static load
-SPRING_DAMPING :: 0.35 // damping ratio, 1 is critical damping
+FULL_SPRING    :: 3.0  // force at full compression relative to the largest of the static load and that with full brakes
+SPRING_DAMPING :: 0.5  // damping ratio, 1 is critical damping
 GRIP           :: 0.8  // friction coefficient of rubber on dry asphalt
 BRAKES         :: 0.4  // maximum braking coefficient. Below the friction limit, so wheels don't lock.
 ROLLING        :: 0.02 // rolling resistance coefficient
@@ -54,12 +54,22 @@ add_wheels :: proc(model: ^Model, design: ^Design) {
 		for i in 0..<3 { for j in 0..<3 { sums[i, j] += v[i] * v[j] } }
 	}
 	for i in 0..<3 { sums[i, i] += 1e-6 } // regularization, for fewer than three wheels
-	abc := linalg.inverse(sums) * [3]f64{model.mass * GRAVITY, 0, 0}
+	weight  := model.mass * GRAVITY
+	inverse := linalg.inverse(sums)
+	load_on :: proc(w: Model_Wheel, abc: [3]f64) -> f64 { return abc[0] + abc[1] * w.position.x + abc[2] * w.position.y }
+	standing := inverse * [3]f64{weight, 0, 0}
+	braked, height: f64
 	for &w in wheels {
-		// Minimum stiffness for wheels without static load.
-		w.share     = max(abc[0] + abc[1] * w.position.x + abc[2] * w.position.y, 0.05 * model.mass * GRAVITY)
-		w.stiffness = FULL_SPRING * w.share / max(w.travel, 0.02)
-		w.damping   = 2 * SPRING_DAMPING * math.sqrt(w.stiffness * w.share / GRAVITY)
+		w.share = max(load_on(w, standing), 0.05 * weight) // minimum for wheels without static load
+		if w.brake { braked += w.share }
+		height = max(height, w.radius - w.position.z)
+	}
+	// Braking shifts load to the front. A nose wheel carries little when standing, so springs for that alone would let the nose dive.
+	braking := inverse * [3]f64{weight, 0, BRAKES * min(braked, weight) * height}
+	for &w in wheels {
+		most       := max(w.share, load_on(w, braking))
+		w.stiffness = FULL_SPRING * most / max(w.travel, 0.02)
+		w.damping   = 2 * SPRING_DAMPING * math.sqrt(w.stiffness * most / GRAVITY)
 	}
 }
 
@@ -124,7 +134,7 @@ touches_ground :: proc(state: State, model: ^Model, ground: Ground) -> bool {
 // Height of the center of mass when parked in level attitude.
 standing_height :: proc(model: ^Model) -> (height: f64) {
 	for w in model.wheels[:model.wheel_count] {
-		height = max(height, w.radius - w.position.z - w.travel / FULL_SPRING)
+		height = max(height, w.radius - w.position.z - w.share / w.stiffness)
 	}
 	return
 }

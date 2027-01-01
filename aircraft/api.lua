@@ -141,7 +141,7 @@
 ---@class Wheel
 ---@field position Vector of the axle, without load
 ---@field radius number m
----@field travel number m, of the suspension. Its stiffness follows from the load: a third is used when standing.
+---@field travel number m, of the suspension. Its stiffness follows from the load: a third is used when standing, or less by a nose wheel, which must also carry the load of braking.
 ---@field steering? number largest angle, with full rudder. 0 by default.
 ---@field brake? boolean
 ---@field mirrored? boolean adds a left wheel. false by default.

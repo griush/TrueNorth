@@ -651,6 +651,23 @@ brakes_and_steers :: proc(t: ^testing.T) {
 }
 
 @(test)
+nose_dives_little_when_braking :: proc(t: ^testing.T) {
+	pitch :: proc(state: State) -> f64 { return math.asin(linalg.quaternion256_mul_vector3(state.orientation, [3]f64{0, 1, 0}).z) / DEG }
+	model := model_make(TRAINER)
+	state := parked(&model)
+	level := pitch(state)
+	state.velocity.y = 20
+	lowest, last: f64
+	for _ in 0..<int(12 / DT) {
+		step(&state, &model, {brake = 1}, runway(state), DT)
+		last   = pitch(state) - level
+		lowest = min(lowest, last)
+	}
+	testing.expectf(t, lowest < -0.3 && lowest > -2.5, "the nose dives by %.1f degrees", -lowest)
+	near(t, last, 0, 0.2, "pitch after stopping")
+}
+
+@(test)
 survives_a_hard_landing :: proc(t: ^testing.T) {
 	model := model_make(TRAINER)
 	state := parked(&model)
