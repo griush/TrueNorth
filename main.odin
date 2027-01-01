@@ -217,6 +217,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 	wake := new(flight.Wake) // exceeds the stack
 	defer free(wake)
 	installed: Installed_Aircraft
+	when !BENCH { installed_aircraft_select_default(&installed) }
 	defer {
 		gpu.device_wait_idle(device)
 		installed_aircraft_destroy(&installed, device)
@@ -235,11 +236,12 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 	sim := simulation_create(start)
 
 	graphics := graphics_default()
-	camera   := Camera{near = 0.1}
+	camera   := Camera{near = NEAR_PLANE}
+	head     := Head{zoom = 1}
 	chase_direction: [3]f64
 	chase_look: [2]f64 // radians, right and up
 	last_start: int
-	free_camera := false // always the case without an aircraft
+	mode := Camera_Mode.Cockpit
 	placing_camera := 0.0 // s, remaining time during which the free camera follows the ground below the start position, as coarse terrain can be much higher
 	title_age: f64
 	last_tick := time.tick_now()
@@ -287,16 +289,21 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		typing := debug_ui.wants_keyboard(ui)
 
 		// The keyboard controls either the camera or the aircraft. Joysticks always control the aircraft.
-		free_camera ||= !sim.has_aircraft
+		modes := bit_set[Camera_Mode]{.Free}
+		if sim.has_aircraft { modes += {.Chase} }
+		if installed.model != nil && installed.model.eyes != nil { modes += {.Cockpit} }
+		if mode not_in modes { mode = .Free }
+		last_mode := mode
 		no_keys: bit_set[Action]
-		if free_camera { no_keys = FLIGHT_ACTIONS }
+		if mode == .Free { no_keys = FLIGHT_ACTIONS }
 		if typing      { no_keys = ~{} }
 		input.update(controls, window, platform.poll_devices(), dt, no_keys, no_extra_keys = typing)
 		if installed.model != nil { aircraft_controls_update(installed.model, controls, dt) }
 
 		if input.pressed(controls, Action.Restart) { simulation_restart(&sim) }
-		if sim.has_aircraft && input.pressed(controls, Action.Switch_Camera) {
-			free_camera = !free_camera
+		if input.pressed(controls, Action.Switch_Camera) {
+			mode = Camera_Mode((int(mode) + 1) % len(Camera_Mode))
+			for (mode not_in modes) { mode = Camera_Mode((int(mode) + 1) % len(Camera_Mode)) }
 			platform.mouse_set_captured(window, false)
 		}
 
@@ -314,7 +321,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			if sim.has_aircraft {
 				chase_direction = flight.nose(plane)
 				camera_chase(&camera, &chase_direction, plane, chase_look, 0)
-				free_camera     = free_camera && sim.stopped // the free camera only persists while the aircraft is frozen
+				if mode == .Free && !sim.stopped { mode = .Chase } // the free camera only persists while the aircraft is frozen
 			} else {
 				placing_camera = MOST_WAITING
 			}
@@ -325,21 +332,32 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			placing_camera -= dt
 			if placing_camera < MOST_WAITING - 1 && ground.loading == 0 { placing_camera = 0 } // requests are only issued after the first traversal
 		}
-		if free_camera {
+		// Clicks on a panel must not capture the mouse, nor its scrolling zoom.
+		on_panel       := !window.mouse_captured && debug_ui.wants_mouse(ui)
+		clicking_panel := on_panel && platform.mouse_down(window, .Right)
+		looking        := [2]f64{input.value(controls, Action.Look_X), input.value(controls, Action.Look_Y)}
+		camera.roll     = 0
+		switch mode {
+		case .Free:
 			before := camera
-			// Clicks on a panel must not capture the mouse.
-			clicking_panel := !window.mouse_captured && debug_ui.wants_mouse(ui) && platform.mouse_down(window, .Right)
 			if !typing && !clicking_panel {
 				camera_fly(&camera, window, earth.height(camera.position) - ground_height(&ground, camera.position), dt)
 			}
 			if camera != before { placing_camera = 0 }
-		} else {
-			camera_turn(&chase_look, {input.value(controls, Action.Look_X), input.value(controls, Action.Look_Y)}, dt)
+		case .Cockpit:
+			placing_camera = 0
+			camera_turn(&head.look, looking, dt)
+			if input.pressed(controls, Action.Look_Reset) { head = {zoom = 1} }
+			if !on_panel { head_move(&head, camera, window) }
+			camera_cockpit(&camera, plane_pose(&sim, &ground, installed.model, plane), installed.model.eyes.?, &head)
+		case .Chase:
+			camera_turn(&chase_look, looking, dt)
 			if input.pressed(controls, Action.Look_Reset) { chase_look = 0 }
 			camera_chase(&camera, &chase_direction, plane, chase_look, dt)
 		}
-		camera_stay_above(&camera, &ground, sea_state(sim.weather))
-		if !free_camera { camera_aim(&camera, plane) }
+		if mode != .Cockpit { camera_stay_above(&camera, &ground, sea_state(sim.weather)) }
+		if mode == .Chase { camera_aim(&camera, plane) }
+		if mode != last_mode { jumped = true } // for the antialiasing and the exposure
 		simulation_follow_camera(&sim, camera)
 		when BENCH {
 			more: bool

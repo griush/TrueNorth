@@ -9,7 +9,7 @@
 -- modules or metatables. print writes to the terminal.
 
 -- The files that describe an aircraft. All are .lua files. All paths, in any file, are relative to the directory of the aircraft. Only aircraft.lua,
--- the exterior, the airframe, the mass, the engine and the controls are read for now, so the contents of the others are not defined yet, but those listed must exist.
+-- the exterior, the airframe, the mass, the engine, the controls and the interior are read for now, so the contents of the others are not defined yet, but those listed must exist.
 ---@class Files
 ---@field airframe? string wings, fuselage and landing gear, see Airframe. Requires mass.
 ---@field mass? string mass and balance, see Mass_And_Balance
@@ -17,7 +17,7 @@
 ---@field controls? string controls other than those that all aircraft have, see Controls
 ---@field systems? string electrical system, fuel and others
 ---@field exterior? string exterior model, see Exterior
----@field interior? string cockpit model and its switches
+---@field interior? string cockpit model and the view of the pilot, see Interior
 
 -- A variant has all files of the aircraft, except for those that it replaces.
 ---@class Variant: Files
@@ -72,6 +72,24 @@
 ---@field axis "x"|"y"|"z"|"-x"|"-y"|"-z" the local axis of the object along the hinge. It must point to the right for wings and wheels, up for a rudder and steering, and forward for a propeller. If it is opposite, add the minus. Any for a control.
 ---@field side? "left"|"right" required if both sides move differently, such as ailerons and mirrored wheels
 ---@field blurred? boolean for blades: when they turn fast, they are drawn as a transparent disc. Not for the spinner, so it must be another object.
+
+-- The table that the interior file returns. Only the aircraft of the pilot has it, and others that are parked don't, so the exterior needs a simple cabin to be
+-- seen through the windows. Both models have the same origin.
+--
+--     ---@type Interior
+--     local interior = {
+--         eyes = { -0.28, 1.2, 0.5 },
+--         model = "interior.glb",
+--         replaces = { "Simple_Cabin" },
+--     }
+--     return interior
+--
+-- A .blend can have both, each in a collection with its own exporter. Then "Export All Collections" in the File menu writes both files.
+---@class Interior
+---@field eyes Vector of the pilot, looking straight ahead
+---@field model? string path of the .glb file
+---@field replaces? string[] objects of the exterior that are not drawn, because the interior has them in more detail
+---@field moving? table<string, Moving> parts of this model that move, as in the exterior
 
 -- A position or size in meters, as { x, y, z }: x is right, y is forward and z is up, from the same origin as the exterior.
 ---@alias Vector number[]

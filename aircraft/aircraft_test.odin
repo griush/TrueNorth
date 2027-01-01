@@ -139,3 +139,31 @@ exterior_has_a_model :: proc(t: ^testing.T) {
 		testing.expectf(t, strings.contains(error, c[1]), "got error %q, expected %q", error, c[1])
 	}
 }
+
+@(test)
+reads_the_interior :: proc(t: ^testing.T) {
+	FOLDER :: "build/test_interior"
+	os.make_directory_all(FOLDER)
+	defer os.remove_all(FOLDER)
+	_ = os.write_entire_file(FOLDER + "/a.glb", "")
+	read :: proc(text: string) -> (Interior, string) {
+		_ = os.write_entire_file(FOLDER + "/interior.lua", text)
+		return interior_read(FOLDER, "interior.lua", context.temp_allocator)
+	}
+	interior, error := read("return { eyes = { -0.3, 1, 0.5 } }")
+	testing.expect_value(t, error, "")
+	testing.expect_value(t, interior.eyes, [3]f64{-0.3, 1, 0.5})
+	interior, error = read("return { eyes = { 0, 0, 0 }, model = 'a.glb', replaces = { 'seat', 'floor' }, moving = { key = { control = 'key', axis = 'z', angle = 90 } } }")
+	testing.expect_value(t, error, "")
+	testing.expect_value(t, len(interior.moving), 1)
+	if testing.expect_value(t, len(interior.replaces), 2) { testing.expect_value(t, interior.replaces[1], "floor") }
+	for c in ([][2]string{
+		{"return {}", "eyes is missing"},
+		{"return { eyes = { 0, 0, 0 }, model = 'b.glb' }", "model is b.glb, which was not found"},
+		{"return { eyes = { 0, 0, 0 }, model = 'a.glb', replaces = { 1 } }", "replaces.1 must be a text"},
+		{"return { eyes = { 0, 0, 0 }, moving = { key = { control = 'key', axis = 'z', angle = 90 } } }", "moving needs a model"},
+	}) {
+		_, error = read(c[0])
+		testing.expectf(t, strings.contains(error, c[1]), "got error %q, expected %q", error, c[1])
+	}
+}

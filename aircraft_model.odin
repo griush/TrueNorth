@@ -15,8 +15,8 @@ import "gltf"
 import "pack"
 
 /*
-Exterior of the selected aircraft, from its .glb. Vertices and shader are those of the models in packs, but each object is a part with its own pose, in the
-axes of the aircraft: x is right, y forward and z up.
+Exterior and interior of the selected aircraft, from their .glb. Vertices and shader are those of the models in packs, but each object is a part with its own
+pose, in the axes of the aircraft: x is right, y forward and z up.
 */
 Aircraft_Model :: struct {
 	id, variant:       string,
@@ -29,7 +29,7 @@ Aircraft_Model :: struct {
 	controls:          aircraft.Controls,
 	values, targets:   []f64, // of these controls: where they are, and where they move to
 	motion:            flight.State, // of the moving parts: surfaces, wheels and propeller. Set it before drawing.
-	path:              string, // of the .glb
+	eyes:              Maybe([3]f64), // of the pilot, if it has an interior
 	textures:          []Aircraft_Texture,
 	materials:         [][Aircraft_Texture_Kind]int, // indices of their textures, or -1
 	loader:            ^Loader, // that loads the textures
@@ -63,6 +63,15 @@ Aircraft_Range :: struct {
 	material:     int, // in `Aircraft_Model.materials`
 }
 
+// One of its .glb files, while loading.
+Aircraft_File :: struct {
+	file:   string, // the .lua file, for errors
+	name:   string, // of the .glb, for errors
+	path:   string,
+	moving: []aircraft.Moving_Part,
+	scene:  gltf.Scene,
+}
+
 // `error` is for the author of the aircraft, and allocated with the temporary allocator. Free the model with `aircraft_model_destroy`, unless this fails.
 aircraft_model_load :: proc(device: ^gpu.Device, loader: ^Loader, plane: aircraft.Aircraft, variant: aircraft.Variant) -> (model: ^Aircraft_Model, error: string) {
 	started := time.tick_now()
@@ -71,18 +80,30 @@ aircraft_model_load :: proc(device: ^gpu.Device, loader: ^Loader, plane: aircraf
 	exterior: aircraft.Exterior
 	exterior, error = aircraft.exterior_read(plane.folder, file, context.temp_allocator)
 	if error != "" { return }
+	interior: aircraft.Interior
+	inside := variant.files[.Interior]
+	if inside != "" {
+		interior, error = aircraft.interior_read(plane.folder, inside, context.temp_allocator)
+		if error != "" { return }
+	}
 
 	work: virtual.Arena
 	defer virtual.arena_destroy(&work)
-	path := fmt.tprintf("%s/%s", plane.folder, exterior.model)
-	scene, problem := gltf.read_scene(path, virtual.arena_allocator(&work))
-	if text, failed := problem.?; failed { return nil, fmt.tprintf("%s: %s", exterior.model, text) }
+	both  := [2]Aircraft_File{{file = file, name = exterior.model, moving = exterior.moving}, {file = inside, name = interior.model, moving = interior.moving}}
+	files := both[:] if interior.model != "" else both[:1]
+	for &f in files {
+		problem: gltf.Problem
+		f.path = fmt.tprintf("%s/%s", plane.folder, f.name)
+		f.scene, problem = gltf.read_scene(f.path, virtual.arena_allocator(&work))
+		if text, failed := problem.?; failed { return nil, fmt.tprintf("%s: %s", f.name, text) }
+	}
 
 	model = new(Aircraft_Model)
 	allocator := virtual.arena_allocator(&model.arena)
 	model.id       = fmt.aprint(plane.id, allocator = allocator)
 	model.variant  = fmt.aprint(variant.id, allocator = allocator)
-	model.path     = fmt.aprint(path, allocator = allocator)
+	for &f in files { f.path = fmt.aprint(f.path, allocator = allocator) } // for the textures
+	if inside != "" { model.eyes = interior.eyes }
 	if variant.files[.Airframe] != "" || variant.files[.Mass] != "" {
 		model.has_design = true
 		if model.design, error = aircraft.design_read(plane, variant, allocator); error != "" {
@@ -98,39 +119,55 @@ aircraft_model_load :: proc(device: ^gpu.Device, loader: ^Loader, plane: aircraf
 	}
 	model.values, model.targets = make([]f64, len(model.controls.list), allocator), make([]f64, len(model.controls.list), allocator)
 	for control, i in model.controls.list { model.values[i], model.targets[i] = control.start, control.start }
-	aircraft_textures_find(model, scene.materials)
-	model.parts    = make([]Aircraft_Part, len(scene.parts), allocator)
+	aircraft_textures_find(model, files)
+	total := 0
+	for f in files { total += len(f.scene.parts) }
+	model.parts = make([]Aircraft_Part, total, allocator)
 	vertices := make([dynamic]pack.Vertex, virtual.arena_allocator(&work))
 	indices  := make([dynamic]u32, virtual.arena_allocator(&work))
-	for from, i in scene.parts {
-		part := &model.parts[i]
-		part^ = {
-			name        = fmt.aprint(from.name, allocator = allocator),
-			parent      = from.parent,
-			rotation    = linalg.normalize(quaternion256(from.rotation)),
-			translation = linalg.array_cast(from.translation, f64),
-			ranges      = make([]Aircraft_Range, len(from.ranges), allocator),
+	first_part, first_material := 0, 0
+	for f in files {
+		parts := model.parts[first_part:][:len(f.scene.parts)]
+		for from, i in f.scene.parts {
+			part := &parts[i]
+			part^ = {
+				name        = fmt.aprint(from.name, allocator = allocator),
+				parent      = first_part + from.parent if from.parent >= 0 else -1,
+				rotation    = linalg.normalize(quaternion256(from.rotation)),
+				translation = linalg.array_cast(from.translation, f64),
+				ranges      = make([]Aircraft_Range, len(from.ranges), allocator),
+			}
+			first_vertex, first_index := u32(len(vertices)), len(indices)
+			part_vertices(part, from.vertices, &vertices)
+			for index in from.indices { append(&indices, first_vertex + index) }
+			for range, r in from.ranges {
+				m := f.scene.materials[range.material]
+				to := &part.ranges[r]
+				to.first, to.count = first_index + range.first, range.count
+				for c in 0..<3 { to.tint[c] = unorm8(pack.from_linear(clamp(m.color[c], 0, 1))) }
+				to.glass, to.material = m.glass, first_material + range.material
+				to.tint.a = unorm8(m.opacity) if m.glass else 255
+				for n, c in ([3]f32{1, m.roughness, m.metalness}) { to.orm[c] = unorm8(n) }
+			}
 		}
-		first_vertex, first_index := u32(len(vertices)), len(indices)
-		part_vertices(part, from.vertices, &vertices)
-		for index in from.indices { append(&indices, first_vertex + index) }
-		for range, r in from.ranges {
-			m := scene.materials[range.material]
-			to := &part.ranges[r]
-			to.first, to.count = first_index + range.first, range.count
-			for c in 0..<3 { to.tint[c] = unorm8(pack.from_linear(clamp(m.color[c], 0, 1))) }
-			to.glass, to.material = m.glass, range.material
-			to.tint.a = unorm8(m.opacity) if m.glass else 255
-			for n, c in ([3]f32{1, m.roughness, m.metalness}) { to.orm[c] = unorm8(n) }
+		if error = aircraft_model_connect(model, parts, f); error != "" {
+			aircraft_model_destroy(device, model)
+			return nil, error
 		}
+		first_part     += len(parts)
+		first_material += len(f.scene.materials)
 	}
-	if error = aircraft_model_connect(model, exterior, file); error != "" {
-		aircraft_model_destroy(device, model)
-		return nil, error
+	for name in interior.replaces {
+		part := part_find(model.parts[:len(both[0].scene.parts)], name)
+		if part == nil {
+			aircraft_model_destroy(device, model)
+			return nil, fmt.tprintf("%s: replaces: %s has no object %s", inside, exterior.model, name)
+		}
+		part.ranges = nil
 	}
 	poses := aircraft_poses(model)
 	lowest := math.INF_F64
-	for from, i in scene.parts {
+	for from, i in files[0].scene.parts {
 		for v in from.vertices {
 			at := poses[i].position + linalg.mul(poses[i].rotation, linalg.array_cast(v.position, f64))
 			model.radius = max(model.radius, f32(linalg.length(at)))
@@ -143,7 +180,7 @@ aircraft_model_load :: proc(device: ^gpu.Device, loader: ^Loader, plane: aircraf
 	if model.vertices, err = gpu.buffer_create_from(device, vertices[:]); err == nil { model.indices, err = gpu.buffer_create_from(device, indices[:]) }
 	if err != nil {
 		aircraft_model_destroy(device, model)
-		return nil, fmt.tprintf("%s: not enough graphics memory: %v", exterior.model, err)
+		return nil, fmt.tprintf("Not enough graphics memory: %v", err)
 	}
 	aircraft_textures_load(model, loader)
 	log.infof("Aircraft: %s, %s: %d parts, %d triangles, %d textures, in %.0f ms", plane.name, variant.name, len(model.parts), len(indices) / 3, len(model.textures), time.duration_milliseconds(time.tick_since(started)))
@@ -152,14 +189,14 @@ aircraft_model_load :: proc(device: ^gpu.Device, loader: ^Loader, plane: aircraf
 
 // Assigns controls to the parts, and the surfaces, wheels and propeller of the design. Without a design, the latter don't move.
 @(private="file")
-aircraft_model_connect :: proc(model: ^Aircraft_Model, exterior: aircraft.Exterior, file: string) -> (error: string) {
-	for moving in exterior.moving {
-		part: ^Aircraft_Part
-		for &p in model.parts { if p.name == moving.object { part = &p } }
+aircraft_model_connect :: proc(model: ^Aircraft_Model, parts: []Aircraft_Part, from: Aircraft_File) -> (error: string) {
+	file := from.file
+	for moving in from.moving {
+		part := part_find(parts, moving.object)
 		if part == nil {
-			known := make([]string, len(model.parts), context.temp_allocator)
-			for p, i in model.parts { known[i] = p.name }
-			return fmt.tprintf("%s: moving.%s: %s has no object with this name, only %s", file, moving.object, exterior.model, strings.join(known, ", ", context.temp_allocator))
+			known := make([]string, len(parts), context.temp_allocator)
+			for p, i in parts { known[i] = p.name }
+			return fmt.tprintf("%s: moving.%s: %s has no object with this name, only %s", file, moving.object, from.name, strings.join(known, ", ", context.temp_allocator))
 		}
 		if !model.has_design && moving.with != .Control { continue }
 		needs_side := false
@@ -194,6 +231,12 @@ aircraft_model_connect :: proc(model: ^Aircraft_Model, exterior: aircraft.Exteri
 		part.blurred = moving.blurred
 	}
 	return ""
+}
+
+@(private="file")
+part_find :: proc(parts: []Aircraft_Part, name: string) -> ^Aircraft_Part {
+	for &part in parts { if part.name == name { return &part } }
+	return nil
 }
 
 // The GPU must be done with it.

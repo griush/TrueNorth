@@ -1,7 +1,6 @@
 package aircraft
 
-import "core:fmt"
-import "core:os"
+import "base:runtime"
 import "core:strings"
 
 Exterior :: struct {
@@ -35,25 +34,26 @@ exterior_read :: proc(folder, file: string, allocator := context.allocator) -> (
 	defer reader_destroy(&r)
 	reader_open(&r, folder, file)
 	fields(&r, {{name = "model", to = &exterior.model}, {name = "moving", to = Table{}}})
-	if r.error == "" {
-		if !path_allowed(exterior.model, ".glb") {
-			fail(&r, "model", "must be a .glb file inside the aircraft directory, with / as the separator")
-		} else if !os.is_file(fmt.tprintf("%s/%s", folder, exterior.model)) {
-			fail(&r, "model", "is %s, which was not found", exterior.model)
-		}
-	}
+	model_check(&r, folder, exterior.model)
 	exterior.model = strings.clone(exterior.model, allocator)
 
-	if enter(&r, "moving", optional = true) {
-		objects := names(&r, 256)
-		exterior.moving = make([]Moving_Part, len(objects), allocator)
+	exterior.moving = moving_read(&r, allocator)
+	return exterior, strings.clone(r.error, allocator)
+}
+
+// The field `moving` of the current table, which is optional.
+@(private)
+moving_read :: proc(r: ^Reader, allocator: runtime.Allocator) -> (moving: []Moving_Part) {
+	if enter(r, "moving", optional = true) {
+		objects := names(r, 256)
+		moving = make([]Moving_Part, len(objects), allocator)
 		for object, i in objects {
-			if !enter(&r, object) { break }
-			part := &exterior.moving[i]
+			if !enter(r, object) { break }
+			part := &moving[i]
 			part.object = strings.clone(object, allocator)
 			surface, wheel, steering, control, axis, side: string
 			propeller: bool
-			fields(&r, {
+			fields(r, {
 				{name = "surface", to = &surface, optional = true},
 				{name = "wheel", to = &wheel, optional = true},
 				{name = "steering", to = &steering, optional = true},
@@ -76,10 +76,10 @@ exterior_read :: proc(folder, file: string, allocator := context.allocator) -> (
 				choices, part.with = choices + 1, .Control
 				part.name = strings.clone(control, allocator)
 			}
-			if choices != 1 { fail(&r, "", "must have one of surface, wheel, steering, propeller and control") }
-			if part.with == .Control && part.angle == 0 { fail(&r, "angle", "is missing. It is how far the control turns it.") }
-			if part.with != .Control && part.angle != 0 { fail(&r, "angle", "is only for controls") }
-			if part.blurred && !propeller { fail(&r, "blurred", "is only for propellers") }
+			if choices != 1 { fail(r, "", "must have one of surface, wheel, steering, propeller and control") }
+			if part.with == .Control && part.angle == 0 { fail(r, "angle", "is missing. It is how far the control turns it.") }
+			if part.with != .Control && part.angle != 0 { fail(r, "angle", "is only for controls") }
+			if part.blurred && !propeller { fail(r, "blurred", "is only for propellers") }
 			switch axis {
 			case "x":  part.axis = {1, 0, 0}
 			case "y":  part.axis = {0, 1, 0}
@@ -87,17 +87,17 @@ exterior_read :: proc(folder, file: string, allocator := context.allocator) -> (
 			case "-x": part.axis = {-1, 0, 0}
 			case "-y": part.axis = {0, -1, 0}
 			case "-z": part.axis = {0, 0, -1}
-			case: fail(&r, "axis", "must be x, y or z, or -x, -y or -z for the opposite direction")
+			case: fail(r, "axis", "must be x, y or z, or -x, -y or -z for the opposite direction")
 			}
 			switch side {
 			case "right": part.side = 1
 			case "left":  part.side = -1
 			case "":
-			case: fail(&r, "side", "must be left or right")
+			case: fail(r, "side", "must be left or right")
 			}
-			leave(&r)
+			leave(r)
 		}
-		leave(&r)
+		leave(r)
 	}
-	return exterior, strings.clone(r.error, allocator)
+	return
 }

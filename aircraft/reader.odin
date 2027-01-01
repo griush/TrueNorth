@@ -189,6 +189,18 @@ names :: proc(r: ^Reader, most: int) -> []string {
 @(private)
 count :: proc(r: ^Reader) -> int { return int(lua.rawlen(r.script.state, -1)) if r.error == "" else 0 }
 
+// A text in the list that is the current table, from 1. Allocated with the temporary allocator.
+@(private)
+text_element :: proc(r: ^Reader, i: int) -> (text: string) {
+	if r.error != "" { return "" }
+	L := r.script.state
+	lua.rawgeti(L, -1, lua.Integer(i))
+	defer lua.pop(L, 1)
+	ok: bool
+	if text, ok = script_string(L, -1, context.temp_allocator); !ok || text == "" { fail(r, fmt.tprint(i), "must be a text") }
+	return
+}
+
 // A number in the list that is the current table, from 1.
 @(private)
 element :: proc(r: ^Reader, i: int, low, high: f64) -> (value: f64) {

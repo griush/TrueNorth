@@ -2,6 +2,7 @@ package truenorth
 
 import "aircraft"
 import "core:fmt"
+import "core:log"
 import "core:mem/virtual"
 import "core:os"
 import "core:slice"
@@ -29,6 +30,18 @@ Installed_Entry :: struct {
 	error:          string, // empty if it is valid
 }
 
+// Loaded at the start, if installed.
+@(private="file") DEFAULT_AIRCRAFT :: [2]string{"diamond-da40", "ng"}
+
+// Selects the default aircraft, which the next update loads. Without it, there is none until one is selected in the panel.
+installed_aircraft_select_default :: proc(installed: ^Installed_Aircraft) {
+	installed_aircraft_read(installed)
+	for entry, i in installed.list {
+		if entry.error != "" || entry.id != DEFAULT_AIRCRAFT[0] { continue }
+		for variant, v in entry.variants { if variant.id == DEFAULT_AIRCRAFT[1] { installed.wanted = {i, v, true} } }
+	}
+}
+
 /*
 Call once per frame, not during command recording. The files are read each time the panel is opened. If the selected one can't be loaded,
 the previous one remains.
@@ -43,7 +56,10 @@ installed_aircraft_update :: proc(installed: ^Installed_Aircraft, visible: bool,
 	entry := installed.list[wanted.aircraft]
 	model, error := aircraft_model_load(device, loader, entry.aircraft, entry.variants[wanted.variant])
 	installed.error = strings.clone(error, virtual.arena_allocator(&installed.arena))
-	if error != "" { return }
+	if error != "" {
+		log.errorf("Cannot load the aircraft %s: %s", entry.id, error)
+		return
+	}
 	// Before the previous one is freed, as the simulation refers to its names.
 	if model.has_design { simulation_set_aircraft(sim, model.design) } else { simulation_remove_aircraft(sim) }
 	gpu.device_wait_idle(device)

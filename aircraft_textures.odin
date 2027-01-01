@@ -12,7 +12,8 @@ colors of its materials.
 */
 Aircraft_Texture :: struct {
 	kind:     Aircraft_Texture_Kind,
-	material: int, // in the .glb: the first one that uses it
+	path:     string, // of the .glb
+	material: int, // in that: the first one that uses it
 	state:    Load_State, // atomic
 	blocks:   []u8, // with all mipmaps, until the upload
 	size:     [2]int,
@@ -27,21 +28,26 @@ Aircraft_Texture_Kind :: enum { Color, Normal, Orm }
 MOST_AIRCRAFT_PIXELS :: 4096 // per side. Larger textures are reduced.
 
 // Indices of the textures of each material, or -1. Materials can share them: the color of the material tints its texture.
-aircraft_textures_find :: proc(model: ^Aircraft_Model, materials: []gltf.Scene_Material) {
+aircraft_textures_find :: proc(model: ^Aircraft_Model, files: []Aircraft_File) {
 	allocator := virtual.arena_allocator(&model.arena)
-	model.materials = make([][Aircraft_Texture_Kind]int, len(materials), allocator)
-	textures := make([dynamic]Aircraft_Texture, allocator)
-	for m, i in materials {
-		for kind in Aircraft_Texture_Kind {
-			model.materials[i][kind] = -1
-			if !has_map(m, kind) { continue }
-			for t, number in textures { if t.kind == kind && same_map(materials[t.material], m, kind) { model.materials[i][kind] = number } }
-			if model.materials[i][kind] >= 0 { continue }
-			model.materials[i][kind] = len(textures)
-			append(&textures, Aircraft_Texture{kind = kind, material = i})
+	all       := make([dynamic][Aircraft_Texture_Kind]int, allocator)
+	textures  := make([dynamic]Aircraft_Texture, allocator)
+	for file in files {
+		own := len(textures) // the first one of this file
+		for m, i in file.scene.materials {
+			found: [Aircraft_Texture_Kind]int
+			for &number, kind in found {
+				number = -1
+				if !has_map(m, kind) { continue }
+				for t, n in textures[own:] { if t.kind == kind && same_map(file.scene.materials[t.material], m, kind) { number = own + n } }
+				if number >= 0 { continue }
+				number = len(textures)
+				append(&textures, Aircraft_Texture{kind = kind, path = file.path, material = i})
+			}
+			append(&all, found)
 		}
 	}
-	model.textures = textures[:]
+	model.materials, model.textures = all[:], textures[:]
 
 	has_map :: proc(m: gltf.Scene_Material, kind: Aircraft_Texture_Kind) -> bool {
 		switch kind {
@@ -75,8 +81,8 @@ aircraft_textures_load :: proc(model: ^Aircraft_Model, loader: ^Loader) {
 aircraft_texture_read :: proc(owner: rawptr, index: int) {
 	model   := (^Aircraft_Model)(owner)
 	texture := &model.textures[index]
-	problem := read(model.path, texture)
-	if text, failed := problem.?; failed { log.errorf("%s: cannot load a texture: %s", model.path, text) }
+	problem := read(texture.path, texture)
+	if text, failed := problem.?; failed { log.errorf("%s: cannot load a texture: %s", texture.path, text) }
 	load_done(&texture.state, problem == nil)
 
 	read :: proc(path: string, texture: ^Aircraft_Texture) -> (problem: gltf.Problem) {
@@ -124,7 +130,7 @@ aircraft_textures_upload :: proc(model: ^Aircraft_Model, device: ^gpu.Device, cm
 			if sent { continue }
 			sent = true
 			err := send(&texture, device, cmd)
-			if err != nil { log.errorf("%s: cannot create a texture: %v", model.path, err) }
+			if err != nil { log.errorf("%s: cannot create a texture: %v", texture.path, err) }
 			delete(texture.blocks)
 			texture.blocks = nil
 			texture.state  = .Ready if err == nil else .Failed
