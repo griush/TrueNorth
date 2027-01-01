@@ -20,15 +20,26 @@ Terrain generation from the F2 panel. Runs `truenorth terrain` as a child proces
 reader thread captures its output for the panel. On completion, the terrain is reloaded.
 */
 Terrain_Generator :: struct {
-	latitude, longitude: f64, // degrees, center of the area
-	width, height:       f64, // km
+	shape:               Area_Shape,
+	latitude, longitude: f64, // degrees, center of the area. For .Center
+	width, height:       f64, // km, for .Center
+	corners:             terrain.Area, // degrees, for .Corners
 	level:               f64,
 	name:                Text_Field,
-	initialized:         bool, // the center has been initialized
+	initialized:         bool, // the area has been initialized
 
 	run:                 ^Terrain_Run, // the most recent run, or nil
 	processed:           bool, // its result has been processed
 }
+
+// How the area is entered in the panel.
+Area_Shape :: enum {
+	Center,  // center and extent
+	Corners, // southwest and northeast corners
+}
+
+@(private="file") MIN_EXTENT :: 5   // km
+@(private="file") MAX_EXTENT :: 400 // km
 
 @(private="file") LINES      :: 5
 @(private="file") LINE_BYTES :: 200
@@ -148,6 +159,20 @@ terrain_generator_update :: proc(panel: ^Terrain_Generator) -> (new_terrain: boo
 	return panel.run.ok
 }
 
+// Area in degrees from its center in degrees, and its extent in km.
+@(private="file")
+area_around :: proc(latitude, longitude, width, height: f64) -> terrain.Area {
+	half := [2]f64{width, height} * 500 / earth.meters_per_degree(math.to_radians(latitude))
+	return {south = latitude - half.y, west = longitude - half.x, north = latitude + half.y, east = longitude + half.x}
+}
+
+// East-west and north-south extent in km, the former at the central latitude.
+@(private="file")
+area_size :: proc(area: terrain.Area) -> [2]f64 {
+	scale := earth.meters_per_degree(math.to_radians((area.south + area.north) / 2))
+	return [2]f64{area.east - area.west, area.north - area.south} * scale / 1000
+}
+
 terrain_generator_section :: proc(ui: ^debug_ui.State, panel: ^Terrain_Generator, sim: ^Simulation, ground: ^Ground) {
 	ctx := &ui.ctx
 	if .ACTIVE not_in mu.header(ctx, "Terrain generation") { return }
@@ -161,23 +186,53 @@ terrain_generator_section :: proc(ui: ^debug_ui.State, panel: ^Terrain_Generator
 		field_set(&panel.name, "region")
 	}
 
-	debug_ui.slider(ui, "Latitude",      &panel.latitude,  -85,  85,  "%.3f")
-	debug_ui.slider(ui, "Longitude",     &panel.longitude, -180, 180, "%.3f")
-	if .SUBMIT in mu.button(ctx, "Use aircraft position") { panel.latitude, panel.longitude = math.to_degrees(here.latitude), math.to_degrees(here.longitude) }
-	debug_ui.slider(ui, "Extent E-W",    &panel.width,  5, 400, "%.0f km")
-	debug_ui.slider(ui, "Extent N-S",    &panel.height, 5, 400, "%.0f km")
+	if debug_ui.dropdown(ui, "Area", &panel.shape, [Area_Shape]string{.Center = "Center and extent", .Corners = "SW and NE corners"}) {
+		// Keep the same area.
+		switch panel.shape {
+		case .Corners:
+			panel.corners = area_around(panel.latitude, panel.longitude, panel.width, panel.height)
+		case .Center:
+			c := panel.corners
+			panel.latitude, panel.longitude = (c.south + c.north) / 2, (c.west + c.east) / 2
+			size := area_size(c)
+			panel.width  = clamp(size.x, MIN_EXTENT, MAX_EXTENT)
+			panel.height = clamp(size.y, MIN_EXTENT, MAX_EXTENT)
+		}
+	}
+	area: terrain.Area
+	size: [2]f64 // km
+	latitude, longitude := math.to_degrees(here.latitude), math.to_degrees(here.longitude)
+	switch panel.shape {
+	case .Center:
+		debug_ui.slider(ui, "Latitude",   &panel.latitude,  -85,  85,  "%.3f")
+		debug_ui.slider(ui, "Longitude",  &panel.longitude, -180, 180, "%.3f")
+		if .SUBMIT in mu.button(ctx, "Use aircraft position") { panel.latitude, panel.longitude = latitude, longitude }
+		debug_ui.slider(ui, "Extent E-W", &panel.width,  MIN_EXTENT, MAX_EXTENT, "%.0f km")
+		debug_ui.slider(ui, "Extent N-S", &panel.height, MIN_EXTENT, MAX_EXTENT, "%.0f km")
+		area = area_around(panel.latitude, panel.longitude, panel.width, panel.height)
+		size = {panel.width, panel.height}
+	case .Corners:
+		c := &panel.corners
+		debug_ui.slider(ui, "SW latitude",  &c.south, -85,  85,  "%.4f")
+		debug_ui.slider(ui, "SW longitude", &c.west,  -180, 180, "%.4f")
+		if .SUBMIT in mu.button(ctx, "Use aircraft position as SW") { c.south, c.west = latitude, longitude }
+		debug_ui.slider(ui, "NE latitude",  &c.north, -85,  85,  "%.4f")
+		debug_ui.slider(ui, "NE longitude", &c.east,  -180, 180, "%.4f")
+		if .SUBMIT in mu.button(ctx, "Use aircraft position as NE") { c.north, c.east = latitude, longitude }
+		area = c^
+		size = area_size(area)
+		debug_ui.value(ui, "Extent", "%.1f x %.1f km", size.x, size.y)
+	}
+	ordered := area.south < area.north && area.west < area.east
 	debug_ui.slider(ui, "Max LOD level", &panel.level, generator.MIN_LEVEL, generator.MAX_LEVEL, "%.0f")
 	panel.level = math.round(panel.level)
 	level := u8(panel.level)
 	debug_ui.value(ui, "Sample spacing", "%.0f m", terrain.level_spacing(level))
 
-	scale  := earth.meters_per_degree(math.to_radians(panel.latitude)) // m per degree of longitude and latitude
-	half   := [2]f64{panel.width, panel.height} * 500 / scale
-	area   := terrain.Area{south = panel.latitude - half.y, west = panel.longitude - half.x, north = panel.latitude + half.y, east = panel.longitude + half.x}
 	tile   := terrain.level_spacing(level) * terrain.QUADS / 1000 // km
 	around := 2 * terrain.BLEND_DISTANCE / 1000.0
-	tiles  := (panel.width + around + tile) * (panel.height + around + tile) / (tile * tile) * 4 / 3 // coarser levels add one third
-	debug_ui.value(ui, "Tiles", "about %.0f", tiles)
+	tiles  := (size.x + around + tile) * (size.y + around + tile) / (tile * tile) * 4 / 3 // coarser levels add one third
+	if ordered { debug_ui.value(ui, "Tiles", "about %.0f", tiles) }
 	text_row(ui, "Name", panel.name.bytes[:32], &panel.name.size)
 	mu.text(ctx, "Downloads several GB on the first run.")
 	mu.text(ctx, "Memory usage: about 12 GB for 270 x 270 km.")
@@ -200,6 +255,10 @@ terrain_generator_section :: proc(ui: ^debug_ui.State, panel: ^Terrain_Generator
 		mu.label(ctx, "File names are limited to a-z, 0-9, - and _")
 	case !has_folder:
 		mu.text(ctx, fmt.tprintf("No terrain directory: HOME is not set, or %s is not a directory", folders.VARIABLE))
+	case !ordered:
+		mu.text(ctx, "The NE corner must be north and east of the SW corner")
+	case panel.shape == .Corners && max(size.x, size.y) > MAX_EXTENT:
+		mu.label(ctx, fmt.tprintf("The area is limited to %d x %d km", MAX_EXTENT, MAX_EXTENT))
 	case area.west < -180 || area.east > 180:
 		mu.label(ctx, "The area can't cross the 180 degree meridian")
 	case:

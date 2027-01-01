@@ -366,8 +366,10 @@ roof_shaped :: proc(b: Roof_Builder, building: terrain.Building, look: Building_
 	case .Skillion:
 		down := facing if facing != 0 else [2]f64{-along.y, along.x} * (1 if look.random & 1 == 0 else -1)
 		return roof_skillion(b, outline, down, 0.2, highest, HOUSE_WALLS if look.is_house else 0)
-	case .Dome:      return roof_dome(b, outline, size, 1)
-	case .Onion:     return roof_dome(b, outline, size, 1.6)
+	case .Dome, .Onion:
+		stretch := 1.0 if look.shape == .Dome else 1.6
+		if building.use == .Hangar { stretch = min(stretch, highest / math.sqrt(size / math.PI)) } // leaves space for the doors
+		return roof_dome(b, outline, size, stretch)
 	case .Mansard:   return roof_hipped(b, outline, ROOF_SLOPE, max(highest, 4), HOUSE_WALLS / 2.2 if look.is_house else 0, mansard = true)
 	case .Pyramidal:
 		// Steep on towers.

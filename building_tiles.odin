@@ -48,7 +48,7 @@ Building_Data :: struct {
 	color:       u32,    // roof albedo, in the encoding of terrain.Building, plus 8 random bits
 	use:         u32,    // terrain.Building_Use in 8 bits, followed by the result of `hangar_doors` for hangars, and the direction of the longest wall
 	                     // for the others: 8 bits. Bit 16 marks parts that start above the ground.
-	look:        u32,    // wall albedo, terrain.Building_Walls in 4 bits, and terrain.Building_Cover in 4 bits
+	look:        u32,    // wall albedo, terrain.Building_Walls in 3 bits, a bit for hangars, and terrain.Building_Cover in 4 bits. See `hangar_colors`.
 }
 
 Building_Corner :: struct {
@@ -172,6 +172,7 @@ building_tile_make :: proc(
 			return
 		}
 		random := look.random
+		is_hangar := b.use == .Hangar && b.lowest == 0 // parts above the ground have no doors
 		turned := linalg.normalize0(to_quads * along)
 		data[i] = {
 			center = linalg.array_cast(item.center, f32),
@@ -179,14 +180,16 @@ building_tile_make :: proc(
 			roof   = f32(max(low + height, high + LEAST_ABOVE)),
 			size   = f32(item.size),
 			color  = encode(look.roof_color) | random & 0xFF000000,
-			use    = u32(b.use),
+			use    = u32(terrain.Building_Use.Industry if b.use == .Hangar && !is_hangar else b.use),
 			look   = encode(look.wall_color) | u32(look.walls) << 24 | u32(look.cover) << 28,
 		}
-		if b.use != .Hangar {
+		if !is_hangar {
 			data[i].use |= u32(int(math.round(math.atan2(turned.y, turned.x) / math.TAU * 256)) & 255) << 8
 			if b.lowest > 0 { data[i].use |= 1 << 16 }
 		} else {
-			data[i].color = u32(b.color.r) | u32(b.color.g) << 8 | u32(b.color.b) << 16 | random & 0xFF000000
+			roof_color, wall_color, is_exact := hangar_colors(b, look)
+			data[i].color = encode(roof_color) | random & 0xFF000000
+			data[i].look  = encode(wall_color) | u32(b.walls) << 24 | u32(is_exact) << 27 | u32(b.cover) << 28
 		}
 
 		// Two vertices per corner: floor, then roof.
@@ -208,13 +211,29 @@ building_tile_make :: proc(
 			}
 		}
 		switch {
-		case b.use == .Hangar:
+		case is_hangar:
 			doors, wall := hangar_doors(b, axes, paved)
 			data[i].use |= doors
-			if wall >= 0 {
-				rise, higher := hangar_roof(&corners, &indices, first, axes, wall, f64(b.height) / 10, random, doors >> 16 & 1 != 0)
-				data[i].roof -= rise
-				data[i].use  |= u32(clamp(higher / 0.4, 0, 15)) << 28
+			rise: f64
+			#partial switch b.shape {
+			case .Flat:
+			case .Unknown, .Pitched, .Gabled, .Round:
+				if wall >= 0 {
+					above, higher := hangar_roof(&corners, &indices, first, axes, wall, b, random, doors >> 16 & 1 != 0)
+					rise = f64(above)
+					data[i].use |= u32(clamp(higher / 0.4, 0, 15)) << 28
+					break
+				}
+				if b.shape == .Unknown { break }
+				fallthrough
+			case:
+				if len(b.ends) > 1 { break } // the shape of roofs around courtyards is not known
+				shaped := look
+				shaped.shape = b.shape if b.shape != .Pitched else .Hipped
+				rise = roof_shaped(builder, b, shaped, outline[:], along, size, min(height * 0.45, 12), wall >= 0)
+			}
+			if rise > 0 {
+				data[i].roof -= f32(min(rise, max(height - 2.2, 0))) // the height includes the roof
 			} else {
 				for c in buildings.triangulate(b.corners, b.ends) { append(&indices, (first + c) * 2 + 1) }
 			}
@@ -417,12 +436,29 @@ hangar_doors :: proc(b: terrain.Building, axes: matrix[2, 2]f64, paved: Road_Map
 }
 
 /*
-Hangar roofs are either arched or gabled, with the doors on the gable end for additional clearance, except for long hangars. Returns the height
-of the ridge above the eaves and the additional door height, in meters.
+Colors of the roof and the walls of a hangar, from tags if possible. Otherwise the shader paints them: walls with the color 0, and roofs unless `is_exact`,
+where the color is only the satellite albedo, or 0 if unknown. Other materials than metal have no paint, so they get the color of other buildings.
+*/
+@(private="file")
+hangar_colors :: proc(b: terrain.Building, look: Building_Look) -> (roof, walls: [3]f32, is_exact: bool) {
+	is_exact = .Roof_Color in b.tagged || b.cover != .Unknown && b.cover != .Metal
+	if is_exact {
+		roof = look.roof_color
+	} else {
+		roof = linalg.array_cast(b.color, f32) / 255
+		roof *= roof
+	}
+	if .Wall_Color in b.tagged || b.walls != .Unknown && b.walls != .Metal { walls = look.wall_color }
+	return
+}
+
+/*
+Roof of a rectangular hangar, either arched or gabled. Without tags for the shape and the direction of the ridge, the doors are on the gable end for
+additional clearance, except for long hangars. Returns the height of the ridge above the eaves and the additional door height, in meters.
 */
 @(private="file")
 hangar_roof :: proc(
-	corners: ^[dynamic]Building_Corner, indices: ^[dynamic]u32, first: u32, axes: matrix[2, 2]f64, doors: int, height: f64, random: u32, is_row: bool,
+	corners: ^[dynamic]Building_Corner, indices: ^[dynamic]u32, first: u32, axes: matrix[2, 2]f64, doors: int, b: terrain.Building, random: u32, is_row: bool,
 ) -> (above, doors_higher: f32) {
 	at :: proc(corner: Building_Corner) -> [2]f64 { return linalg.array_cast(corner.from_center, f64) }
 	c := (^[4]Building_Corner)(&corners[first])^
@@ -431,8 +467,20 @@ hangar_roof :: proc(
 	turn  := doors
 	width := length(axes, c[turn], c[(turn + 1) % 4])
 	other := length(axes, c[(turn + 1) % 4], c[(turn + 2) % 4])
-	if width > 1.6 * other { turn, width = (turn + 1) % 4, other }
-	is_arch := !is_row && width > 14 && width < 75 && random >> 12 & 3 != 0
+	turned: bool // the doors are below the eaves
+	switch b.ridge {
+	case 0:                    turned = width > 1.6 * other
+	case terrain.RIDGE_ALONG:  turned = width > other
+	case terrain.RIDGE_ACROSS: turned = width < other
+	case:
+		// The ridge is perpendicular to the direction of the slope.
+		angle  := f64(b.ridge - 3) / terrain.RIDGE_DIRECTIONS * math.TAU
+		along  := linalg.normalize0(axes * (at(c[(turn + 1) % 4]) - at(c[turn])))
+		turned  = abs(linalg.dot(along, [2]f64{math.sin(angle), math.cos(angle)})) < 0.7
+	}
+	if turned { turn, width = (turn + 1) % 4, other }
+	is_arch := b.shape == .Round || b.shape == .Unknown && !is_row && width > 14 && width < 75 && random >> 12 & 3 != 0
+	height  := f64(b.height) / 10
 	rise    := min(width * (0.24 if is_arch else 0.1), height * (0.45 if is_arch else 0.3))
 	parts   := 12 if is_arch else 2
 

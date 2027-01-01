@@ -22,7 +22,7 @@ struct Building {
 	float  size;        // m
 	uint   color;
 	uint   use;         // Building_Use in terrain/buildings.odin, the direction of the longest wall, and see building_tiles.odin
-	uint   look;        // color of the walls, and the materials of the walls and the roof, 4 bits each
+	uint   look;        // color of the walls, and the materials of the walls in 3 bits, and the roof in the upper 4. Bit 27: see `hangar_surface`
 };
 static const float PI = 3.14159265;
 static const uint APARTMENTS = 2, OFFICE = 4, INDUSTRY = 5, CHURCH = 7, SHED = 8, ROOF = 9, HANGAR = 10, TERMINAL = 11, REGIONAL = 12, GREENHOUSE = 13, BARN = 14, TANK = 15; // up to STADIUM = 17, without windows
@@ -226,7 +226,7 @@ the emitted luminance at night.
 float windows(Frame_Constants *f, Building building, uint number, float3 from, float height, float3 up, float3 normal, float random, out float3 light, out int2 pane) {
 	light = 0;
 	pane  = 0;
-	uint use = building.use & 0xFF, walls = building.look >> 24 & 15;
+	uint use = building.use & 0xFF, walls = building.look >> 24 & 7;
 	if (use == CHURCH || use == SHED || use == ROOF || use >= GREENHOUSE) return 0;
 	if (use == INDUSTRY || use != TERMINAL && walls == METAL) return 0;
 	float  ground = ground_of(building);
@@ -268,10 +268,10 @@ float inside_of(float x, float size, float low, float high) {
 }
 
 /*
-Hangars: corrugated metal cladding, with sliding doors that cover most of the front. `up_close` enables normal perturbation by the corrugation. The roof
-color is from satellite imagery.
+Hangars: corrugated metal cladding unless another material is mapped, with sliding doors that cover most of the front. Walls without a mapped color are
+painted at random. `roof_color` is exact if bit 27 of `look` is set, and otherwise from satellite imagery, which is mixed with the paint.
 */
-float3 hangar_metal(Frame_Constants *f, Building building, Varyings input, float3 up, bool roof, float random, float3 from_space, inout float3 normal, out float shine) {
+float3 hangar_surface(Frame_Constants *f, Building building, Varyings input, float3 up, bool roof, float random, float3 roof_color, inout float3 normal, out float shine, out float3 orm) {
 	const float3 COLORS[6] = {
 		float3(0.5, 0.5, 0.49), float3(0.36, 0.37, 0.38), float3(0.42, 0.38, 0.3),   // white, gray, beige
 		float3(0.17, 0.24, 0.32), float3(0.17, 0.23, 0.18), float3(0.44, 0.45, 0.45), // blue, green, zinc
@@ -280,6 +280,7 @@ float3 hangar_metal(Frame_Constants *f, Building building, Varyings input, float
 	float3 metal = COLORS[uint(random * 255) % 6];
 	float  spots = ground_noise(f, input.relative, 16), patches = ground_noise(f, input.relative, 256);
 	shine = 1;
+	orm   = mean_orm(f, WALL_METAL);
 
 	// The corrugation runs vertically on walls, and down the slope on roofs.
 	float3 side  = cross(up, normal);
@@ -290,8 +291,17 @@ float3 hangar_metal(Frame_Constants *f, Building building, Varyings input, float
 	bool   front = !roof && (dot(normal, input.doors) > 0.8 || (building.use >> 16 & 1) != 0 && dot(normal, input.doors) < -0.8);
 	float  flat_ = 0; // fraction without corrugation
 
+	float3 wall_color = float3(building.look & 0xFF, building.look >> 8 & 0xFF, building.look >> 16 & 0xFF) / 255;
+	uint   walls = building.look >> 24 & 7, cover = building.look >> 28;
+	if (roof && cover != 0 && cover != COVER_METAL) return roof_surface(f, building, input, up, roof_color, random, normal, shine, orm);
+	if (!roof && any(wall_color > 0)) color = wall_color * wall_color;
+	bool   clad = roof || walls == 0 || walls == METAL;
+	float3 geometric = normal;
+	if (!clad) color = wall_surface(f, building, input, up, color, random, normal, shine, orm);
+
 	if (roof) {
-		if (any(from_space > 0)) color = lerp(metal, from_space, 0.5);
+		if ((building.look >> 27 & 1) != 0) color = roof_color;
+		else if (any(roof_color > 0)) color = lerp(metal, roof_color, 0.5);
 		color *= 1 + 0.1 * spots + 0.12 * patches;
 		// Translucent roof panels.
 		if (random > 0.4) color = lerp(color, float3(0.5, 0.52, 0.5), 0.5 * stripes(along / 7, size / 7, 0.13));
@@ -300,7 +310,7 @@ float3 hangar_metal(Frame_Constants *f, Building building, Varyings input, float
 		float above  = input.height - ground, high = fwidth(input.height);
 		float eaves  = max(building.roof - ground, 2);
 		// Dirt accumulation at the base and below the eaves.
-		color *= 1 - 0.3 * smoothstep(1.2, 0, above + spots * 0.4) - 0.08 * saturate(spots);
+		if (clad) color *= 1 - 0.3 * smoothstep(1.2, 0, above + spots * 0.4) - 0.08 * saturate(spots);
 		if (front) {
 			float wide = (building.use >> 17 & 0x7FF) / 5.0;
 			bool  row  = (building.use >> 16 & 1) != 0;
@@ -323,9 +333,15 @@ float3 hangar_metal(Frame_Constants *f, Building building, Varyings input, float
 			// Door rail.
 			color = lerp(color, 0.05, inside_of(x, size, -half_door - 0.4, half_door + 0.4) * inside_of(above, high, top, top + 0.22));
 			flat_ = max(door * 0.7, glass * door);
+			if (!clad) {
+				normal = normalize(lerp(normal, geometric, door));
+				orm    = lerp(orm, mean_orm(f, WALL_METAL), door);
+				shine  = lerp(shine, 1, door);
+			}
 			shine = lerp(shine, 0.9, glass * door);
 		}
 	}
+	if (!clad) return color;
 	float wave = along / WAVE * 6.2831853;
 	normal = normalize(normal + side * sin(wave) * 0.45 * close * (1 - flat_));
 	color *= 1 - 0.12 * (0.5 - 0.5 * cos(wave)) * close * (1 - flat_); // occlusion inside the corrugation
@@ -483,7 +499,7 @@ float3 greenhouse_glass(float2 at, float2 dx, float2 dy, out float shine) {
 
 float3 roof_surface(Frame_Constants *f, Building building, Varyings input, float3 up, float3 color, float random, inout float3 normal, out float shine, out float3 orm) {
 	uint   cover = building.look >> 28;
-	bool   slope = input.part == SLOPE;
+	bool   slope = input.part == SLOPE || (building.use & 0xFF) == HANGAR;
 	// Along the eaves and down the slope, or the axes of the building on flat roofs.
 	float3 along = cross(up, normal), geometric = normal;
 	along = slope && dot(along, along) > 1e-4 ? normalize(along) : input.doors;
@@ -539,7 +555,7 @@ float3 roof_surface(Frame_Constants *f, Building building, Varyings input, float
 }
 
 float3 wall_surface(Frame_Constants *f, Building building, Varyings input, float3 up, float3 color, float random, inout float3 normal, out float shine, out float3 orm) {
-	uint   walls = building.look >> 24 & 15;
+	uint   walls = building.look >> 24 & 7;
 	float3 along = normalize(cross(up, normal));
 	float2 at    = float2(dot(input.from, along), input.height);
 	float2 dx    = ddx(at), dy = ddy(at);
@@ -548,7 +564,8 @@ float3 wall_surface(Frame_Constants *f, Building building, Varyings input, float
 	shine = 1;
 	orm   = float3(1, 0.25, 0);
 
-	if ((building.use & 0xFF) == GREENHOUSE) return greenhouse_glass(at, dx, dy, shine);
+	uint use = building.use & 0xFF;
+	if (use == GREENHOUSE || use == HANGAR && walls == GLASS) return greenhouse_glass(at, dx, dy, shine);
 
 	uint  material = WALL_PLASTER;
 	float bumps = 0.6;
@@ -572,7 +589,7 @@ float3 wall_surface(Frame_Constants *f, Building building, Varyings input, float
 		float total  = building.roof - ground_of(building);
 		float floors = max(round(total / 3.1), 1);
 		float level  = above / max(total, 1) * floors, size = max(fwidth(level), 0.001);
-		if (total > 9 && walls != GLASS) color *= 1 - 0.14 * stripes(level + 0.04, size, 0.05);
+		if (total > 9 && walls != GLASS && use != HANGAR) color *= 1 - 0.14 * stripes(level + 0.04, size, 0.05);
 	}
 	if (pixel < 1 && walls != GLASS && walls != WOOD) {
 		Ground_Sample s = sample_regular(f, material, float2(at.x, -at.y), float2(dx.x, -dx.y), float2(dy.x, -dy.y));
@@ -613,10 +630,8 @@ float4 fragment_main(Varyings input) : SV_Target {
 	bool   hangar = (building.use & 0xFF) == HANGAR;
 	if (input.part == SLOPE) roof = true;
 	if (hangar) {
-		roof = dot(normal, up) > 0.3; // arched roofs are steep at the sides
-		if (!any(color > 0)) color = float3(0.17, 0.16, 0.15);
-		color = hangar_metal(f, building, input, up, roof, random, stored_color * stored_color, normal, shine);
-		orm = mean_orm(f, WALL_METAL);
+		roof  = input.part == SLOPE || dot(normal, up) > 0.3; // arched roofs are steep at the sides
+		color = hangar_surface(f, building, input, up, roof, random, color, normal, shine, orm);
 	} else if (input.part >= SKYLIGHT && input.part <= SOLAR && input.part != BOX && input.part != CHIMNEY) {
 		color = roof_part(input, up, normal, shine, glass);
 	} else if (roof) {
@@ -633,7 +648,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 			pane   = house.pane;
 		}
 		if (input.part == SHELL) glass = windows(f, building, input.building, input.from, input.height, up, normal, frac(random * 3.1), inside, pane);
-		bool   curtain = (building.look >> 24 & 15) == GLASS;
+		bool   curtain = (building.look >> 24 & 7) == GLASS;
 		float3 flat_   = normal;
 		color = wall_surface(f, building, input, up, wall_color, random, normal, shine, orm);
 		// Homes have clear glass, and curtain walls a tinted and reflective coating.
@@ -665,7 +680,7 @@ float4 fragment_main(Varyings input) : SV_Target {
 	color = lerp(diffuse_part(color, shine), color, glass);
 	Surface surface = { color, normal, orm.y, shine, orm.z, orm.x };
 	if (glass <= 0.02) return finished(f, input, surface_light(f, light, surface, input.relative), inside);
-	float3  mirrored = surroundings(f, light, input.relative, normal, up, input.position.xy, (building.look >> 24 & 15) == GLASS ? 1500 : 500);
+	float3  mirrored = surroundings(f, light, input.relative, normal, up, input.position.xy, (building.look >> 24 & 7) == GLASS ? 1500 : 500);
 	float4  result  = surface_light(f, light, surface, input.relative, mirrored, coated);
 	return finished(f, input, result, inside);
 }
