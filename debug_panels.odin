@@ -39,6 +39,7 @@ Force :: enum { Lift, Drag, Thrust, Weight, Ground }
 Force_View :: struct {
 	visible: bool,
 	strips:  bool,
+	design:  bool, // geometry and masses
 	wake:    bool,
 	air:     bool, // induced velocity at the tail
 	size:    f64, // m, length of the arrow that represents the weight. The others use the same scale.
@@ -77,6 +78,70 @@ draw_forces :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation
 			debug_draw.arrow(lines, position, flight.to_world(plane, s.lift + s.drag) / strip.area * meters_per_pascal, color)
 		}
 	}
+}
+
+// The design as the flight model sees it, to compare it with the exterior. What is inside of that is faint.
+draw_design :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation, plane: flight.State) {
+	if !view.design { return }
+	WING    :: [3]f32{0.1, 0.8, 0.2}
+	SURFACE :: [3]f32{1, 0.35, 0.03}
+	BODY    :: [3]f32{0.1, 0.45, 1}
+	WHEEL   :: [3]f32{1, 0.9, 0.1}
+	MASS    :: [3]f32{1, 0.1, 0.6}
+	d := &sim.design
+	origin := plane.position - flight.to_world(plane, sim.model.center)
+	world :: proc(plane: flight.State, origin, at: [3]f64) -> [3]f64 { return origin + flight.to_world(plane, at) }
+
+	for wing in d.wings[:d.wing_count] {
+		for side in ([2]f64{1, -1}) {
+			if side < 0 && !wing.mirrored { continue }
+			// `t` is from the root to the tip, and `back` from the leading to the trailing edge.
+			on_wing :: proc(wing: flight.Wing, side, t, back: f64) -> [3]f64 {
+				return flight.wing_point(wing, t, side) + flight.wing_axes(wing, t, side).forward * math.lerp(wing.root_chord, wing.tip_chord, t) * (0.25 - back)
+			}
+			patch :: proc(wing: flight.Wing, side, from, to, front: f64) -> [4][3]f64 {
+				return {on_wing(wing, side, from, front), on_wing(wing, side, to, front), on_wing(wing, side, to, 1), on_wing(wing, side, from, 1)}
+			}
+			corners := patch(wing, side, 0, 1, 0)
+			for &c in corners { c = world(plane, origin, c) }
+			debug_draw.quad(lines, corners, WING)
+			for s in wing.surfaces {
+				if s.control == .None { continue }
+				corners = patch(wing, side, s.from, s.to, 1 - s.chord)
+				for &c in corners { c = world(plane, origin, c) }
+				debug_draw.quad(lines, corners, SURFACE)
+			}
+		}
+	}
+
+	POINTS :: 24
+	before: [POINTS][3]f64
+	for s, i in d.body.sections[:d.body.section_count] {
+		outline: [POINTS][3]f64
+		for &p, j in outline {
+			sin, cos := math.sincos(f64(j) * math.TAU / POINTS)
+			x := math.sign(cos) * math.pow(abs(cos), 2 / s.roundness)
+			z := math.sign(sin) * math.pow(abs(sin), 2 / s.roundness)
+			p  = world(plane, origin, {x * s.width / 2, s.y, (s.top + s.bottom) / 2 + z * (s.top - s.bottom) / 2})
+		}
+		for p, j in outline {
+			debug_draw.line(lines, p, outline[(j + 1) % POINTS], BODY)
+			if i > 0 && j % (POINTS / 4) == 0 { debug_draw.line(lines, before[j], p, BODY) }
+		}
+		before = outline
+	}
+
+	up, forward := flight.to_world(plane, {0, 0, 1}), flight.to_world(plane, {0, 1, 0})
+	for w in d.wheels[:d.wheel_count] {
+		for side in ([2]f64{1, -1}) {
+			if side < 0 && !w.mirrored { continue }
+			at := world(plane, origin, w.position * {side, 1, 1})
+			debug_draw.circle(lines, at, forward * w.radius, up * w.radius, WHEEL)
+			debug_draw.line(lines, at, at + up * w.travel, WHEEL) // suspension travel
+		}
+	}
+	for m in d.masses[:d.mass_count] { debug_draw.box(lines, world(plane, origin, m.position), m.size, plane.orientation, MASS) }
+	debug_draw.point(lines, plane.position, {1, 1, 1})
 }
 
 /*
@@ -163,7 +228,7 @@ aircraft_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, v
 					mu.pop_id(ctx)
 				}
 				if installed.error != "" { mu.text(ctx, installed.error) }
-				mu.text(ctx, "They are parked at the start position (R), as flying is not supported yet. The files are read again when this panel is opened.")
+				mu.text(ctx, "Engines are not supported yet. Without an airframe and masses, an aircraft is only parked at the start position (R). Select it again after editing its files.")
 			}
 		}
 		if sim.has_aircraft { flight_sections(ui, sim, ground, view) }
@@ -178,6 +243,15 @@ flight_sections :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, 
 	weight := sim.model.mass * flight.GRAVITY
 
 	mu.checkbox(ctx, "Freeze aircraft", &sim.stopped) // allows inspection with the free camera (C)
+
+	// There is no engine to test the landing gear with.
+	if sim.design.engine.propeller.blades == 0 {
+		if .SUBMIT in mu.button(ctx, "Push (+5 m/s)") {
+			sim.parked = false
+			sim.controls.brake = 0
+			sim.current.velocity += flight.nose(sim.current) * 5
+		}
+	}
 
 	if .ACTIVE in mu.header(ctx, "State", {.EXPANDED}) {
 		state := sim.current
@@ -204,6 +278,7 @@ flight_sections :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, 
 	}
 
 	if .ACTIVE in mu.header(ctx, "Forces", {.EXPANDED}) {
+		mu.checkbox(ctx, "Geometry and masses", &view.design)
 		mu.checkbox(ctx, "Force vectors", &view.visible)
 		mu.checkbox(ctx, "Blade elements", &view.strips)
 		mu.checkbox(ctx, "Trailing vortices", &view.wake)
@@ -269,6 +344,12 @@ design_section :: proc(ui: ^debug_ui.State, sim: ^Simulation) {
 		}
 	}
 	if .ACTIVE in mu.treenode(ctx, "Mass and balance") {
+		debug_ui.value(ui, "Total mass", "%.0f kg", sim.model.mass)
+		debug_ui.value(ui, "Center of mass", "y %.2f m, z %.2f m", sim.model.center.y, sim.model.center.z)
+		for w in sim.model.wheels[:sim.model.wheel_count] {
+			if w.position.x + sim.model.center.x < 0 { continue } // the same as on the right
+			debug_ui.value(ui, fmt.tprintf("Load on %s", w.name), "%.0f %%", w.share / (sim.model.mass * flight.GRAVITY) * 100)
+		}
 		for &m in d.masses[:d.mass_count] {
 			mu.label(ctx, m.name)
 			debug_ui.slider(ui, "    Mass",    &m.mass,       1,  1000, "%.0f kg")

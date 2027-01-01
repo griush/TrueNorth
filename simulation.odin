@@ -61,12 +61,20 @@ simulation_create :: proc(place: Place) -> (sim: Simulation) {
 	return
 }
 
-// Replaces the aircraft, and restarts from the last start position.
+// Replaces the aircraft, and restarts from the last start position. The names in `design` must remain valid until the next call.
 simulation_set_aircraft :: proc(sim: ^Simulation, design: flight.Design) {
 	sim.has_aircraft = true
 	sim.design       = design
 	sim.original     = design
+	sim.made_from    = {} // its names may be freed
 	simulation_redesign(sim)
+	simulation_restart(sim)
+}
+
+simulation_remove_aircraft :: proc(sim: ^Simulation) {
+	sim.has_aircraft = false
+	sim.design, sim.original, sim.made_from = {}, {}, {}
+	sim.stopped = false
 	simulation_restart(sim)
 }
 

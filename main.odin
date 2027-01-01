@@ -272,7 +272,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		asset_manager_update(&manager, world, editor, controls) or_return
 		if terrain_generator_update(maker) { world_reload_ground(world) or_return }
 
-		if installed_aircraft_update(&installed, .Aircraft in panels, device) { simulation_restart(&sim) }
+		installed_aircraft_update(&installed, .Aircraft in panels, device, &sim)
 		_ = debug_ui.begin(ui, window)
 		if .Aircraft    in panels { aircraft_panel(ui, &sim, &ground, &force_view, &installed) }
 		if .World       in panels { world_panel(ui, &sim, &ground, weather_view, &road_view, &building_view, &clock, maker) }
@@ -372,7 +372,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			hour              = clock_hour(&clock, math.to_degrees(here.latitude), math.to_degrees(here.longitude), sim.time),
 			camera            = camera,
 			plane             = installed.model,
-			plane_pose        = aircraft_parked(installed.model, &ground, sim.start) if installed.model != nil else {rotation = 1},
+			plane_pose        = plane_pose(&sim, &ground, installed.model, plane),
 			time              = sim.time,
 			graphics          = graphics,
 			models            = &models,
@@ -389,7 +389,10 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			},
 		}) or_return
 		gpu.cmd_time(frame.cmd, "Lines")
-		if sim.has_aircraft { draw_forces(lines, force_view, &sim, &ground, plane) }
+		if sim.has_aircraft {
+			draw_forces(lines, force_view, &sim, &ground, plane)
+			draw_design(lines, force_view, &sim, plane)
+		}
 		draw_weather(lines, weather_view, &sim, &ground, plane)
 		draw_roads(lines, &road_view, &ground, camera.position)
 		draw_building_outlines(lines, &building_view, &ground, camera.position)
@@ -402,6 +405,12 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		waited += time.duration_seconds(time.tick_since(wait_start))
 	}
 	return nil
+}
+
+// Of the axes in which the aircraft was designed. The simulation integrates the center of mass.
+plane_pose :: proc(sim: ^Simulation, ground: ^Ground, model: ^Aircraft_Model, plane: flight.State) -> Pose {
+	if sim.has_aircraft { return {plane.orientation, plane.position - flight.to_world(plane, sim.model.center)} }
+	return aircraft_parked(model, ground, sim.start) if model != nil else {rotation = 1}
 }
 
 // Valid until the end of the frame.

@@ -8,6 +8,7 @@ import "core:math/linalg"
 import "core:mem/virtual"
 import "core:time"
 import "earth"
+import "flight"
 import "forge:gpu"
 import "gltf"
 import "pack"
@@ -22,6 +23,8 @@ Aircraft_Model :: struct {
 	vertices, indices: gpu.Buffer, // of all parts
 	radius:            f32, // m, around the origin
 	lowest:            f64, // m, relative to the origin
+	design:            flight.Design, // for the physics
+	has_design:        bool, // otherwise it is only parked
 	arena:             virtual.Arena,
 }
 
@@ -60,6 +63,14 @@ aircraft_model_load :: proc(device: ^gpu.Device, plane: aircraft.Aircraft, varia
 	allocator := virtual.arena_allocator(&model.arena)
 	model.aircraft = fmt.aprint(plane.id, allocator = allocator)
 	model.variant  = fmt.aprint(variant.id, allocator = allocator)
+	if variant.files[.Airframe] != "" || variant.files[.Mass] != "" {
+		model.has_design = true
+		if model.design, error = aircraft.design_read(plane, variant, allocator); error != "" {
+			error = fmt.tprint(error)
+			aircraft_model_destroy(device, model)
+			return nil, error
+		}
+	}
 	model.parts    = make([]Aircraft_Part, len(scene.parts), allocator)
 	vertices := make([dynamic]pack.Vertex, virtual.arena_allocator(&work))
 	indices  := make([dynamic]u32, virtual.arena_allocator(&work))
@@ -179,7 +190,7 @@ aircraft_model_draw :: proc(model: ^Aircraft_Model, device: ^gpu.Device, cmd: ^g
 	}
 }
 
-// World pose of the parked aircraft at a start position. Until there is a landing gear, its lowest point touches the ground.
+// World pose at a start position, for an aircraft without physics. Its lowest point touches the ground.
 aircraft_parked :: proc(model: ^Aircraft_Model, ground: ^Ground, place: Place) -> Pose {
 	position := place_position(place)
 	level    := place_orientation(place)

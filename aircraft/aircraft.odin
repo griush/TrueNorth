@@ -2,7 +2,7 @@
 Aircraft definitions, read from Lua files. api.lua documents their format.
 
 An aircraft is a directory. Its aircraft.lua lists the files that describe it, and its variants, which replace some of them. This package is
-independent of rendering and of the simulation.
+independent of rendering.
 */
 package aircraft
 
