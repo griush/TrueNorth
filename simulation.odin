@@ -254,15 +254,22 @@ environment_at :: proc(sim: ^Simulation, state: flight.State, ground: ^Ground) -
 simulation_blend :: proc(sim: Simulation) -> flight.State {
 	t := sim.unspent / STEP
 	a, b := sim.previous, sim.current
-	return {
+	blended := flight.State{
 		position         = linalg.lerp(a.position, b.position, t),
 		velocity         = linalg.lerp(a.velocity, b.velocity, t),
 		orientation      = linalg.quaternion_nlerp(a.orientation, b.orientation, t),
 		angular_velocity = linalg.lerp(a.angular_velocity, b.angular_velocity, t),
 		circulation      = b.circulation, // variation within a step is negligible
 		propeller_speed  = b.propeller_speed,
+		propeller_angle  = math.lerp(a.propeller_angle, b.propeller_angle, t),
+		wheels           = b.wheels,
 		surfaces         = b.surfaces,
 	}
+	for &wheel, i in blended.wheels {
+		wheel.turned = math.lerp(a.wheels[i].turned, wheel.turned, t)
+		wheel.angle  = math.lerp(a.wheels[i].angle, wheel.angle, t)
+	}
+	return blended
 }
 
 SECONDS_PER_DAY :: 86400

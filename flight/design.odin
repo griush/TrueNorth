@@ -120,6 +120,7 @@ Wheel :: struct {
 	radius:   f64,    // m
 	travel:   f64,    // m, suspension travel
 	steering: f64,    // radians, at full rudder
+	caster:   f64,    // radians, largest angle to which it turns freely. 0 for a wheel that doesn't.
 	brake:    bool,
 }
 

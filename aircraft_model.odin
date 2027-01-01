@@ -26,7 +26,7 @@ Aircraft_Model :: struct {
 	lowest:            f64, // m, relative to the origin
 	design:            flight.Design, // for the physics
 	has_design:        bool, // otherwise it is only parked
-	controls:          flight.Controls, // positions of the moving parts. Set it before drawing.
+	motion:            flight.State, // of the moving parts: surfaces, wheels and propeller. Set it before drawing.
 	path:              string, // of the .glb
 	textures:          []Aircraft_Texture,
 	materials:         [][Aircraft_Texture_Kind]int, // indices of their textures, or -1
@@ -42,9 +42,12 @@ Aircraft_Part :: struct {
 	low, size:       [3]f32, // bounding box, for the quantized vertices
 	uv_low, uv_size: [2]f32,
 	ranges:          []Aircraft_Range,
-	surface:         flight.Control_Surface, // that moves it, or none
+	with:            aircraft.Moves_With,
+	surface:         flight.Control_Surface, // that moves it
 	side:            f64,    // of that, see `aircraft.Moving_Part`
+	wheel:           int,    // in the physics model
 	axis:            [3]f64, // hinge
+	blurred:         bool,   // when it turns fast
 }
 
 // Triangles with a common material.
@@ -136,7 +139,7 @@ aircraft_model_load :: proc(device: ^gpu.Device, loader: ^Loader, plane: aircraf
 	return
 }
 
-// Assigns the control surfaces of the design to the parts. Without a design, they don't move.
+// Assigns the surfaces, wheels and propeller of the design to the parts. Without a design, they don't move.
 @(private="file")
 aircraft_model_connect :: proc(model: ^Aircraft_Model, exterior: aircraft.Exterior, file: string) -> (error: string) {
 	for moving in exterior.moving {
@@ -148,18 +151,32 @@ aircraft_model_connect :: proc(model: ^Aircraft_Model, exterior: aircraft.Exteri
 			return fmt.tprintf("%s: moving.%s: %s has no object with this name, only %s", file, moving.object, exterior.model, strings.join(known, ", ", context.temp_allocator))
 		}
 		if !model.has_design { continue }
-		for wing in model.design.wings[:model.design.wing_count] {
-			for surface in wing.surfaces {
-				if surface.name != moving.surface { continue }
-				part.surface = surface
-				if wing.mirrored && moving.side == 0 && (surface.inputs.roll != 0 || surface.inputs.yaw != 0) {
-					return fmt.tprintf("%s: moving.%s.side is missing. It must be left or right, as both sides of %s move differently", file, moving.object, surface.name)
+		needs_side := false
+		switch moving.with {
+		case .Nothing:
+		case .Surface:
+			for wing in model.design.wings[:model.design.wing_count] {
+				for surface in wing.surfaces {
+					if surface.name != moving.name { continue }
+					part.surface = surface
+					needs_side   = wing.mirrored && (surface.inputs.roll != 0 || surface.inputs.yaw != 0)
 				}
 			}
+			if part.surface.name == "" { return fmt.tprintf("%s: moving.%s.surface: no wing of the airframe has the surface %s", file, moving.object, moving.name) }
+		case .Wheel, .Steering:
+			part.wheel = flight.wheel_index(&model.design, moving.name, moving.side)
+			if part.wheel < 0 { return fmt.tprintf("%s: moving.%s: the airframe has no wheel %s", file, moving.object, moving.name) }
+			for wheel in model.design.wheels[:model.design.wheel_count] { if wheel.name == moving.name { needs_side = wheel.mirrored } }
+		case .Propeller:
+			if model.design.engine.propeller.blades == 0 { return fmt.tprintf("%s: moving.%s: the engine has no propeller", file, moving.object) }
 		}
-		if part.surface.name == "" { return fmt.tprintf("%s: moving.%s.surface: no wing of the airframe has the surface %s", file, moving.object, moving.surface) }
-		part.side = moving.side if moving.side != 0 else 1
-		part.axis = moving.axis
+		if needs_side && moving.side == 0 {
+			return fmt.tprintf("%s: moving.%s.side is missing. It must be left or right, as both sides of %s move differently", file, moving.object, moving.name)
+		}
+		part.with    = moving.with
+		part.side    = moving.side if moving.side != 0 else 1
+		part.axis    = moving.axis
+		part.blurred = moving.blurred
 	}
 	return ""
 }
@@ -204,12 +221,31 @@ Pose :: struct {
 	position: [3]f64,
 }
 
+// Radians around its axis.
+@(private="file")
+part_angle :: proc(model: ^Aircraft_Model, part: Aircraft_Part) -> f64 {
+	motion := &model.motion
+	switch part.with {
+	case .Nothing:
+	case .Surface:   return flight.surface_angle(part.surface, part.side, motion.surfaces)
+	case .Wheel:     return -math.mod(motion.wheels[part.wheel].turned, math.TAU) // the top moves forward
+	case .Propeller: return math.mod(motion.propeller_angle, math.TAU)
+	case .Steering:
+		index := 0
+		for wheel in model.design.wheels[:model.design.wheel_count] {
+			index += 2 if wheel.mirrored else 1
+			if part.wheel < index { return -flight.wheel_angle(wheel, motion.wheels[part.wheel], motion.surfaces) }
+		}
+	}
+	return 0
+}
+
 // Of each part, in the axes of the aircraft. Allocated with the temporary allocator.
 aircraft_poses :: proc(model: ^Aircraft_Model) -> []Pose {
 	poses := make([]Pose, len(model.parts), context.temp_allocator)
 	for part, i in model.parts {
 		parent := poses[part.parent] if part.parent >= 0 else Pose{rotation = 1}
-		turned := linalg.quaternion_angle_axis_f64(flight.surface_angle(part.surface, part.side, model.controls), part.axis) if part.surface.name != "" else 1
+		turned := linalg.quaternion_angle_axis_f64(part_angle(model, part), part.axis) if part.with != .Nothing else 1
 		poses[i] = {parent.rotation * part.rotation * turned, parent.position + linalg.mul(parent.rotation, part.translation)}
 	}
 	return poses
@@ -220,26 +256,66 @@ aircraft_poses :: proc(model: ^Aircraft_Model) -> []Pose {
 aircraft_model_draw :: proc(model: ^Aircraft_Model, device: ^gpu.Device, cmd: ^gpu.Command_Buffer, frame: gpu.Address, at: Pose, glass := false) {
 	poses := aircraft_poses(model)
 	for part, i in model.parts {
-		constants := Model_Constants{
-			frame    = frame,
-			vertices = gpu.buffer_address(device, model.vertices),
-			rotation = quaternion_f32(at.rotation * poses[i].rotation),
-			position = vec3_f32(at.position + linalg.mul(at.rotation, poses[i].position)),
-			low      = part.low,
-			size     = part.size,
-			uv_low   = part.uv_low,
-			uv_size  = part.uv_size,
-		}
-		for range in part.ranges {
-			if range.glass != glass { continue }
-			constants.tint, constants.average_orm = range.tint, range.orm
-			constants.color  = aircraft_texture(model, range.material, .Color)
-			constants.normal = aircraft_texture(model, range.material, .Normal)
-			constants.orm    = aircraft_texture(model, range.material, .Orm)
-			gpu.cmd_push_constants(cmd, &constants)
-			gpu.cmd_draw_indexed(cmd, model.indices, range.first, range.count)
+		if part.blurred && blur_angle(model) > 0 { continue }
+		constants := part_constants(model, device, part, frame, at, poses[i])
+		for range in part.ranges { if range.glass == glass { range_draw(model, cmd, &constants, range) } }
+	}
+}
+
+// Parts that turn fast, averaged over the time that a frame is visible, as many transparent copies. The pipeline must be `Models.blurred`, after the glass.
+// Without it, a propeller would seem to stand still or to turn backward. Its shadow is omitted, as it would be very light.
+aircraft_model_draw_blurred :: proc(model: ^Aircraft_Model, device: ^gpu.Device, cmd: ^gpu.Command_Buffer, frame: gpu.Address, at: Pose) {
+	angle := blur_angle(model)
+	if angle == 0 { return }
+	COPIES :: 64
+	poses := aircraft_poses(model)
+	for part, i in model.parts {
+		if !part.blurred { continue }
+		for copy in 0..<COPIES {
+			pose := poses[i]
+			pose.rotation *= linalg.quaternion_angle_axis_f64(-angle * f64(copy) / COPIES, part.axis)
+			constants := part_constants(model, device, part, frame, at, pose)
+			for range in part.ranges {
+				range := range
+				range.tint.a = 256 / COPIES
+				range_draw(model, cmd, &constants, range)
+			}
 		}
 	}
+}
+
+// Radians that the blades cover during a frame, at most up to the next blade. 0 if they are slow enough to be drawn as solid.
+@(private="file")
+blur_angle :: proc(model: ^Aircraft_Model) -> f64 {
+	VISIBLE :: 1.0 / 60 // s
+	SLOWEST :: 0.25     // radians. Less would be hardly wider than a blade.
+	if model.design.engine.propeller.blades == 0 { return 0 }
+	angle := model.motion.propeller_speed * VISIBLE
+	return min(angle, math.TAU / f64(model.design.engine.propeller.blades)) if angle > SLOWEST else 0
+}
+
+@(private="file")
+part_constants :: proc(model: ^Aircraft_Model, device: ^gpu.Device, part: Aircraft_Part, frame: gpu.Address, at, pose: Pose) -> Model_Constants {
+	return {
+		frame    = frame,
+		vertices = gpu.buffer_address(device, model.vertices),
+		rotation = quaternion_f32(at.rotation * pose.rotation),
+		position = vec3_f32(at.position + linalg.mul(at.rotation, pose.position)),
+		low      = part.low,
+		size     = part.size,
+		uv_low   = part.uv_low,
+		uv_size  = part.uv_size,
+	}
+}
+
+@(private="file")
+range_draw :: proc(model: ^Aircraft_Model, cmd: ^gpu.Command_Buffer, constants: ^Model_Constants, range: Aircraft_Range) {
+	constants.tint, constants.average_orm = range.tint, range.orm
+	constants.color  = aircraft_texture(model, range.material, .Color)
+	constants.normal = aircraft_texture(model, range.material, .Normal)
+	constants.orm    = aircraft_texture(model, range.material, .Orm)
+	gpu.cmd_push_constants(cmd, constants)
+	gpu.cmd_draw_indexed(cmd, model.indices, range.first, range.count)
 }
 
 // World pose at a start position, for an aircraft without physics. Its lowest point touches the ground.

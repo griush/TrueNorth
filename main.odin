@@ -368,10 +368,10 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		windsocks_update(&scene.windsocks, &sim, &ground, camera, dt)
 
 		if installed.model != nil {
-			surfaces := plane.surfaces
+			installed.model.motion = plane
+			surfaces := &installed.model.motion.surfaces
 			surfaces.roll += sim.model.roll_tab
 			surfaces.yaw  += sim.model.yaw_tab
-			installed.model.controls = surfaces
 		}
 
 		here := earth.location(camera.position)

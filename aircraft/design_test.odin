@@ -133,6 +133,7 @@ design_errors_name_the_field :: proc(t: ^testing.T) {
 		{false, "fin = {\n", "fin = { mirrored = true,\n", "wings.fin.mirrored must not be set"},
 		{false, "{ 0, -4.6, 1.4 }", "{ -2, -4.6, 1.4 }", "wings.fin.tip must not be on the left"},
 		{false, "brake = true, mirrored = true", "brake = true", "wheels must be from 3"},
+		{false, "steering = 30", "steering = 30, caster = 30", "wheels.nose.caster must not be set"},
 		{false, "main = {\n", "wing = {\n", "wings.main is missing"},
 		{false, "inputs = { roll = 1 }, ", "", "wings.main.surfaces.aileron.inputs is missing"},
 		{false, "{ roll = 1 }", "{}", "wings.main.surfaces.aileron.inputs is empty"},

@@ -651,6 +651,53 @@ brakes_and_steers :: proc(t: ^testing.T) {
 }
 
 @(test)
+steers_with_the_brakes :: proc(t: ^testing.T) {
+	design := TRAINER
+	design.wheels[1].steering, design.wheels[1].caster = 0, 30 * DEG
+	model := model_make(design)
+	nose  := wheel_index(&design, "Nose wheel", 0)
+	turn :: proc(model: ^Model, controls: Controls) -> State {
+		state := parked(model)
+		state.velocity.y = 4
+		drive(&state, model, controls, 2)
+		return state
+	}
+	straight, left, right := turn(&model, {}), turn(&model, {brake_left = 1}), turn(&model, {brake_right = 1})
+	near(t, heading(straight) / DEG, 0, 3, "heading change without brakes")
+	testing.expectf(t, heading(right) > 20 * DEG, "heading change: %.0f degrees, expected a right turn", heading(right) / DEG)
+	near(t, heading(left) - heading(straight), heading(straight) - heading(right), 1 * DEG, "the other side")
+
+	// The wheel follows the turn by itself, up to its stop.
+	state := parked(&model)
+	state.velocity.y = 4
+	drive(&state, &model, {brake_right = 1}, 1)
+	testing.expectf(t, state.wheels[nose].angle > 5 * DEG && state.wheels[nose].angle <= 30 * DEG + 1e-9, "angle of the nose wheel: %.0f degrees", state.wheels[nose].angle / DEG)
+
+	// It doesn't wobble when fast, and straightens after a landing at an angle.
+	state = parked(&model)
+	state.velocity.y = 25
+	state.wheels[nose].angle = 20 * DEG
+	drive(&state, &model, {brake = 1}, 2)
+	near(t, state.wheels[nose].angle / DEG, 0, 1, "angle of the nose wheel")
+	near(t, heading(state) / DEG, 0, 3, "heading")
+}
+
+@(test)
+wheels_roll_without_slipping :: proc(t: ^testing.T) {
+	model := model_make(TRAINER)
+	state := parked(&model)
+	state.velocity.y = 10
+	start, turned := state.position.y, state.wheels[0].turned
+	drive(&state, &model, {}, 2)
+	near(t, (state.wheels[0].turned - turned) * model.wheels[0].radius, state.position.y - start, 0.1, "distance that the wheel rolled")
+	// In the air they stop, at once with the brakes.
+	state.position.z += 50
+	step(&state, &model, {brake = 1}, {gravity = {0, 0, -GRAVITY}, air = standard_air(0)}, DT)
+	for _ in 0..<int(1 / DT) { step(&state, &model, {brake = 1}, {gravity = {0, 0, -GRAVITY}, air = standard_air(0)}, DT) }
+	near(t, state.wheels[0].speed, 0, 1, "speed of the wheel")
+}
+
+@(test)
 nose_dives_little_when_braking :: proc(t: ^testing.T) {
 	pitch :: proc(state: State) -> f64 { return math.asin(linalg.quaternion256_mul_vector3(state.orientation, [3]f64{0, 1, 0}).z) / DEG }
 	model := model_make(TRAINER)

@@ -434,6 +434,8 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	if plane != nil {
 		gpu.cmd_set_pipeline(cmd, view.models.glass)
 		aircraft_model_draw(plane, scene.device, cmd, frame_address, plane_pose, glass = true)
+		gpu.cmd_set_pipeline(cmd, view.models.blurred)
+		aircraft_model_draw_blurred(plane, scene.device, cmd, frame_address, plane_pose)
 	}
 	gpu.cmd_end_rendering(cmd)
 

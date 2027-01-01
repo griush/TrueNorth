@@ -19,7 +19,9 @@ Action :: enum {
 	Yaw,      // positive is nose right
 	Throttle,
 	Trim,     // above 0.5 is nose up
-	Brake,    // 1 is full braking
+	Brake,    // 1 is full braking. With the rudder, only on that side.
+	Brake_Left, // for pedals
+	Brake_Right,
 	Flaps_Down, // one step
 	Flaps_Up,
 	Look_X,   // rotates the chase camera. Positive is right
@@ -37,6 +39,8 @@ ACTION_KINDS := [Action]input.Kind{
 	.Throttle      = .Lever,
 	.Trim          = .Lever,
 	.Brake         = .Axis,
+	.Brake_Left    = .Axis,
+	.Brake_Right   = .Axis,
 	.Flaps_Down    = .Button,
 	.Flaps_Up      = .Button,
 	.Look_X        = .Axis,
@@ -46,7 +50,7 @@ ACTION_KINDS := [Action]input.Kind{
 	.Restart       = .Button,
 }
 
-FLIGHT_ACTIONS :: bit_set[Action]{.Pitch, .Roll, .Yaw, .Throttle, .Trim, .Brake, .Flaps_Down, .Flaps_Up}
+FLIGHT_ACTIONS :: bit_set[Action]{.Pitch, .Roll, .Yaw, .Throttle, .Trim, .Brake, .Brake_Left, .Brake_Right, .Flaps_Down, .Flaps_Up}
 
 controls_create :: proc() -> ^input.State {
 	controls := input.create(ACTION_KINDS)
@@ -138,13 +142,18 @@ flight_controls :: proc(controls: ^input.State, last: flight.Controls) -> flight
 	flaps := math.round(last.flaps * FLAPS_STEPS)
 	if input.pressed(controls, Action.Flaps_Down) { flaps += 1 }
 	if input.pressed(controls, Action.Flaps_Up)   { flaps -= 1 }
+
+	// Few devices have a brake for each side, so the rudder releases the opposite one. Aircraft with a caster need this to steer.
+	brake := max(input.value(controls, Action.Brake), 0)
+	yaw   := input.value(controls, Action.Yaw)
 	return {
 		pitch    = input.value(controls, Action.Pitch),
 		roll     = input.value(controls, Action.Roll),
-		yaw      = input.value(controls, Action.Yaw),
+		yaw      = yaw,
 		throttle = input.value(controls, Action.Throttle),
 		trim     = input.value(controls, Action.Trim) * 2 - 1,
-		brake    = max(input.value(controls, Action.Brake), 0),
+		brake_left  = max(brake * (1 - max(yaw, 0)), input.value(controls, Action.Brake_Left)),
+		brake_right = max(brake * (1 - max(-yaw, 0)), input.value(controls, Action.Brake_Right)),
 		flaps    = clamp(flaps / FLAPS_STEPS, 0, 1),
 	}
 }

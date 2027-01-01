@@ -47,6 +47,8 @@
 --         model = "exterior.glb",
 --         moving = {
 --             Rudder = { surface = "rudder", axis = "z" },
+--             Left_Wheel = { wheel = "main", axis = "x", side = "left" },
+--             Blades = { propeller = true, axis = "y", blurred = true },
 --         },
 --     }
 --     return exterior
@@ -58,11 +60,16 @@
 ---@field model string path of the .glb file
 ---@field moving? table<string, Moving> parts that move. The keys are the names of the objects in Blender.
 
--- An object that turns around its origin, which must be on the hinge. How far is defined by the surface in the airframe.
+-- An object that turns around its origin, which must be on the hinge or axle. It moves with exactly one of surface, wheel, steering and propeller. Children
+-- move along with their parent, such as a nose wheel with its fork.
 ---@class Moving
----@field surface string name of a surface in the airframe
----@field axis "x"|"y"|"z"|"-x"|"-y"|"-z" the local axis of the object along the hinge. It must point to the right, or up for a rudder, and otherwise needs the minus.
----@field side? "left"|"right" required if both sides move differently, such as ailerons
+---@field surface? string name of a surface in the airframe, which defines how far it turns
+---@field wheel? string name of a wheel in the airframe, to roll with it
+---@field steering? string name of a wheel in the airframe, to turn left and right with it, such as its fork
+---@field propeller? boolean turns with the propeller, such as its blades and spinner
+---@field axis "x"|"y"|"z"|"-x"|"-y"|"-z" the local axis of the object along the hinge. It must point to the right for wings and wheels, up for a rudder and steering, and forward for a propeller. If it is opposite, add the minus.
+---@field side? "left"|"right" required if both sides move differently, such as ailerons and mirrored wheels
+---@field blurred? boolean for blades: when they turn fast, they are drawn as a transparent disc. Not for the spinner, so it must be another object.
 
 -- A position or size in meters, as { x, y, z }: x is right, y is forward and z is up, from the same origin as the exterior.
 ---@alias Vector number[]
@@ -144,7 +151,8 @@
 ---@field radius number m
 ---@field travel number m, of the suspension. Its stiffness follows from the load: a third is used when standing, or less by a nose wheel, which must also carry the load of braking.
 ---@field steering? number largest angle, with full rudder. 0 by default.
----@field brake? boolean
+---@field caster? number largest angle of a wheel that turns freely, instead of steering. The pilot then steers with the brakes, and the rudder when fast enough.
+---@field brake? boolean Left and right wheels have separate brakes.
 ---@field mirrored? boolean adds a left wheel. false by default.
 
 -- The table that the mass file returns.

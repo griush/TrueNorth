@@ -19,6 +19,7 @@ Models :: struct {
 	loader:    ^Loader,
 	pipeline:  gpu.Pipeline,
 	glass:     gpu.Pipeline,
+	blurred:   gpu.Pipeline, // for propellers
 	packs:     [dynamic]Loaded_Pack,
 	list:      [dynamic]Model,          // across all packs. This and `textures` are only resized in `models_open`, as loader threads access them.
 	textures:  [dynamic]Loaded_Texture, // see `list`
@@ -115,6 +116,8 @@ models_create :: proc(models: ^Models, device: ^gpu.Device, loader: ^Loader) -> 
 	models.pipeline = gpu.pipeline_create(device, desc) or_return
 	desc.fragment_entry, desc.depth_write, desc.blend = "glass_fragment", false, .Alpha
 	models.glass = gpu.pipeline_create(device, desc) or_return
+	desc.fragment_entry = "blurred_fragment"
+	models.blurred = gpu.pipeline_create(device, desc) or_return
 	models_open(models)
 	return nil
 }

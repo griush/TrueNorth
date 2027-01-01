@@ -84,10 +84,12 @@ airframe_read :: proc(folder, file: string, design: ^flight.Design, allocator :=
 				{name = "radius", to = &wheel.radius, low = 0.02, high = 3},
 				{name = "travel", to = &wheel.travel, low = 0.02, high = 3},
 				{name = "steering", to = Angle(&wheel.steering), high = 90, optional = true},
+				{name = "caster", to = Angle(&wheel.caster), high = 90, optional = true},
 				{name = "brake", to = &wheel.brake, optional = true},
 				{name = "mirrored", to = &wheel.mirrored, optional = true},
 			})
 			if wheel.mirrored && wheel.position.x <= 0 { fail(&r, "position", "must be on the right side, as the wheel is mirrored") }
+			if wheel.caster > 0 && wheel.steering > 0 { fail(&r, "caster", "must not be set together with steering, as the wheel would turn freely") }
 			wheel.name = strings.clone(name, allocator)
 			design.wheel_count += 1
 			wheels += 2 if wheel.mirrored else 1

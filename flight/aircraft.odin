@@ -21,6 +21,8 @@ State :: struct {
 	angular_velocity: [3]f64, // rad/s, in body axes
 	circulation:      [MAX_STRIPS]f64, // m²/s, bound circulation per strip, see vortices.odin
 	propeller_speed:  f64, // rad/s
+	propeller_angle:  f64, // radians turned so far, clockwise as seen by the pilot
+	wheels:           [MAX_WHEELS]Wheel_Motion, // in the wheel order of the model
 	surfaces:         Controls, // actual control surface positions, which lag behind the inputs
 }
 
@@ -31,7 +33,8 @@ Controls :: struct {
 	yaw:      f64, // -1 to 1, positive is nose right
 	throttle: f64, //  0 to 1
 	trim:     f64, // -1 to 1, added to pitch
-	brake:    f64, //  0 to 1
+	brake:    f64, //  0 to 1, on both sides
+	brake_left, brake_right: f64, // 0 to 1, each side. The stronger one of these and `brake` counts.
 	flaps:    f64, //  0 to 1
 }
 
@@ -227,7 +230,9 @@ step :: proc(state: ^State, model: ^Model, controls: Controls, environment: Envi
 		density := environment.air.density
 		state.propeller_speed += (engine_torque(engine, controls.throttle, density) - f.propeller.load) / engine.propeller.inertia * dt
 		state.propeller_speed  = max(state.propeller_speed, 0)
+		state.propeller_angle += state.propeller_speed * dt
 	}
+	move_wheels(state, model, f.wheels, dt)
 
 	// Semi-implicit Euler: the position is integrated with the updated velocity. Explicit Euler would add energy at the same cost.
 	state.velocity += acceleration * dt
