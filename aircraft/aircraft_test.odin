@@ -118,7 +118,13 @@ exterior_has_a_model :: proc(t: ^testing.T) {
 	if testing.expect_value(t, len(exterior.moving), 1) { testing.expect_value(t, exterior.moving[0], Moving_Part{object = "blades", with = .Propeller, axis = {0, 1, 0}, blurred = true}) }
 	exterior, error = read("return { model = 'a.glb', lights = { tail = { load = 'position', position = { 0, -5, 1 }, color = 'white', candela = 20, sector = { 90, 270 } } } }")
 	testing.expect_value(t, error, "")
-	if testing.expect_value(t, len(exterior.lights), 1) { testing.expect_value(t, exterior.lights[0], Light{"tail", "position", {0, -5, 1}, .White, 20, {math.PI / 2, math.PI * 1.5}}) }
+	if testing.expect_value(t, len(exterior.lights), 1) { testing.expect_value(t, exterior.lights[0], Light{"tail", "position", {0, -5, 1}, .White, 20, {math.PI / 2, math.PI * 1.5}, nil, {}}) }
+	exterior, error = read("return { model = 'a.glb', lights = { l = { load = 'x', position = { 0, 0, 0 }, color = 'white', candela = 9, beam = { width = 90, height = 180 / 4, down = 45 }, flash = { rate = 45, duration = 0.25 } } } }")
+	testing.expect_value(t, error, "")
+	if testing.expect_value(t, len(exterior.lights), 1) {
+		testing.expect_value(t, exterior.lights[0].beam, Beam{math.PI / 2, math.PI / 4, 0, math.PI / 4})
+		testing.expect_value(t, exterior.lights[0].flash, Flash{45, 0.25})
+	}
 	exterior, error = read("return { model = 'a.glb', moving = { door = { control = 'door', axis = 'y', angle = 180 } } }")
 	testing.expect_value(t, error, "")
 	if testing.expect_value(t, len(exterior.moving), 1) { testing.expect_value(t, exterior.moving[0], Moving_Part{object = "door", with = .Control, name = "door", axis = {0, 1, 0}, angle = math.PI}) }
@@ -128,6 +134,8 @@ exterior_has_a_model :: proc(t: ^testing.T) {
 		{"", "exterior.lua: must return a table"},
 		{"return { model = 'a.glb', lights = { a = { load = 'b', position = { 0, 0, 0 }, color = 'pink', candela = 5 } } }", "lights.a.color must be red, green or white"},
 		{"return { model = 'a.glb', lights = { a = { load = 'b', position = { 0, 0, 0 }, color = 'red', candela = 5, sector = { 110, 0 } } } }", "lights.a.sector must be { from, to }"},
+		{"return { model = 'a.glb', lights = { a = { load = 'b', position = { 0, 0, 0 }, color = 'red', candela = 5, sector = { 0, 9 }, beam = { width = 9, height = 9 } } } }", "lights.a.beam can't be combined"},
+		{"return { model = 'a.glb', lights = { a = { load = 'b', position = { 0, 0, 0 }, color = 'red', candela = 5, flash = { rate = 60, duration = 1 } } } }", "lights.a.flash.duration must be shorter"},
 		{"return {}", "model is missing"},
 		{"return { model = 'b.glb' }", "model is b.glb, which was not found"},
 		{"return { model = '../a.glb' }", "inside the aircraft directory"},

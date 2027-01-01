@@ -125,7 +125,7 @@ Tree :: struct {
 
 Tree_Light :: struct {
 	sun, moon, sky, reflected: [3]f32,
-	lamps:                     [2][3]f32,
+	lamps, beams:              [2][3]f32,
 	air:                       [2][3]f32,
 }
 

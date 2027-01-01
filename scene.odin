@@ -346,7 +346,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 
 	gpu.cmd_time(cmd, "Lights")
 	constants.lamp_reach = f32(lamp_reach(ground))
-	constants.lamps = lights_draw_maps(&scene.lights, ground, frame, frame_address, camera, sun, view.jumped)
+	constants.lamps = lights_draw_maps(&scene.lights, ground, frame, frame_address, camera, sun, aircraft_beams(plane, plane_pose, scene.seconds), view.jumped)
 
 	gpu.cmd_time(cmd, "Waves")
 	constants.sea = sea_update(&scene.sea, frame, constants, camera, view.time, view.sea, view.dt)
@@ -423,7 +423,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	gpu.cmd_time(cmd, "Lights")
 	lights_draw(&scene.lights, ground, cmd, frame_address, camera, aspect_ratio(frame.size))
 	airports_draw_lights(&ground.airports, cmd, frame_address, camera, aspect_ratio(frame.size))
-	if plane != nil { aircraft_lights_draw(plane, scene.aircraft_lights, cmd, frame_address, plane_pose) }
+	if plane != nil { aircraft_lights_draw(plane, scene.aircraft_lights, cmd, frame_address, plane_pose, scene.seconds) }
 
 	gpu.cmd_end_rendering(cmd)
 

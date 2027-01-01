@@ -42,9 +42,20 @@ Lamp_Map :: struct {
 }
 
 Lamps :: struct {
-	show: b32,
-	maps: [LAMP_MAPS]Lamp_Map,
+	show:       b32,
+	maps:       [LAMP_MAPS]Lamp_Map,
+	beam_count: u32,
+	beams:      [MOST_BEAMS]Beam,
 }
+
+// A landing or taxi light, which lights everything in front of it.
+Beam :: struct {
+	position:       [3]f32, // camera-relative
+	forward, right: [3]f32,
+	spread:         [2]f32, // tangents of half the width and height, where a tenth of the intensity remains
+	candela:        [3]f32, // in the middle
+}
+MOST_BEAMS :: 8
 
 // Must match shaders/lights.slang.
 Light_Point :: struct {
@@ -113,11 +124,12 @@ lights_create :: proc(l: ^Light_Renderer, device: ^gpu.Device) -> (err: gpu.Erro
 }
 
 // Updates the maps that need it, and returns the GPU address of `Lamps`.
-lights_draw_maps :: proc(l: ^Light_Renderer, ground: ^Ground, frame: gpu.Frame, frame_address: gpu.Address, camera: Camera, sun: [3]f64, jumped: bool) -> gpu.Address {
+lights_draw_maps :: proc(l: ^Light_Renderer, ground: ^Ground, frame: gpu.Frame, frame_address: gpu.Address, camera: Camera, sun: [3]f64, beams: []Beam, jumped: bool) -> gpu.Address {
 	device := ground.device
 	axes   := earth.axes(camera.position)
 	above  := earth.height(camera.position) - ground_height(ground, camera.position)
 	lamps: Lamps
+	lamps.beam_count = u32(copy(lamps.beams[:], beams))
 	l.frame += 1
 	// At high altitude only the point sprites remain visible.
 	lamps.show = linalg.dot(sun, axes.up) < 0.03 && above < 40_000

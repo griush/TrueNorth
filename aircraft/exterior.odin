@@ -18,6 +18,19 @@ Light :: struct {
 	color:    Light_Color,
 	candela:  f64,    // in the sector, at the height of the lamp
 	sector:   [2]f64, // radians clockwise from the nose, seen from above
+	beam:     Maybe(Beam), // instead of the sector
+	flash:    Flash,
+}
+
+// It lights its surroundings. Angles are in radians.
+Beam :: struct {
+	width, height: f64, // full angles, where a tenth of the intensity remains
+	right, down:   f64, // where it points, from straight ahead
+}
+
+Flash :: struct {
+	rate:     f64, // per minute, or 0 if it is steady
+	duration: f64, // s
 }
 
 Light_Color :: enum { Red, Green, White }
@@ -61,6 +74,7 @@ lights_read :: proc(r: ^Reader, allocator: runtime.Allocator) -> (lights: []Ligh
 	if !enter(r, "lights", optional = true) { return }
 	list := names(r, 64)
 	lights = make([]Light, len(list), allocator)
+	beams := 0
 	for name, i in list {
 		if !enter(r, name) { break }
 		light := &lights[i]
@@ -71,6 +85,8 @@ lights_read :: proc(r: ^Reader, allocator: runtime.Allocator) -> (lights: []Ligh
 			{name = "color", to = &color},
 			{name = "candela", to = &light.candela, low = 0.1, high = 1e6},
 			{name = "sector", to = Table{}},
+			{name = "beam", to = Table{}},
+			{name = "flash", to = Table{}},
 		})
 		light.name = strings.clone(name, allocator)
 		light.load = strings.clone(load, allocator)
@@ -87,6 +103,25 @@ lights_read :: proc(r: ^Reader, allocator: runtime.Allocator) -> (lights: []Ligh
 			leave(r)
 		} else {
 			light.sector = {-math.PI, math.PI}
+		}
+		if enter(r, "beam", optional = true) {
+			if light.sector != {-math.PI, math.PI} { fail(r, "", "can't be combined with a sector") }
+			beam: Beam
+			fields(r, {
+				{name = "width", to = Angle(&beam.width), low = 1, high = 150},
+				{name = "height", to = Angle(&beam.height), low = 1, high = 150},
+				{name = "right", to = Angle(&beam.right), low = -180, high = 180, optional = true},
+				{name = "down", to = Angle(&beam.down), low = -90, high = 90, optional = true},
+			})
+			light.beam = beam
+			beams += 1
+			if beams > 8 { fail(r, "", "is too much. At most 8 lights can have one") }
+			leave(r)
+		}
+		if enter(r, "flash", optional = true) {
+			fields(r, {{name = "rate", to = &light.flash.rate, low = 1, high = 600}, {name = "duration", to = &light.flash.duration, low = 0.02, high = 60}})
+			if r.error == "" && light.flash.duration * light.flash.rate >= 60 { fail(r, "duration", "must be shorter than the time between flashes, which is %.2f s", 60 / light.flash.rate) }
+			leave(r)
 		}
 		leave(r)
 	}

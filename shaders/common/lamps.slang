@@ -44,6 +44,35 @@ public static const float3 ORANGE_LAMP = float3(2.1, 0.76, 0.06);
 // Average mix, for the color of distant cities.
 public static const float3 CITY_COLOR = WHITE_LAMP * 0.7 + ORANGE_LAMP * 0.3;
 
+// Part of the intensity of a beam in the direction of `from`, which is relative to the lamp.
+public float beam_part(float3 forward, float3 right, float2 spread, float3 from) {
+	float along = dot(from, forward);
+	if (along <= 0) return 0;
+	float2 at = float2(dot(from, right), dot(from, cross(right, forward))) / (along * spread);
+	return exp(-2.302585 * dot(at, at));
+}
+
+// Irradiance of surfaces that face the landing and taxi lights, and the direction towards them. They are close together, so one direction is enough. Objects
+// don't cast shadows in it.
+public struct Beam_Light {
+	public float3 light, from;
+};
+
+public Beam_Light beams_at(Frame_Constants *f, float3 relative) {
+	Beam_Light all_ = { 0, 0 };
+	for (uint i = 0; i < f->lamps->beam_count; i++) {
+		Beam   b      = f->lamps->beams[i];
+		float3 from   = relative - b.position;
+		float  square = max(dot(from, from), 0.01);
+		float3 light  = b.candela * (beam_part(b.forward, b.right, b.spread, from) / square * CANDELA);
+		if (light.g < 1e-12) continue; // invisible, and too small for the direction
+		all_.light   += light;
+		all_.from    -= from / sqrt(square) * light.g;
+	}
+	if (all_.light.g > 0) all_.from = normalize(all_.from);
+	return all_;
+}
+
 // Street lamp irradiance: direct for upward surfaces, and reflected by the ground for downward surfaces.
 public struct Lamp_Light {
 	public float3 direct, reflected;

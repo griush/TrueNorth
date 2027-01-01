@@ -51,6 +51,8 @@
 --         },
 --         lights = {
 --             tail = { load = "position_lights", position = { 0, -5, 0.5 }, color = "white", candela = 20, sector = { 110, 250 } },
+--             strobe = { load = "strobes", position = { 0, -5, 0.6 }, color = "white", candela = 700, flash = { rate = 45, duration = 0.25 } },
+--             landing = { load = "landing_light", position = { -3, 1.8, 0 }, color = "white", candela = 70000, beam = { width = 10, height = 10, down = 3 } },
 --         },
 --     }
 --     return exterior
@@ -71,6 +73,20 @@
 ---@field color "red"|"green"|"white"
 ---@field candela number brightness, through the filter. Position lights have 5 to 40 or more.
 ---@field sector? number[] { from, to }, where it is visible, in degrees clockwise from the nose, seen from above: { 0, 110 } for the right wing, { -110, 0 } for the left one and { 110, 250 } for the tail. Without it, from everywhere.
+---@field beam? Beam for landing and taxi lights, instead of a sector. At most 8 lights can have one.
+---@field flash? Flash for strobes. Without it, the light is steady.
+
+-- A beam lights the ground and everything else in front of it, through obstacles. `candela` is that of its middle.
+---@class Beam
+---@field width number full angle in degrees, 1 to 150, where a tenth of the brightness remains
+---@field height number the same, vertically
+---@field right? number degrees that it points to the right of straight ahead. Negative is left.
+---@field down? number degrees that it points down
+
+-- All lights with the same rate flash together. `candela` is the brightness during the flash. Its load uses its watts all the time, so they must be the average.
+---@class Flash
+---@field rate number flashes per minute
+---@field duration number s, of each flash
 
 -- An object that turns around its origin, which must be on the hinge or axle. It moves with exactly one of surface, wheel, steering, propeller and control. Children
 -- move along with their parent, such as a nose wheel with its fork.
