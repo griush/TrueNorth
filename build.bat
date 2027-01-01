@@ -9,7 +9,7 @@ if not exist build\shaders mkdir build\shaders
 
 if "%~1"=="test" (
 	call :copy_lua build || exit /b 1
-	for %%p in (aircraft gltf flight earth astronomy terrain airports roads buildings weather vegetation folders source pack asset_manager) do (
+	for %%p in (aircraft electrical gltf flight earth astronomy terrain airports roads buildings weather vegetation folders source pack asset_manager) do (
 		odin test %%p -collection:forge=forge -out:build/%%~np_test.exe -vet -strict-style || exit /b 1
 	)
 	call forge\build.bat test

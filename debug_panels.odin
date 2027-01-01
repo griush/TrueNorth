@@ -9,6 +9,7 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "earth"
+import "electrical"
 import "flight"
 import "forge:debug_draw"
 import "forge:debug_ui"
@@ -235,8 +236,21 @@ aircraft_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, v
 				mu.text(ctx, "Without an airframe and masses, an aircraft is only parked at the start position (R). Select it again after editing its files.")
 			}
 		}
+		if installed.model != nil && len(installed.model.circuit.buses) > 0 { electrical_section(ui, installed.model) }
 		if sim.has_aircraft { flight_sections(ui, sim, ground, view) }
 	}
+}
+
+@(private="file")
+electrical_section :: proc(ui: ^debug_ui.State, plane: ^Aircraft_Model) {
+	if .ACTIVE not_in mu.header(&ui.ctx, "Electrical", {.EXPANDED}) { return }
+	c, state := plane.circuit, plane.power
+	for bus, i      in c.buses    { debug_ui.value(ui, fmt.tprintf("Bus %s", bus),            "%.1f V, %.2f A", state.buses[i].volts, state.buses[i].amps) }
+	for source, i   in c.sources  { debug_ui.value(ui, fmt.tprintf("Source %s", source.name), "%s", supply_text(state.sources[i])) }
+	for contact, i in c.switches { debug_ui.value(ui, fmt.tprintf("Switch %s", contact.name), "%s", "closed" if state.closed[i] else "open") }
+	for load, i     in c.loads    { debug_ui.value(ui, fmt.tprintf("Load %s", load.name),     "%s", supply_text(state.loads[i])) }
+
+	supply_text :: proc(s: electrical.Supply) -> string { return fmt.tprintf("%.1f V, %.2f A", s.volts, s.amps) if s.volts > 0 else "off" }
 }
 
 @(private="file")

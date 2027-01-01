@@ -7,6 +7,7 @@ import "core:log"
 import "core:os"
 import "core:reflect"
 import "core:strings"
+import "electrical"
 import "flight"
 import "folders"
 import "forge:input"
@@ -187,7 +188,7 @@ aircraft_controls_read :: proc(plane: aircraft.Aircraft, variant: aircraft.Varia
 	return
 }
 
-// Moves the controls of the aircraft. Call after `input.update`.
+// Moves the controls of the aircraft, and what depends on them. Call after `input.update`.
 aircraft_controls_update :: proc(plane: ^Aircraft_Model, controls: ^input.State, dt: f64) {
 	for control, i in plane.controls.list {
 		target := &plane.targets[i]
@@ -199,6 +200,7 @@ aircraft_controls_update :: proc(plane: ^Aircraft_Model, controls: ^input.State,
 		step := dt / max(control.time, dt) if dt > 0 else 0
 		plane.values[i] += clamp(target^ - plane.values[i], -step, step)
 	}
+	electrical.update(plane.circuit, &plane.power, plane.values)
 }
 
 flight_controls :: proc(controls: ^input.State, last: flight.Controls, plane: ^Aircraft_Model) -> flight.Controls {

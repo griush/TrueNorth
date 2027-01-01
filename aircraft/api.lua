@@ -8,14 +8,13 @@
 -- The files are executed once, when the aircraft is read. The functions of string, table, math and utf8 are available, and most basic ones, but no files,
 -- modules or metatables. print writes to the terminal.
 
--- The files that describe an aircraft. All are .lua files. All paths, in any file, are relative to the directory of the aircraft. Only aircraft.lua,
--- the exterior, the airframe, the mass, the engine, the controls and the interior are read for now, so the contents of the others are not defined yet, but those listed must exist.
+-- The files that describe an aircraft. All are .lua files. All paths, in any file, are relative to the directory of the aircraft.
 ---@class Files
 ---@field airframe? string wings, fuselage and landing gear, see Airframe. Requires mass.
 ---@field mass? string mass and balance, see Mass_And_Balance
 ---@field engine? string engine, see Engine. Gliders have none.
 ---@field controls? string controls other than those that all aircraft have, see Controls
----@field systems? string electrical system, fuel and others
+---@field electrical? string buses, sources and what they power, see Electrical
 ---@field exterior? string exterior model, see Exterior
 ---@field interior? string cockpit model and the view of the pilot, see Interior
 
@@ -230,3 +229,55 @@
 ---@field time? number s, to move from one end to the other. At once by default.
 ---@field start? number initial value. 0 by default.
 ---@field keys? string default keys, until the pilot saves others. For a lever, two keys for up and down, and the change per second.
+
+-- The table that the electrical file returns. Sources feed buses, which feed loads, through switches that follow the controls:
+--
+--     ---@type Electrical
+--     local electrical = {
+--         buses = { "main", "avionics" },
+--         switches = {
+--             master = { control = "master" },
+--             avionics = { control = "avionics_master" },
+--             landing_light = { control = "landing_light" },
+--         },
+--         sources = {
+--             battery = { bus = "main", volts = 24, through = { "master" } },
+--         },
+--         links = {
+--             avionics = { buses = { "main", "avionics" }, through = { "avionics" } },
+--         },
+--         loads = {
+--             landing_light = { bus = "main", watts = 50, through = { "landing_light" } },
+--             radio = { bus = "avionics", watts = 30 },
+--         },
+--     }
+--     return electrical
+--
+-- Wires have no resistance, so all buses that are connected have the voltage of their highest source. For now, sources are constant: batteries don't run down,
+-- and nothing overheats. F1 shows the state of everything, under "Electrical".
+---@class Electrical
+---@field buses string[] names, 1 to 32
+---@field sources table<string, Source> up to 32
+---@field switches? table<string, Contact> up to 64
+---@field links? table<string, Link> connections between buses, up to 64
+---@field loads? table<string, Load> what consumes power, up to 256
+
+-- It is closed while its control is beyond the middle, regardless of whether the mouse, a key or a device moved it. Several can follow the same control.
+---@class Contact
+---@field control string name of a control in the controls file
+
+---@class Source
+---@field bus string that it feeds
+---@field volts number 1 to 1000
+---@field through? string[] switches between both, which must all be closed. Without it, they are always connected.
+
+-- It conducts in both directions.
+---@class Link
+---@field buses string[] two
+---@field through? string[] switches in between, as for a source
+
+-- It works while it has power: its bus has voltage, and its switches are closed.
+---@class Load
+---@field bus string that feeds it
+---@field watts number while it has power
+---@field through? string[] switches in between, as for a source

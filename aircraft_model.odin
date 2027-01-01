@@ -10,6 +10,7 @@ import "core:mem/virtual"
 import "core:strings"
 import "core:time"
 import "earth"
+import "electrical"
 import "flight"
 import "forge:gpu"
 import "gltf"
@@ -30,6 +31,8 @@ Aircraft_Model :: struct {
 	controls:          aircraft.Controls,
 	values, targets:   []f64, // of these controls: where they are, and where they move to
 	held:              int, // the button that the mouse holds, or -1
+	circuit:           electrical.Circuit,
+	power:             electrical.State, // of that circuit
 	motion:            flight.State, // of the moving parts: surfaces, wheels and propeller. Set it before drawing.
 	eyes:              Maybe([3]f64), // of the pilot, if it has an interior
 	textures:          []Aircraft_Texture,
@@ -123,6 +126,12 @@ aircraft_model_load :: proc(device: ^gpu.Device, loader: ^Loader, plane: aircraf
 	}
 	model.values, model.targets = make([]f64, len(model.controls.list), allocator), make([]f64, len(model.controls.list), allocator)
 	for control, i in model.controls.list { model.values[i], model.targets[i] = control.start, control.start }
+	if model.circuit, error = aircraft.electrical_read(plane.folder, variant.files[.Electrical], model.controls, allocator); error != "" {
+		error = fmt.tprint(error)
+		aircraft_model_destroy(device, model)
+		return nil, error
+	}
+	model.power = electrical.state_create(model.circuit, allocator)
 	aircraft_textures_find(model, files)
 	total := 0
 	for f in files { total += len(f.scene.parts) }

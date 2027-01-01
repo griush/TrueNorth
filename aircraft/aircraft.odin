@@ -30,18 +30,18 @@ Variant :: struct {
 	files: [Part]string, // relative to the folder of the aircraft, or "" if it has none
 }
 
-Part :: enum { Airframe, Mass, Engine, Controls, Systems, Exterior, Interior }
+Part :: enum { Airframe, Mass, Engine, Controls, Electrical, Exterior, Interior }
 
 // Field names in aircraft.lua.
 @(rodata)
 PART_NAMES := [Part]string{
-	.Airframe = "airframe",
-	.Mass     = "mass",
-	.Engine   = "engine",
-	.Controls = "controls",
-	.Systems  = "systems",
-	.Exterior = "exterior",
-	.Interior = "interior",
+	.Airframe   = "airframe",
+	.Mass       = "mass",
+	.Engine     = "engine",
+	.Controls   = "controls",
+	.Electrical = "electrical",
+	.Exterior   = "exterior",
+	.Interior   = "interior",
 }
 
 /*
