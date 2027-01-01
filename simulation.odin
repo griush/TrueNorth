@@ -19,6 +19,7 @@ Rendered states are interpolated between the last two steps by `simulation_blend
 World positions are Earth-fixed, see package earth.
 */
 Simulation :: struct {
+	has_aircraft:      bool, // without one there is no flight, and `previous` and `current` are the position and heading of the free camera
 	design:            flight.Design,
 	original:          flight.Design, // unmodified by the user
 	model:             flight.Model, // derived from the design. Call `simulation_redesign` after changing that.
@@ -51,15 +52,31 @@ MIN_START_HEIGHT :: 100 // m AGL
 PARKED_THROTTLE  :: 0.1
 PLACING_TIME     :: 1.0 // s after loading, as finer terrain levels can change the ground height
 
-simulation_create :: proc(design: flight.Design, place: Place) -> (sim: Simulation) {
-	sim.design     = design
-	sim.original   = design
+// Without an aircraft, see `simulation_set_aircraft`.
+simulation_create :: proc(place: Place) -> (sim: Simulation) {
 	sim.time       = noon_today(place)
 	sim.time_speed = 1
 	sim.weather    = weather.NORMAL
-	simulation_redesign(&sim)
 	simulation_teleport(&sim, place)
 	return
+}
+
+// Replaces the aircraft, and restarts from the last start position.
+simulation_set_aircraft :: proc(sim: ^Simulation, design: flight.Design) {
+	sim.has_aircraft = true
+	sim.design       = design
+	sim.original     = design
+	simulation_redesign(sim)
+	simulation_restart(sim)
+}
+
+// Without an aircraft, weather and terrain are centered on the free camera. Call when it moves.
+simulation_follow_camera :: proc(sim: ^Simulation, camera: Camera) {
+	if sim.has_aircraft { return }
+	level := earth.orientation(earth.axes(camera.position))
+	sim.current  = flight.state_make(camera.position, level * linalg.quaternion_angle_axis_f64(-camera.heading, {0, 0, 1}), 0)
+	sim.previous = sim.current
+	air_map_move(&sim.air_map, camera.position)
 }
 
 // Applies design changes in flight, preserving the state.
@@ -69,13 +86,18 @@ simulation_redesign :: proc(sim: ^Simulation) {
 	sim.model     = flight.model_make(sim.design)
 }
 
-// Resets the aircraft to a new position in level flight, trimmed if possible. Design and time are preserved.
+// Resets the aircraft to a new position in level flight, trimmed if possible. Design and time are preserved. Without an aircraft, this moves the camera.
 simulation_teleport :: proc(sim: ^Simulation, place: Place) {
 	sim.start    = place
 	sim.starts  += 1
 	sim.unspent  = 0
 	sim.air_map  = {position = place_position(place)}
 	simulation_weather(sim)
+	if !sim.has_aircraft {
+		sim.current  = flight.state_make(place_position(place), place_orientation(place), 0)
+		sim.previous = sim.current
+		return
+	}
 	if place.on_ground {
 		sim.current  = flight.state_make(place_position(place), place_orientation(place), 0)
 		sim.controls = {}
@@ -152,7 +174,7 @@ simulation_advance :: proc(sim: ^Simulation, ground: ^Ground, dt: f64) {
 	sim.time += astronomy.Time(passed * sim.time_speed)
 	simulation_look_at_valleys(sim, ground, passed)
 	simulation_weather(sim)
-	if sim.stopped {
+	if sim.stopped || !sim.has_aircraft {
 		weather.advance(&sim.weather, sim.current.position.z < 0, passed)
 		return
 	}

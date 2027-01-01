@@ -22,6 +22,13 @@ Plane_Constants :: struct {
 	position: [3]f32, // camera-relative
 }
 
+Plane_Vertex :: struct {
+	position: [3]f32, // in the design frame
+	normal:   [3]f32,
+	color:    [4]f32,
+	gloss:    f32,
+}
+
 Only_Frame :: struct {
 	frame: gpu.Address,
 }
@@ -231,7 +238,7 @@ scene_create :: proc(device: ^gpu.Device, screen_format: gpu.Format, models: ^Mo
 		buffer = gpu.buffer_create(device, size_of(Frame_Constants)) or_return
 	}
 	for &buffer in scene.plane_vertices {
-		buffer = gpu.buffer_create(device, size_of(Plane_Mesh{}.vertices)) or_return
+		buffer = gpu.buffer_create(device, MAX_PLANE_VERTICES * size_of(Plane_Vertex)) or_return
 	}
 	return
 }
@@ -253,10 +260,18 @@ scene_reload_assets :: proc(scene: ^Scene) -> gpu.Error {
 	return scene_read_assets(scene)
 }
 
+// Geometry of the aircraft in this frame. Empty without one.
+Plane_Mesh :: struct {
+	vertices: []Plane_Vertex, // up to MAX_PLANE_VERTICES
+	solid:    int, // number of opaque vertices, at the start. The propeller follows.
+}
+
+MAX_PLANE_VERTICES :: 24 * 1024
+
 // Per-frame scene parameters.
 Scene_View :: struct {
 	camera:            Camera,
-	plane:             ^Plane_Mesh,
+	plane:             Plane_Mesh,
 	plane_position:    [3]f64, // origin of the design frame
 	plane_orientation: quaternion256,
 	time:              astronomy.Time,
@@ -328,7 +343,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	cmd := frame.cmd
 	gpu.cmd_time(cmd, "Uploads")
 	plane_buffer := scene.plane_vertices[frame.index]
-	copy(gpu.buffer_bytes(scene.device, plane_buffer), slice.to_bytes(plane.vertices[:plane.count]))
+	copy(gpu.buffer_bytes(scene.device, plane_buffer), slice.to_bytes(plane.vertices))
 	ground_upload(ground, frame)
 	models_update(view.models, cmd, view.dt)
 	constants.materials = materials_update(&scene.materials, view.models, frame, earth.height(camera.position))
@@ -456,7 +471,7 @@ scene_draw :: proc(scene: ^Scene, ground: ^Ground, screen: gpu.Frame, view: Scen
 	plane_constants.vertices += gpu.Address(plane.solid * size_of(Plane_Vertex))
 	gpu.cmd_set_pipeline(cmd, scene.propeller_pipeline)
 	gpu.cmd_push_constants(cmd, &plane_constants)
-	gpu.cmd_draw(cmd, plane.count - plane.solid)
+	gpu.cmd_draw(cmd, len(plane.vertices) - plane.solid)
 
 	gpu.cmd_end_rendering(cmd)
 

@@ -123,7 +123,7 @@ shadows_create :: proc(s: ^Shadow_Maps, device: ^gpu.Device) -> gpu.Error {
 // Call before any pass that samples the shadows. `plane` has a camera-relative position. Returns the GPU address of a `Shadows`.
 shadows_draw :: proc(
 	s: ^Shadow_Maps, ground: ^Ground, frame: gpu.Frame, camera: Camera,
-	sun: [3]f64, plane: Plane_Constants, plane_mesh: ^Plane_Mesh, graphics: Graphics,
+	sun: [3]f64, plane: Plane_Constants, plane_mesh: Plane_Mesh, graphics: Graphics,
 ) -> gpu.Address {
 	cmd     := frame.cmd
 	buffer  := s.buffers[frame.index]
@@ -182,7 +182,7 @@ shadows_draw :: proc(
 	right   := linalg.normalize(linalg.cross(sun, [3]f64{0, 0, 1} if abs(sun.z) < 0.9 else {1, 0, 0}))
 	upward  := linalg.cross(right, sun)
 	radius: f32
-	for v in plane_mesh.vertices[:plane_mesh.count] { radius = max(radius, linalg.dot(v.position, v.position)) }
+	for v in plane_mesh.vertices { radius = max(radius, linalg.dot(v.position, v.position)) }
 	radius = math.sqrt(radius) + 0.1
 	sh.plane_center = plane.position
 	sh.plane_right  = vec3_f32(right)
@@ -191,7 +191,7 @@ shadows_draw :: proc(
 	sh.plane_map    = gpu.texture_index(s.device, s.plane)
 
 	sh.show_terrain = b32(graphics.terrain_shadows)
-	sh.show_plane   = b32(graphics.plane_shadows)
+	sh.show_plane   = b32(graphics.plane_shadows && len(plane_mesh.vertices) > 0)
 
 	for level, i in s.levels {
 		level := s.unfinished if i == s.next && !everything else level
@@ -237,7 +237,7 @@ shadows_draw :: proc(
 	gpu.cmd_begin_rendering(cmd, PLANE_SHADOW_PIXELS, {}, gpu.Depth_Target{texture = s.plane, load_op = .Clear})
 	gpu.cmd_set_pipeline(cmd, s.plane_pipeline)
 	gpu.cmd_push_constants(cmd, &constants)
-	gpu.cmd_draw(cmd, plane_mesh.count)
+	gpu.cmd_draw(cmd, len(plane_mesh.vertices))
 	gpu.cmd_end_rendering(cmd)
 	return address
 }

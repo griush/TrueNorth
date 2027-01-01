@@ -101,10 +101,7 @@ bench_begin :: proc(sim: ^Simulation, ground: ^Ground, camera: ^Camera, cpu: f64
 	place.height = max(ground_height(ground, at), 0) + v.above
 	camera.position = earth.position(place)
 	camera.heading, camera.pitch = math.to_radians(v.heading), math.to_radians(v.pitch)
-	// The cloud field depends on the planar position, and the aircraft must not obstruct the view.
-	sim.air_map = {position = camera.position}
-	behind := camera.position - camera_axes(camera^).forward * 300
-	sim.current.position, sim.previous.position = behind, behind
+	sim.air_map = {position = camera.position} // the cloud field depends on the planar position
 	if bench.settled > 0 && bench.frame > bench.settled + BENCH_SETTLE {
 		bench.cpu += cpu
 		outer: for t in timings {

@@ -71,6 +71,7 @@ world_open_ground :: proc(world: World, standing: bool) -> gpu.Error {
 
 @(private="file")
 world_stands :: proc(world: World) -> bool {
+	if !world.sim.has_aircraft { return false }
 	state      := world.sim.current
 	height, ok := ground_height(world.ground, state.position)
 	return ok && earth.height(state.position) - height < 5 && linalg.length(state.velocity) < 2

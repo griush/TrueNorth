@@ -87,13 +87,10 @@ Body :: struct {
 // A fuselage cross-section. The fuselage is interpolated linearly between sections.
 Body_Section :: struct {
 	y:                 f64, // m, longitudinal
-	bottom, belt, top: f64, // m, vertical. The belt is the height of maximum width, and the lower edge of the windows.
+	bottom, top:       f64, // m, vertical
 	width:             f64, // m
 	roundness:         f64, // superellipse exponent: 2 is an ellipse, and higher values approach a rectangle
-	windows:           Windows, // between this section and the next
 }
-
-Windows :: enum { None, Sides, All }
 
 Engine :: struct {
 	position:  [3]f64, // propeller hub. Thrust is along the longitudinal axis.

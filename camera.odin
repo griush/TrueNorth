@@ -145,6 +145,16 @@ camera_fly :: proc(camera: ^Camera, window: ^platform.Window, above_ground, dt: 
 	camera.position += linalg.normalize(move) * dt * speed
 }
 
+// Places the free camera at a start position, looking along its heading.
+camera_place :: proc(camera: ^Camera, ground: ^Ground, place: Place) {
+	EYES :: 3.0 // m AGL
+	place := place
+	if place.on_ground { place.height = ground_height(ground, place_position(place)) + EYES }
+	camera.position = place_position(place)
+	camera.heading  = math.to_radians(place.heading)
+	camera.pitch    = 0
+}
+
 CHASE_DISTANCE :: 15.0 // m, behind the plane
 CHASE_HEIGHT   :: 3.0  // m, above it
 CHASE_LAG      :: 0.4  // s, time constant of the heading lag

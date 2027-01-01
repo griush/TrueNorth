@@ -21,11 +21,11 @@ import "forge:platform"
 
 TRUENORTH_VERSION :: "0.1.0"
 
-Panel :: enum { Flight, World, Performance, Controls, Graphics, Airports, Models, Assets }
+Panel :: enum { Aircraft, World, Performance, Controls, Graphics, Airports, Models, Assets }
 
 @(rodata)
 PANEL_KEYS := [Panel]platform.Key{
-	.Flight      = .F1,
+	.Aircraft    = .F1,
 	.World       = .F2,
 	.Performance = .F3,
 	.Controls    = .F4,
@@ -38,7 +38,7 @@ PANEL_KEYS := [Panel]platform.Key{
 // Alternatives for keyboards that reserve some function keys.
 @(rodata)
 PANEL_NUMBERS := [Panel]platform.Key{
-	.Flight      = .Num_1,
+	.Aircraft    = .Num_1,
 	.World       = .Num_2,
 	.Performance = .Num_3,
 	.Controls    = .Num_4,
@@ -214,11 +214,10 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 	clock := clock_create()
 	defer clock_destroy(&clock)
 
-	plane_look := new(Plane_Mesh) // exceeds the stack
-	defer free(plane_look)
-	wake := new(flight.Wake) // likewise
+	wake := new(flight.Wake) // exceeds the stack
 	defer free(wake)
-	propeller_angle: f64
+	installed: Installed_Aircraft
+	defer installed_aircraft_destroy(&installed)
 
 	panels: bit_set[Panel] // visible panels
 	performance: Performance
@@ -230,14 +229,14 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 	start, has_runway := runway_random(&ground.airports)
 	if !has_runway { start = BARCELONA }
 	log.info("Starting at", start.name)
-	sim := simulation_create(flight.CESSNA_172, start)
+	sim := simulation_create(start)
 
 	graphics := graphics_default()
 	camera   := Camera{near = 0.1}
 	chase_direction: [3]f64
 	chase_look: [2]f64 // radians, right and up
 	last_start: int
-	free_camera := false
+	free_camera := false // always the case without an aircraft
 	title_age: f64
 	last_tick := time.tick_now()
 
@@ -269,8 +268,9 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		asset_manager_update(&manager, world, editor, controls) or_return
 		if terrain_generator_update(maker) { world_reload_ground(world) or_return }
 
+		installed_aircraft_update(&installed, .Aircraft in panels)
 		_ = debug_ui.begin(ui, window)
-		if .Flight      in panels { flight_panel(ui, &sim, &ground, &force_view) }
+		if .Aircraft    in panels { aircraft_panel(ui, &sim, &ground, &force_view, installed) }
 		if .World       in panels { world_panel(ui, &sim, &ground, weather_view, &road_view, &building_view, &clock, maker) }
 		if .Performance in panels { performance_panel(ui, performance) }
 		if .Controls    in panels { controls_panel(ui, controls) }
@@ -283,13 +283,14 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		typing := debug_ui.wants_keyboard(ui)
 
 		// The keyboard controls either the camera or the aircraft. Joysticks always control the aircraft.
+		free_camera ||= !sim.has_aircraft
 		no_keys: bit_set[Action]
 		if free_camera { no_keys = FLIGHT_ACTIONS }
 		if typing      { no_keys = ~{} }
 		input.update(controls, window, platform.poll_devices(), dt, no_keys)
 
 		if input.pressed(controls, Action.Restart) { simulation_restart(&sim) }
-		if input.pressed(controls, Action.Switch_Camera) {
+		if sim.has_aircraft && input.pressed(controls, Action.Switch_Camera) {
 			free_camera = !free_camera
 			platform.mouse_set_captured(window, false)
 		}
@@ -305,9 +306,13 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			wake^           = {}
 			input.set_lever(controls, Action.Throttle, sim.controls.throttle)
 			input.set_lever(controls, Action.Trim, (sim.controls.trim + 1) / 2)
-			chase_direction = flight.nose(plane)
-			camera_chase(&camera, &chase_direction, plane, chase_look, 0)
-			free_camera     = free_camera && sim.stopped // the free camera only persists while the aircraft is frozen
+			if sim.has_aircraft {
+				chase_direction = flight.nose(plane)
+				camera_chase(&camera, &chase_direction, plane, chase_look, 0)
+				free_camera     = free_camera && sim.stopped // the free camera only persists while the aircraft is frozen
+			} else {
+				camera_place(&camera, &ground, sim.start)
+			}
 		}
 
 		if free_camera {
@@ -323,6 +328,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		}
 		camera_stay_above(&camera, &ground, sea_state(sim.weather))
 		if !free_camera { camera_aim(&camera, plane) }
+		simulation_follow_camera(&sim, camera)
 		when BENCH {
 			more: bool
 			jumped, more = bench_begin(&sim, &ground, &camera, dt - waited, swapchain.timings[:])
@@ -350,14 +356,10 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 		ground_update(&ground, camera, plane.position, graphics.terrain_detail)
 		windsocks_update(&scene.windsocks, &sim, &ground, camera, dt)
 
-		if !sim.stopped { propeller_angle = math.mod(propeller_angle + plane.propeller_speed * dt, math.TAU) }
-		wheels := flight.wheel_contacts(plane, &sim.model, plane.surfaces, environment_at(&sim, plane, &ground))
-		plane_mesh(plane_look, &sim.design, &sim.model, plane.surfaces, wheels, propeller_angle, plane.propeller_speed)
 		here := earth.location(camera.position)
 		scene_draw(&scene, &ground, frame, {
 			hour              = clock_hour(&clock, math.to_degrees(here.latitude), math.to_degrees(here.longitude), sim.time),
 			camera            = camera,
-			plane             = plane_look,
 			plane_position    = plane_origin(sim.model, plane),
 			plane_orientation = plane.orientation,
 			time              = sim.time,
@@ -376,11 +378,11 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			},
 		}) or_return
 		gpu.cmd_time(frame.cmd, "Lines")
-		draw_forces(lines, force_view, &sim, &ground, plane)
+		if sim.has_aircraft { draw_forces(lines, force_view, &sim, &ground, plane) }
 		draw_weather(lines, weather_view, &sim, &ground, plane)
 		draw_roads(lines, &road_view, &ground, camera.position)
 		draw_building_outlines(lines, &building_view, &ground, camera.position)
-		draw_air(lines, force_view, &sim, &ground, wake, plane, dt)
+		if sim.has_aircraft { draw_air(lines, force_view, &sim, &ground, wake, plane, dt) }
 		debug_draw.draw(lines, frame, scene.screen_depth if scene.screen_depth != {} else scene.depth, camera_matrix(camera, aspect_ratio(frame.size)), camera.position)
 		gpu.cmd_time(frame.cmd, "UI")
 		debug_ui.draw(ui, frame)
@@ -393,6 +395,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 
 // Valid until the end of the frame.
 instruments :: proc(sim: ^Simulation, ground: ^Ground) -> string {
+	if !sim.has_aircraft { return fmt.tprintf("TrueNorth | no aircraft | altitude %.0f m", earth.height(sim.current.position)) }
 	state := sim.current
 	environment := environment_at(sim, state, ground)
 	r := flight.readings(state, environment.air)
