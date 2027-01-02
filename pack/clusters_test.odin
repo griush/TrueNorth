@@ -19,7 +19,7 @@ torus :: proc(across, around: int) -> Piece {
 	for y in 0..<around {
 		for x in 0..<across {
 			i := [4]u32{u32(y * across + x), u32(y * across + (x + 1) % across), u32((y + 1) % around * across + x), u32((y + 1) % around * across + (x + 1) % across)}
-			for k in ([6]int{0, 2, 1, 1, 2, 3}) { append(&corners, Corner{i[k], normals[i[k]], 0, 0}) }
+			for k in ([6]int{0, 2, 1, 1, 2, 3}) { append(&corners, Corner{i[k], normals[i[k]], 0, 1, 0}) }
 		}
 	}
 	return {0, points, corners[:]}

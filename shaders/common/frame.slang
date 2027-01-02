@@ -133,9 +133,20 @@ public struct Lamp_Map {
 public static const int   LAMP_MAPS       = 3;
 public static const float LAMP_MAP_PIXELS = 1024;
 
+// A landing or taxi light, see `beams_at` in lamps.slang.
+public struct Beam {
+	public float3 position; // camera-relative
+	public float3 forward, right;
+	public float2 spread;   // tangents of half the width and height, where a tenth of the intensity remains
+	public float3 candela;  // in the middle
+};
+public static const int MOST_BEAMS = 8;
+
 public struct Lamps {
 	public uint     show;
 	public Lamp_Map maps[LAMP_MAPS];
+	public uint     beam_count;
+	public Beam     beams[MOST_BEAMS];
 };
 
 // The previous frame, for screen-space reflections. See reflections.odin.

@@ -71,13 +71,14 @@ world_open_ground :: proc(world: World, standing: bool) -> gpu.Error {
 
 @(private="file")
 world_stands :: proc(world: World) -> bool {
+	if !world.sim.has_aircraft { return false }
 	state      := world.sim.current
 	height, ok := ground_height(world.ground, state.position)
 	return ok && earth.height(state.position) - height < 5 && linalg.length(state.velocity) < 2
 }
 
 // After a reload no terrain is resident. The aircraft is held in place meanwhile, to prevent it from entering terrain that hasn't loaded yet.
-@(private="file") MOST_WAITING :: 10.0 // s
+MOST_WAITING :: 10.0 // s
 
 // Simulation time step of the aircraft for this frame.
 world_time :: proc(ground: ^Ground, dt: f64) -> f64 {

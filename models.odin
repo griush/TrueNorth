@@ -19,6 +19,7 @@ Models :: struct {
 	loader:    ^Loader,
 	pipeline:  gpu.Pipeline,
 	glass:     gpu.Pipeline,
+	blurred:   gpu.Pipeline, // for propellers
 	packs:     [dynamic]Loaded_Pack,
 	list:      [dynamic]Model,          // across all packs. This and `textures` are only resized in `models_open`, as loader threads access them.
 	textures:  [dynamic]Loaded_Texture, // see `list`
@@ -99,7 +100,7 @@ Model_Constants :: struct {
 	surface:         pack.Surface,
 	orm:             u32,
 	average_orm:     [4]u8, // unorm, due to the size limit of push constants
-	_:               u32,
+	tint:            [4]u8, // sRGB, multiplies the color texture, if there is one
 }
 
 models_create :: proc(models: ^Models, device: ^gpu.Device, loader: ^Loader) -> gpu.Error {
@@ -115,6 +116,8 @@ models_create :: proc(models: ^Models, device: ^gpu.Device, loader: ^Loader) -> 
 	models.pipeline = gpu.pipeline_create(device, desc) or_return
 	desc.fragment_entry, desc.depth_write, desc.blend = "glass_fragment", false, .Alpha
 	models.glass = gpu.pipeline_create(device, desc) or_return
+	desc.fragment_entry = "blurred_fragment"
+	models.blurred = gpu.pipeline_create(device, desc) or_return
 	models_open(models)
 	return nil
 }
@@ -243,7 +246,7 @@ model_use :: proc(models: ^Models, index: int) -> Load_State {
 	switch load_state(&model.state) {
 	case .Empty:
 		model.state = .Loading
-		loader_add(models.loader, {model_read, models, index})
+		loader_add(models.loader, {run = model_read, owner = models, index = index})
 		return .Loading
 	case .Loading, .Loaded: return .Loading
 	case .Failed:           return .Failed
@@ -268,7 +271,7 @@ texture_use :: proc(models: ^Models, index: int) -> Load_State {
 	state := load_state(&texture.state)
 	if state == .Empty {
 		texture.state = .Loading
-		loader_add(models.loader, {texture_read, models, index})
+		loader_add(models.loader, {run = texture_read, owner = models, index = index})
 	}
 	return state if state == .Ready || state == .Failed else .Loading
 }
@@ -417,6 +420,7 @@ part_material :: proc(models: ^Models, model: Model, version, part: int, constan
 	for n, i in m.average_orm { constants.average_orm[i] = u8(clamp(n, 0, 1) * 255 + 0.5) }
 	constants.cut         = m.cut
 	constants.surface     = m.surface
+	constants.tint        = 255
 }
 
 // Descriptor index of a resident texture.

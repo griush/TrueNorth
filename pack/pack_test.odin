@@ -9,6 +9,7 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:testing"
+import "../gltf"
 
 @(private="file") PATH :: #directory + "../data/packs/default.pack"
 
@@ -291,7 +292,7 @@ test_simplify :: proc(t: ^testing.T) {
 	defer delete(corners)
 	for i in 0..<N * N {
 		a := u32(i / N * (N + 1) + i % N)
-		for point in ([]u32{a, a + 1, a + N + 2, a, a + N + 2, a + N + 1}) { append(&corners, Corner{point, {0, 0, 1}, points[point].xy, 0}) }
+		for point in ([]u32{a, a + 1, a + N + 2, a, a + N + 2, a + N + 1}) { append(&corners, Corner{point, {0, 0, 1}, points[point].xy, 1, 0}) }
 	}
 	simple := _simplify({0, points[:], corners[:]}, 200)
 	defer delete(simple.corners)
@@ -481,5 +482,5 @@ test_default_material :: proc(t: ^testing.T) {
 	testing.expect_value(t, material_err, nil)
 	testing.expect_value(t, material.surface, Surface.Opaque)
 	testing.expect_value(t, material.average_orm, DEFAULT_ORM)
-	testing.expect(t, linalg.distance(material.average, [3]f32{DEFAULT_GREY, DEFAULT_GREY, DEFAULT_GREY}) < 1e-4)
+	testing.expect(t, linalg.distance(material.average, [3]f32{gltf.DEFAULT_GREY, gltf.DEFAULT_GREY, gltf.DEFAULT_GREY}) < 1e-4)
 }

@@ -15,18 +15,20 @@ Loader :: struct {
 	threads: [LOADER_THREADS]^thread.Thread,
 	jobs:    [dynamic]Job, // pending jobs, protected by `mutex`
 	running: [dynamic]rawptr, // owners of the running jobs, protected by `mutex`
+	slow:    int, // running jobs that are, protected by `mutex`
 	mutex:   sync.Mutex,
 	wake:    sync.Cond,
 	done:    sync.Cond, // signaled when a job completes
 	quit:    bool,
 }
 
-LOADER_THREADS :: 4
+LOADER_THREADS :: 5 // one of them never runs slow jobs
 
 Job :: struct {
 	run:   proc(owner: rawptr, index: int), // runs on a worker thread, and must finish with `load_done`
 	owner: rawptr,
 	index: int,
+	slow:  bool, // takes long and can wait: the others go first, and one thread always remains for them
 }
 
 Load_State :: enum {
@@ -74,15 +76,28 @@ loader_add :: proc(loader: ^Loader, job: Job) {
 	sync.cond_signal(&loader.wake)
 }
 
+// Index of the next pending job, or -1. Call it with the mutex locked.
+@(private="file")
+next_job :: proc(loader: ^Loader) -> int {
+	for job, i in loader.jobs { if !job.slow { return i } }
+	return 0 if len(loader.jobs) > 0 && loader.slow < LOADER_THREADS - 1 else -1
+}
+
 @(private="file")
 loader_run :: proc(loader: ^Loader) {
 	for {
 		job: Job
 		{
 			sync.guard(&loader.mutex)
-			for len(loader.jobs) == 0 && !loader.quit { sync.cond_wait(&loader.wake, &loader.mutex) }
+			next := next_job(loader)
+			for next < 0 && !loader.quit {
+				sync.cond_wait(&loader.wake, &loader.mutex)
+				next = next_job(loader)
+			}
 			if loader.quit { return }
-			job = pop_front(&loader.jobs)
+			job = loader.jobs[next]
+			ordered_remove(&loader.jobs, next)
+			if job.slow { loader.slow += 1 }
 			append(&loader.running, job.owner)
 		}
 		job.run(job.owner, job.index)
@@ -91,6 +106,7 @@ loader_run :: proc(loader: ^Loader) {
 			sync.guard(&loader.mutex)
 			i, _ := slice.linear_search(loader.running[:], job.owner)
 			unordered_remove(&loader.running, i)
+			if job.slow { loader.slow -= 1 }
 		}
 		sync.cond_broadcast(&loader.done)
 	}

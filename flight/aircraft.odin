@@ -21,6 +21,10 @@ State :: struct {
 	angular_velocity: [3]f64, // rad/s, in body axes
 	circulation:      [MAX_STRIPS]f64, // m²/s, bound circulation per strip, see vortices.odin
 	propeller_speed:  f64, // rad/s
+	propeller_angle:  f64, // radians turned so far, clockwise as seen by the pilot
+	wheels:           [MAX_WHEELS]Wheel_Motion, // in the wheel order of the model
+	engine_stopped:   bool, // it has to be started
+	cranked:          f64, // s, time that the starter or the wind have turned the stopped engine, with everything it needs to run
 	surfaces:         Controls, // actual control surface positions, which lag behind the inputs
 }
 
@@ -31,8 +35,12 @@ Controls :: struct {
 	yaw:      f64, // -1 to 1, positive is nose right
 	throttle: f64, //  0 to 1
 	trim:     f64, // -1 to 1, added to pitch
-	brake:    f64, //  0 to 1
+	brake_left, brake_right: f64, // 0 to 1, each side
+	parking_brake: bool, // brakes both sides fully
 	flaps:    f64, //  0 to 1
+	flaps_stopped: bool, // their motor has no power
+	engine_off:    bool, // without fuel, or anything else that it needs to run
+	starter:       bool,
 }
 
 // Derived quantities for instruments and for the simulation.
@@ -83,6 +91,7 @@ Forces :: struct {
 	stall:                      f64, // stalled fraction of the main wing, 0 to 1
 	wheels:                     [MAX_WHEELS]Contact,
 	propeller:                  Propeller_State,
+	engine:                     f64, // Nm, torque on the propeller
 }
 
 // `controls` are actual surface positions, normally `state.surfaces`. `influence` is only required by `step`.
@@ -104,7 +113,8 @@ forces :: proc(state: State, model: ^Model, controls: Controls, environment: Env
 	if model.engine.propeller.blades > 0 {
 		f.propeller = propeller_make(model.engine.propeller, velocity, state.propeller_speed, air.density)
 		f.torque   += f.propeller.torque
-		f.torque.y -= engine_torque(model.engine, controls.throttle, air.density)
+		f.engine    = engine_output(model.engine, state, controls, f.propeller.load, air.density)
+		f.torque.y -= f.engine
 		// Gyroscopic torque of the propeller.
 		f.torque   -= linalg.cross(state.angular_velocity, [3]f64{0, model.engine.propeller.inertia * state.propeller_speed, 0})
 		f.torque   += linalg.cross(model.engine.position, f.propeller.force)
@@ -163,17 +173,12 @@ velocity_through_air :: proc(state: State, part: [3]f64, environment: Environmen
 	return
 }
 
-// Deflection, positive for trailing edge down. `side` is 1 for the right wing, and -1 for the left one.
+// Deflection, positive for trailing edge down, or right for a vertical surface. `side` is 1 for the right wing and the center, and -1 for the left one.
 surface_angle :: proc(surface: Control_Surface, side: f64, controls: Controls) -> f64 {
-	amount: f64
-	switch surface.control {
-	case .None:     return 0
-	case .Elevator: amount = -(controls.pitch + controls.trim)
-	case .Aileron:  amount = -controls.roll * side
-	case .Rudder:   amount = controls.yaw // trailing edge right for a vertical surface
-	case .Flaps:    amount = controls.flaps
-	}
-	amount = clamp(amount, -1, 1)
+	inputs := surface.inputs
+	// On the other side, roll and yaw need the opposite lift. This includes vertical surfaces, as their lift direction is mirrored.
+	amount := inputs.flaps * controls.flaps - inputs.pitch * (controls.pitch + controls.trim) + (inputs.yaw * controls.yaw - inputs.roll * controls.roll) * side
+	amount  = clamp(amount, -1, 1)
 	return amount * (surface.down if amount > 0 else surface.up)
 }
 
@@ -188,7 +193,7 @@ move_surfaces :: proc(state: ^State, model: ^Model, controls: Controls, environm
 	now := state.surfaces
 	state.surfaces = controls // inputs not handled below are applied without lag
 	step := dt / max(model.flaps_time, dt)
-	state.surfaces.flaps = now.flaps + clamp(controls.flaps - now.flaps, -step, step)
+	state.surfaces.flaps = now.flaps + (clamp(controls.flaps - now.flaps, -step, step) if !controls.flaps_stopped else 0)
 
 	reach := 1.0
 	if speed := linalg.length(state.velocity - environment.air.velocity); model.full_control_speed > 0 && speed > model.full_control_speed {
@@ -229,10 +234,12 @@ step :: proc(state: ^State, model: ^Model, controls: Controls, environment: Envi
 
 	if model.engine.propeller.blades > 0 {
 		engine  := model.engine
-		density := environment.air.density
-		state.propeller_speed += (engine_torque(engine, controls.throttle, density) - f.propeller.load) / engine.propeller.inertia * dt
+		state.propeller_speed += (f.engine - f.propeller.load) / engine.propeller.inertia * dt
 		state.propeller_speed  = max(state.propeller_speed, 0)
+		state.propeller_angle += state.propeller_speed * dt
+		engine_run(state, engine, controls, dt)
 	}
+	move_wheels(state, model, f.wheels, dt)
 
 	// Semi-implicit Euler: the position is integrated with the updated velocity. Explicit Euler would add energy at the same cost.
 	state.velocity += acceleration * dt

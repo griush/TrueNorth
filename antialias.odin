@@ -13,7 +13,7 @@ Antialias :: struct {
 	has_last:      bool,
 	last_camera:   matrix[4, 4]f32,
 	last_position: [3]f64,
-	last_plane:    Plane_Constants,
+	last_plane:    Pose,
 	buffers:       [gpu.FRAMES_IN_FLIGHT]gpu.Buffer,
 }
 
@@ -66,11 +66,11 @@ antialias_shift :: proc(a: ^Antialias, c: ^Frame_Constants) -> [2]f32 {
 }
 
 /*
-Resolves `image` against the history. `camera` is the unjittered matrix of this frame, and `plane` the current transform of the aircraft.
+Resolves `image` against the history. `camera` is the unjittered matrix of this frame, and `plane` the current camera-relative pose of the aircraft.
 */
 antialias_draw :: proc(
 	a: ^Antialias, frame: gpu.Frame, address: gpu.Address, image, depth: gpu.Texture, clouds: ^Cloud_Renderer, picture: ^Picture,
-	camera: matrix[4, 4]f32, position: [3]f64, plane: Plane_Constants, shift: [2]f32, jumped: bool,
+	camera: matrix[4, 4]f32, position: [3]f64, plane: Pose, shift: [2]f32, jumped: bool,
 ) -> gpu.Texture {
 	last := a.images[a.current]
 	a.current = 1 - a.current
@@ -83,10 +83,10 @@ antialias_draw :: proc(
 	data := Antialias_Data{
 		last_camera   = a.last_camera,
 		frame         = address,
-		rotation      = plane.rotation,
-		last_rotation = a.last_plane.rotation,
-		position      = plane.position,
-		last_position = a.last_plane.position,
+		rotation      = quaternion_f32(plane.rotation),
+		last_rotation = quaternion_f32(a.last_plane.rotation),
+		position      = vec3_f32(plane.position),
+		last_position = vec3_f32(a.last_plane.position),
 		camera_moved  = vec3_f32(position - a.last_position),
 		shift         = shift,
 		image         = gpu.texture_index(a.device, image),

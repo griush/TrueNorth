@@ -7,4 +7,4 @@ Exec="@PREFIX@/bin/truenorth"
 Icon=truenorth
 Terminal=false
 Categories=Game;Simulation;
-Keywords=flight;plane;aircraft;cessna;
+Keywords=flight;plane;aircraft;

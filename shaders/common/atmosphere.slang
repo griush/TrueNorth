@@ -494,9 +494,9 @@ public float4 surface_light(Frame_Constants *f, Light light, Surface surface, fl
 	float  a      = surface.roughness * surface.roughness;
 	float3 f0     = lerp(0.04, surface.color, surface.metalness);
 	float3 mirror = 0;
-	for (int i = 0; i < 2; i++) {
-		float3 from   = i == 0 ? f->sun_direction : f->moon_direction;
-		float3 bright = i == 0 ? light.sun : light.moon;
+	for (int i = 0; i < 3; i++) {
+		float3 from   = i == 0 ? f->sun_direction : i == 1 ? f->moon_direction : light.beams.from;
+		float3 bright = i == 0 ? light.sun : i == 1 ? light.moon : light.beams.light;
 		float  side   = dot(surface.normal, from);
 		if (side <= 0 || all(bright <= 0)) continue;
 		float3 middle = normalize(from + to_us);
@@ -520,6 +520,7 @@ public struct Light {
 	public float3 sun, moon;      // irradiance at normal incidence, without shadows
 	public float3 sky, reflected; // irradiance from above, and reflected by the ground
 	public Lamp_Light lamps;
+	public Beam_Light beams;
 };
 
 public Light light_at(Frame_Constants *f, float3 relative) {
@@ -532,6 +533,7 @@ public Light light_at(Frame_Constants *f, float3 relative) {
 	light.sky       = skylight_at(f, height, up);
 	light.reflected = (light.sky + light.sun * max(slope, 0)) * GROUND_REFLECTS;
 	light.lamps     = lamp_light(f, relative);
+	light.beams     = beams_at(f, relative);
 	// City light scattered back by the sky, and more strongly by clouds.
 	if (slope < 0.02) light.sky += CITY_COLOR * city_light(f, relative, 0, slope) * lerp(0.03, 0.25, saturate(f->clouds->cover)) * exp(-max(height, 0) / 3000);
 	return light;
@@ -548,6 +550,12 @@ public float4 surface_light(Frame_Constants *f, float3 color, float3 relative, f
 public float4 surface_light(Frame_Constants *f, Light light, float3 color, float3 up, float3 normal, float3 through) {
 	float  side   = dot(normal, f->sun_direction);
 	float3 direct = light.sun * (side > 0 ? color * side : through * -side) + light.moon * color * max(dot(normal, f->moon_direction), 0);
+	if (light.beams.light.g > 0) {
+		float beam = dot(normal, light.beams.from);
+		// Rough surfaces reflect more at grazing angles than Lambert's law, as their bumps face the lamp.
+		const float ROUGH = 0.06;
+		direct += light.beams.light * (color * max((beam + ROUGH) / (1 + ROUGH), 0) + through * max(-beam, 0));
+	}
 	// Hemisphere lighting: upward surfaces receive skylight, downward surfaces ground reflection, and vertical surfaces half of each.
 	float  facing = dot(normal, up);
 	float3 around = color * lerp(light.reflected, light.sky, 0.5 + 0.5 * facing);

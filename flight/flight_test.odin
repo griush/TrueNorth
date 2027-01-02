@@ -4,7 +4,98 @@ import "core:math"
 import "core:math/linalg"
 import "core:testing"
 
-// A generic wing.
+/*
+A made-up light aircraft with a high wing, a fixed-pitch propeller and a nose wheel. Expected values are those plausible for its size, as it doesn't
+correspond to any real aircraft.
+*/
+@(private="file", rodata)
+TRAINER := Design{
+	name = "Trainer",
+
+	wing_count = 3,
+	wings = {
+		0 = {
+			name       = "Wing",
+			position   = {0, 0.08, 0.8},
+			mirrored   = true,
+			length     = 5.5,
+			root_chord = 1.6,
+			tip_chord  = 1.4,
+			dihedral   = 2 * DEG,
+			root_angle = 1.5 * DEG,
+			tip_angle  = -1.5 * DEG, // washout, so that the ailerons remain effective in a stall
+			profile    = {lift_slope = 6, zero_lift_angle = -2 * DEG, max_lift = 1.6, drag = 0.0085, lift_drag = 0.006, pitching_moment = -0.05},
+			surfaces   = {
+				0 = {name = "aileron", inputs = {roll = 1}, from = 0.55, to = 1,    chord = 0.2, up = 20 * DEG, down = 15 * DEG},
+				1 = {name = "flaps", inputs = {flaps = 1},   from = 0.1,  to = 0.55, chord = 0.3, down = 30 * DEG, slotted = true},
+			},
+			strips     = 12,
+		},
+		1 = {
+			name       = "Horizontal tail",
+			position   = {0, -4.6, 0.1},
+			mirrored   = true,
+			length     = 1.7,
+			root_chord = 1.1,
+			tip_chord  = 0.8,
+			root_angle = -2 * DEG,
+			tip_angle  = -2 * DEG,
+			profile    = SYMMETRIC,
+			surfaces   = {0 = {name = "elevator", inputs = {pitch = 1}, from = 0, to = 1, chord = 0.4, up = 28 * DEG, down = 23 * DEG}},
+			strips     = 4,
+		},
+		2 = {
+			name       = "Vertical tail",
+			position   = {0, -4.5, 0.2},
+			length     = 1.5,
+			root_chord = 1.4,
+			tip_chord  = 0.8,
+			dihedral   = 90 * DEG,
+			sweep      = 30 * DEG,
+			profile    = SYMMETRIC,
+			surfaces   = {0 = {name = "rudder", inputs = {yaw = 1}, from = 0, to = 1, chord = 0.4, up = 16 * DEG, down = 16 * DEG}},
+			strips     = 5,
+		},
+	},
+
+	body = {position = {0, 0, -0.2}, drag_area = {2.5, 0.4, 4}, section_count = 5, sections = {
+		//    y     bottom top  width roundness
+		0 = { 2.3, -0.4,  0.1, 0.7, 2.5},
+		1 = { 0.5, -0.75, 0.8, 1.1, 4},
+		2 = {-1,   -0.75, 0.8, 1.1, 4},
+		3 = {-2,   -0.5,  0.4, 0.75, 3},
+		4 = {-5.2, -0.05, 0.2, 0.1, 2},
+	}},
+	engine = {
+		position  = {0, 2.4, -0.1},
+		max_power = 130_000,
+		max_speed = 2700 * math.TAU / 60,
+		propeller = {blades = 2, radius = 0.95, pitch = 1.5, blade_chord = 0.15, inertia = 1.5},
+	},
+
+	wheel_count = 2,
+	wheels = {
+		0 = {name = "Main wheels", position = {1.25, -0.5, -1.2}, mirrored = true, radius = 0.2, travel = 0.3, brake = true},
+		1 = {name = "Nose wheel",  position = {0,     1.2, -1.2},                  radius = 0.2, travel = 0.25, steering = 10 * DEG},
+	},
+	cruise_speed       = 60,
+	full_control_speed = 50,
+	flaps_time         = 7,
+
+	mass_count = 5,
+	masses = {
+		0 = {"Engine",        180, {0,  1.7, -0.1}, {0.8, 0.9, 0.7}},
+		1 = {"Wings, fuel",   250, {0, -0.35, 0.8}, {7,   1.2, 0.1}},
+		2 = {"Cabin, people", 520, {0,  0.1, -0.3}, {1,   2.2, 1.1}},
+		3 = {"Tail",           70, {0, -3.6,  0.1}, {1.5, 2.8, 0.7}},
+		4 = {"Wheels",         80, {0,  0,   -1},   {2.2, 1.5, 0.4}},
+	},
+}
+
+@(private="file")
+SYMMETRIC :: Profile{lift_slope = 6, max_lift = 1.4, drag = 0.0085, lift_drag = 0.006}
+
+// A generic wing section.
 @(private="file") P :: Section{
 	lift_slope = 5.0, zero_lift_angle = -0.06, stall_angle = 15 * math.RAD_PER_DEG,
 	zero_lift_drag = 0.031, lift_drag = 0.0534,
@@ -25,7 +116,7 @@ readings_for :: proc(velocity: [3]f64) -> Readings {
 // Flat world, z is up.
 @(private="file")
 fly :: proc(state: ^State, controls: Controls, seconds: f64, wind: [3]f64 = 0) {
-	model := model_make(CESSNA_172)
+	model := model_make(TRAINER)
 	for _ in 0..<int(seconds / DT) {
 		environment := Environment{gravity = {0, 0, -9.80665}, air = standard_air(state.position.z)}
 		environment.air.velocity = wind
@@ -36,7 +127,7 @@ fly :: proc(state: ^State, controls: Controls, seconds: f64, wind: [3]f64 = 0) {
 // Without propeller, and therefore without its torque and slipstream, or trim to compensate them.
 @(private="file")
 glider :: proc() -> Model {
-	design := CESSNA_172
+	design := TRAINER
 	design.engine.propeller = {}
 	design.cruise_speed     = 0
 	return model_make(design)
@@ -155,17 +246,27 @@ standing_still_is_fine :: proc(t: ^testing.T) {
 
 @(test)
 weight_is_where_it_should_be :: proc(t: ^testing.T) {
-	model := model_make(CESSNA_172)
-	near(t, model.mass,        1111, 0.1,  "mass")
-	near(t, model.wing_area,   16.2, 0.1,  "wing area")
-	near(t, model.center.x,    0,    1e-9, "lateral center of mass")
-	// Published values for 1043 kg (Roskam).
-	near(t, model.inertia[0, 0], 1825, 450, "pitch inertia")
-	near(t, model.inertia[1, 1], 1285, 300, "roll inertia")
-	near(t, model.inertia[2, 2], 2667, 450, "yaw inertia")
+	model := model_make(TRAINER)
+	near(t, model.mass,      1100, 1e-9, "mass")
+	near(t, model.wing_area, 16.5, 1e-9, "wing area")
+	near(t, model.wing_span, 11,   1e-9, "wing span")
+	near(t, model.center.x,  0,    1e-9, "lateral center of mass")
 	identity := model.inertia * model.inverse_inertia
 	near(t, identity[1, 1], 1, 1e-9, "inertia times its inverse")
 	near(t, identity[1, 2], 0, 1e-9, "inertia times its inverse")
+}
+
+@(test)
+inertia_of_two_boxes :: proc(t: ^testing.T) {
+	// Two boxes of 12 kg, 2 m in front of and behind the center of mass.
+	design := Design{mass_count = 2}
+	design.masses[0] = {"Front", 12, {0,  3, 0}, {1, 2, 3}}
+	design.masses[1] = {"Back",  12, {0, -1, 0}, {1, 2, 3}}
+	model := model_make(design)
+	near(t, model.center.y, 1, 1e-9, "longitudinal center of mass")
+	near(t, model.inertia[0, 0], 2 * (4 + 9 + 12 * 4), 1e-9, "pitch inertia")
+	near(t, model.inertia[1, 1], 2 * (1 + 9),          1e-9, "roll inertia")
+	near(t, model.inertia[2, 2], 2 * (1 + 4 + 12 * 4), 1e-9, "yaw inertia")
 }
 
 @(test)
@@ -178,7 +279,7 @@ both_sides_are_the_same :: proc(t: ^testing.T) {
 	near(t, f.lift.x,   0, 1e-6, "lateral lift")
 }
 
-// ---- Performance compared to the Cessna 172S handbook. Only geometry and mass are inputs, so this validates the model.
+// ---- Flight of the whole aircraft
 
 @(private="file")
 level_state :: proc(model: ^Model, l: Level_Flight, airspeed: f64) -> (state: State, controls: Controls) {
@@ -202,35 +303,8 @@ pull :: proc(engine: Engine, airspeed, speed: f64) -> f64 {
 }
 
 @(test)
-performance_matches_the_handbook :: proc(t: ^testing.T) {
-	model  := model_make(CESSNA_172)
-	air    := standard_air(0)
-	weight := model.mass * GRAVITY
-
-	// The published stall speed is power-off. With power, the slipstream increases lift.
-	slowest, fastest: f64
-	quiet := glider()
-	for airspeed := 23.0; airspeed < 32; airspeed += 0.5 {
-		if _, ok := level_flight(&quiet, airspeed, air); ok {
-			slowest = airspeed
-			break
-		}
-	}
-	for airspeed := 58.0; airspeed < 75; airspeed += 1 {
-		l, ok := level_flight(&model, airspeed, air)
-		if !ok || l.throttle > 1 { break }
-		fastest = airspeed
-	}
-	near(t, slowest, 26.7, 1.5, "stall speed")       // 53 kt at 1157 kg
-	near(t, fastest, 64.8, 3,   "maximum speed")     // 126 kt
-
-	climb, _ := level_flight(&model, 38, air) // 74 kt
-	near(t, (pull(model.engine, 38, propeller_speed_for(model.engine, {0, 38, 0}, 1, air.density)) - pull(model.engine, 38, climb.propeller_speed)) * 38 / weight, 3.9, 0.8, "climb rate") // 730 ft/min
-}
-
-@(test)
 holds_its_height_without_help :: proc(t: ^testing.T) {
-	model := model_make(CESSNA_172)
+	model := model_make(TRAINER)
 	state, controls := level(t, &model, 55)
 	fly(&state, controls, 60)
 	near(t, state.position.z, 1000, 20, "altitude after one minute")
@@ -239,7 +313,7 @@ holds_its_height_without_help :: proc(t: ^testing.T) {
 
 @(test)
 returns_to_its_angle_after_a_pull :: proc(t: ^testing.T) {
-	model := model_make(CESSNA_172)
+	model := model_make(TRAINER)
 	state, controls := level(t, &model, 55)
 	before := readings(state, {}).angle_of_attack
 	pull := controls
@@ -252,7 +326,7 @@ returns_to_its_angle_after_a_pull :: proc(t: ^testing.T) {
 
 @(test)
 rolls_as_fast_as_a_small_plane :: proc(t: ^testing.T) {
-	model := model_make(CESSNA_172)
+	model := model_make(TRAINER)
 	state, controls := level(t, &model, 55)
 	controls.roll = 1
 	fly(&state, controls, 1)
@@ -262,7 +336,7 @@ rolls_as_fast_as_a_small_plane :: proc(t: ^testing.T) {
 
 @(test)
 pulling_all_the_way_stalls_it :: proc(t: ^testing.T) {
-	model := model_make(CESSNA_172)
+	model := model_make(TRAINER)
 	state, controls := level(t, &model, 32)
 	controls.pitch, controls.throttle = 1, 0
 	most: f64
@@ -276,7 +350,7 @@ pulling_all_the_way_stalls_it :: proc(t: ^testing.T) {
 
 @(test)
 banking_turns_the_plane :: proc(t: ^testing.T) {
-	model := model_make(CESSNA_172)
+	model := model_make(TRAINER)
 	state, controls := level(t, &model, 60)
 	banked := controls
 	banked.roll = 0.5
@@ -313,7 +387,7 @@ survives_any_stick_movement :: proc(t: ^testing.T) {
 
 @(test)
 stays_level :: proc(t: ^testing.T) {
-	model := model_make(CESSNA_172)
+	model := model_make(TRAINER)
 	state, controls := level(t, &model, 60)
 	testing.expectf(t, controls.throttle < 1, "throttle at 60 m/s: %.2f", controls.throttle)
 	fly(&state, controls, 10)
@@ -370,7 +444,7 @@ ground_makes_flying_easier :: proc(t: ^testing.T) {
 
 @(test)
 tail_flies_in_the_downwash :: proc(t: ^testing.T) {
-	model := model_make(CESSNA_172)
+	model := model_make(TRAINER)
 	state, controls := level(t, &model, 40)
 	environment := Environment{air = standard_air(1000)}
 	settle(&state, &model, controls, environment)
@@ -397,7 +471,7 @@ very_narrow_strips_are_stable :: proc(t: ^testing.T) {
 
 @(test)
 wake_sinks_and_curls_up :: proc(t: ^testing.T) {
-	model := model_make(CESSNA_172)
+	model := model_make(TRAINER)
 	state, controls := level(t, &model, 40)
 	environment := Environment{air = standard_air(1000)}
 	settle(&state, &model, controls, environment)
@@ -422,7 +496,7 @@ wake_sinks_and_curls_up :: proc(t: ^testing.T) {
 stall_spreads_from_the_root :: proc(t: ^testing.T) {
 	// Due to washout, the stall must progress continuously from root to tip, independently of the strip count.
 	for strips in ([]int{6, 12, 24}) {
-		design := CESSNA_172
+		design := TRAINER
 		design.wings[0].strips = strips
 		model := model_make(design)
 		state := State{velocity = {0, 32, 0}, orientation = linalg.quaternion_angle_axis_f64(19 * DEG, {1, 0, 0})}
@@ -438,7 +512,7 @@ stall_spreads_from_the_root :: proc(t: ^testing.T) {
 
 @(test)
 rudder_in_a_stall_drops_a_wing :: proc(t: ^testing.T) {
-	model := model_make(CESSNA_172)
+	model := model_make(TRAINER)
 	state, controls := level(t, &model, 32)
 	controls.pitch, controls.throttle = 1, 0
 	fly(&state, controls, 1)
@@ -454,8 +528,8 @@ RPM :: 60 / math.TAU
 
 @(test)
 propeller_turns_as_fast_as_it_should :: proc(t: ^testing.T) {
-	engine := CESSNA_172.engine
-	near(t, propeller_speed_for(engine, 0, 1, 1.225) * RPM, 2350, 80, "static speed at full power") // 2300 to 2400
+	engine := TRAINER.engine
+	near(t, propeller_speed_for(engine, 0, 1, 1.225) * RPM, 2350, 150, "static speed at full power")
 	near(t, propeller_speed_for(engine, 0, 0, 1.225) * RPM, 700, 100, "idle speed")
 	cruise := propeller_speed_for(engine, {0, 62, 0}, 1, 1.225)
 	near(t, cruise * RPM, 2700, 100, "speed at full power in cruise")
@@ -465,7 +539,7 @@ propeller_turns_as_fast_as_it_should :: proc(t: ^testing.T) {
 
 @(test)
 propeller_turns_the_plane_left :: proc(t: ^testing.T) {
-	model := model_make(CESSNA_172)
+	model := model_make(TRAINER)
 	environment := Environment{air = standard_air(0)}
 	state := State{velocity = {0, 30, 0}, orientation = linalg.quaternion_angle_axis_f64(10 * DEG, {1, 0, 0})}
 	idle, full := state, state
@@ -478,7 +552,7 @@ propeller_turns_the_plane_left :: proc(t: ^testing.T) {
 
 @(test)
 propeller_blows_over_the_tail :: proc(t: ^testing.T) {
-	model := model_make(CESSNA_172)
+	model := model_make(TRAINER)
 	environment := Environment{air = standard_air(0)}
 	elevator :: proc(model: ^Model, throttle: f64, environment: Environment) -> f64 {
 		state := State{velocity = {0, 5, 0}, orientation = 1}
@@ -504,7 +578,7 @@ drive :: proc(state: ^State, model: ^Model, controls: Controls, seconds: f64) {
 parked :: proc(model: ^Model) -> (state: State) {
 	state = {position = {0, 0, standing_height(model)}, orientation = 1}
 	settle(&state, model, {}, runway(state))
-	drive(&state, model, {brake = 1}, 2)
+	drive(&state, model, {parking_brake = true}, 2)
 	return
 }
 
@@ -516,18 +590,18 @@ heading :: proc(state: State) -> f64 {
 
 @(test)
 stands_on_its_wheels :: proc(t: ^testing.T) {
-	model := model_make(CESSNA_172)
+	model := model_make(TRAINER)
 	state := parked(&model)
 	before := state.position
-	drive(&state, &model, {brake = 1}, 10)
+	drive(&state, &model, {parking_brake = true}, 10)
 	testing.expectf(t, linalg.distance(state.position, before) < 0.15, "displacement with brakes applied: %.2f m", linalg.distance(state.position, before))
-	near(t, forces(state, &model, {brake = 1}, runway(state)).ground.z / (model.mass * GRAVITY), 1, 0.02, "load on the wheels")
+	near(t, forces(state, &model, {parking_brake = true}, runway(state)).ground.z / (model.mass * GRAVITY), 1, 0.02, "load on the wheels")
 	testing.expect(t, !touches_ground(state, &model, runway(state).ground), "ground contact other than the wheels")
 }
 
 @(test)
 takes_off_from_a_runway :: proc(t: ^testing.T) {
-	model := model_make(CESSNA_172)
+	model := model_make(TRAINER)
 	state := parked(&model)
 	start := state.position.y
 	for _ in 0..<int(60 / DT) {
@@ -540,14 +614,14 @@ takes_off_from_a_runway :: proc(t: ^testing.T) {
 		if state.position.z > standing_height(&model) + 1 { break }
 	}
 	testing.expectf(t, state.position.z > 2, "no takeoff")
-	// The published ground roll is 293 m, with 10 degrees of flaps. This also includes the climb to 1 m.
+	// Including the climb to 1 m.
 	near(t, state.position.y - start, 380, 100, "takeoff distance")
 	testing.expect(t, abs(state.position.x) < 30, "lateral deviation from the runway")
 }
 
 @(test)
 nose_stays_down_until_it_rolls :: proc(t: ^testing.T) {
-	model := model_make(CESSNA_172)
+	model := model_make(TRAINER)
 	state := parked(&model)
 	for _ in 0..<int(20 / DT) {
 		controls := Controls{throttle = 1, pitch = 1, yaw = clamp(-6 * heading(state), -1, 1)}
@@ -560,15 +634,15 @@ nose_stays_down_until_it_rolls :: proc(t: ^testing.T) {
 
 @(test)
 brakes_and_steers :: proc(t: ^testing.T) {
-	model := model_make(CESSNA_172)
+	model := model_make(TRAINER)
 	state := parked(&model)
 	state.velocity.y = 25
 	start := state.position.y
 	for _ in 0..<int(30 / DT) {
 		if state.velocity.y < 0.5 { break }
-		step(&state, &model, {brake = 1, yaw = clamp(-6 * heading(state), -1, 1)}, runway(state), DT)
+		step(&state, &model, {parking_brake = true, yaw = clamp(-6 * heading(state), -1, 1)}, runway(state), DT)
 	}
-	near(t, state.position.y - start, 140, 40, "braking distance") // 175 m in the handbook for the full landing ground roll
+	near(t, state.position.y - start, 140, 40, "braking distance")
 
 	state = parked(&model)
 	state.velocity.y = 4
@@ -577,8 +651,72 @@ brakes_and_steers :: proc(t: ^testing.T) {
 }
 
 @(test)
+steers_with_the_brakes :: proc(t: ^testing.T) {
+	design := TRAINER
+	design.wheels[1].steering, design.wheels[1].caster = 0, 30 * DEG
+	model := model_make(design)
+	nose  := wheel_index(&design, "Nose wheel", 0)
+	turn :: proc(model: ^Model, controls: Controls) -> State {
+		state := parked(model)
+		state.velocity.y = 4
+		drive(&state, model, controls, 2)
+		return state
+	}
+	straight, left, right := turn(&model, {}), turn(&model, {brake_left = 1}), turn(&model, {brake_right = 1})
+	near(t, heading(straight) / DEG, 0, 3, "heading change without brakes")
+	testing.expectf(t, heading(right) > 20 * DEG, "heading change: %.0f degrees, expected a right turn", heading(right) / DEG)
+	near(t, heading(left) - heading(straight), heading(straight) - heading(right), 1 * DEG, "the other side")
+
+	// The wheel follows the turn by itself, up to its stop.
+	state := parked(&model)
+	state.velocity.y = 4
+	drive(&state, &model, {brake_right = 1}, 1)
+	testing.expectf(t, state.wheels[nose].angle > 5 * DEG && state.wheels[nose].angle <= 30 * DEG + 1e-9, "angle of the nose wheel: %.0f degrees", state.wheels[nose].angle / DEG)
+
+	// It doesn't wobble when fast, and straightens after a landing at an angle.
+	state = parked(&model)
+	state.velocity.y = 25
+	state.wheels[nose].angle = 20 * DEG
+	drive(&state, &model, {parking_brake = true}, 2)
+	near(t, state.wheels[nose].angle / DEG, 0, 1, "angle of the nose wheel")
+	near(t, heading(state) / DEG, 0, 3, "heading")
+}
+
+@(test)
+wheels_roll_without_slipping :: proc(t: ^testing.T) {
+	model := model_make(TRAINER)
+	state := parked(&model)
+	state.velocity.y = 10
+	start, turned := state.position.y, state.wheels[0].turned
+	drive(&state, &model, {}, 2)
+	near(t, (state.wheels[0].turned - turned) * model.wheels[0].radius, state.position.y - start, 0.1, "distance that the wheel rolled")
+	// In the air they stop, at once with the brakes.
+	state.position.z += 50
+	step(&state, &model, {parking_brake = true}, {gravity = {0, 0, -GRAVITY}, air = standard_air(0)}, DT)
+	for _ in 0..<int(1 / DT) { step(&state, &model, {parking_brake = true}, {gravity = {0, 0, -GRAVITY}, air = standard_air(0)}, DT) }
+	near(t, state.wheels[0].speed, 0, 1, "speed of the wheel")
+}
+
+@(test)
+nose_dives_little_when_braking :: proc(t: ^testing.T) {
+	pitch :: proc(state: State) -> f64 { return math.asin(linalg.quaternion256_mul_vector3(state.orientation, [3]f64{0, 1, 0}).z) / DEG }
+	model := model_make(TRAINER)
+	state := parked(&model)
+	level := pitch(state)
+	state.velocity.y = 20
+	lowest, last: f64
+	for _ in 0..<int(12 / DT) {
+		step(&state, &model, {parking_brake = true}, runway(state), DT)
+		last   = pitch(state) - level
+		lowest = min(lowest, last)
+	}
+	testing.expectf(t, lowest < -0.3 && lowest > -2.5, "the nose dives by %.1f degrees", -lowest)
+	near(t, last, 0, 0.2, "pitch after stopping")
+}
+
+@(test)
 survives_a_hard_landing :: proc(t: ^testing.T) {
-	model := model_make(CESSNA_172)
+	model := model_make(TRAINER)
 	state := parked(&model)
 	state.position.z += 0.2
 	state.velocity    = {0, 28, -2}
@@ -595,7 +733,7 @@ survives_a_hard_landing :: proc(t: ^testing.T) {
 
 @(test)
 flaps_help_to_fly_slowly :: proc(t: ^testing.T) {
-	model := glider() // power-off, as in the handbook
+	model := glider()
 	slowest :: proc(model: ^Model, flaps: f64) -> f64 {
 		// In small steps, as the solver may not converge close to the stall.
 		for airspeed := 24.0; airspeed < 32; airspeed += 0.05 {
@@ -604,10 +742,9 @@ flaps_help_to_fly_slowly :: proc(t: ^testing.T) {
 		return 0
 	}
 	clean, full := slowest(&model, 0), slowest(&model, 1)
-	// Published: 48 and 53 kt. The simulated flap effect is about 1 m/s too low.
-	near(t, full / clean, 48.0 / 53.0, 0.055, "ratio of the stall speeds with and without flaps")
+	near(t, full / clean, 0.93, 0.04, "ratio of the stall speeds with and without flaps")
 
-	tuned := model_make(CESSNA_172)
+	tuned := model_make(TRAINER)
 	a, _ := level_flight(&tuned, 33, standard_air(0))
 	b, _ := level_flight(&tuned, 33, standard_air(0), 1)
 	testing.expect(t, b.angle < a.angle - 3 * DEG, "flaps cause a nose-down moment")
@@ -616,7 +753,7 @@ flaps_help_to_fly_slowly :: proc(t: ^testing.T) {
 
 @(test)
 surfaces_take_time_to_move :: proc(t: ^testing.T) {
-	model := model_make(CESSNA_172)
+	model := model_make(TRAINER)
 	state, controls := level(t, &model, 60)
 	controls.flaps, controls.roll = 1, 1
 	fly(&state, controls, 0.1)
@@ -636,7 +773,7 @@ rolls_away_from_side_wind :: proc(t: ^testing.T) {
 		settle(&sideways, &model, {}, environment)
 		return forces(sideways, &model, {}, environment).torque.y - forces(straight, &model, {}, environment).torque.y
 	}
-	high := CESSNA_172
+	high := TRAINER
 	low  := high
 	low.wings[0].position.z = -0.6
 	testing.expect(t, roll(high) < 0, "dihedral effect: rolls away from the sideslip")
@@ -645,7 +782,7 @@ rolls_away_from_side_wind :: proc(t: ^testing.T) {
 
 @(test)
 lands_with_flaps :: proc(t: ^testing.T) {
-	model := model_make(CESSNA_172)
+	model := model_make(TRAINER)
 	l, ok := level_flight(&model, 32, standard_air(0), 1)
 	testing.expect(t, ok, "level flight with full flaps has a solution")
 	state, controls := level_state(&model, l, 32)
@@ -665,7 +802,7 @@ lands_with_flaps :: proc(t: ^testing.T) {
 		controls.throttle = clamp(0.3 + 0.15 * (32 - state.velocity.y), 0, 1) if above > 4 && touched == 0 else 0
 		controls.roll     = clamp(2 * right.z, -1, 1)
 		controls.yaw      = clamp(-4 * heading(state), -1, 1)
-		if touched > 0 { controls.pitch, controls.brake = 0.1, 1 }
+		if touched > 0 { controls.pitch, controls.parking_brake = 0.1, true }
 		step(&state, &model, controls, runway(state), DT)
 		if !testing.expect(t, !touches_ground(state, &model, runway(state).ground), "ground contact other than the wheels") { return }
 		if touched == 0 && forces(state, &model, controls, runway(state)).ground.z > 0 {
@@ -674,12 +811,12 @@ lands_with_flaps :: proc(t: ^testing.T) {
 		if touched > 0 && state.velocity.y < 0.5 { stopped = state.position.y - start; break }
 	}
 	testing.expectf(t, touched > 0 && sink < 1.5, "touchdown sink rate: %.1f m/s", sink)
-	near(t, stopped, 175, 60, "landing ground roll") // 175 m in the handbook
+	near(t, stopped, 175, 60, "landing ground roll")
 }
 
 @(test)
 test_wind_and_airspeed :: proc(t: ^testing.T) {
-	model := model_make(CESSNA_172)
+	model := model_make(TRAINER)
 	state := state_make({0, 0, 1000}, 1, 50) // ground speed of 50 m/s, northbound
 	for wind in ([]f64{-10, 0, 15}) {
 		r := readings(state, {velocity = {0, wind, 0}, density = 1.1})
@@ -698,7 +835,7 @@ test_wind_and_airspeed :: proc(t: ^testing.T) {
 // Parked in wind from any direction, including tailwind.
 @(test)
 test_parked_in_the_wind :: proc(t: ^testing.T) {
-	model := model_make(CESSNA_172)
+	model := model_make(TRAINER)
 	for speed in ([]f64{1, 5, 10}) {
 		for degrees := 0.0; degrees < 360; degrees += 15 {
 			sin, cos := math.sincos(math.to_radians(degrees))
@@ -706,14 +843,82 @@ test_parked_in_the_wind :: proc(t: ^testing.T) {
 			state := State{position = {0, 0, standing_height(&model)}, orientation = 1}
 			environment := runway(state)
 			environment.air.velocity = wind
-			settle(&state, &model, {brake = 1}, environment)
+			settle(&state, &model, {parking_brake = true}, environment)
 			fastest: f64
 			for _ in 0..<int(2 / DT) {
 				environment.ground.height = state.position.z
-				step(&state, &model, {brake = 1}, environment, DT)
+				step(&state, &model, {parking_brake = true}, environment, DT)
 				fastest = max(fastest, linalg.length(state.velocity))
 			}
 			testing.expectf(t, linalg.length(state.velocity) < 0.1 && fastest < 0.5, "wind of %v m/s at %v degrees: displacement of %v m/s", speed, degrees, fastest)
 		}
 	}
+}
+
+// A V-tail replaces elevator and rudder, and twin fins both turn to the same side.
+@(test)
+surfaces_follow_several_inputs :: proc(t: ^testing.T) {
+	torque :: proc(model: ^Model, controls: Controls) -> [3]f64 {
+		environment := Environment{gravity = {0, 0, -GRAVITY}, air = standard_air(0)}
+		state := state_make(0, 1, 50)
+		settle(&state, model, controls, environment)
+		return forces(state, model, controls, environment).torque
+	}
+	design := TRAINER
+	design.engine = {} // has asymmetric effects
+	design.cruise_speed = 0
+	design.wing_count = 2
+	tail := &design.wings[1]
+	tail.dihedral = 40 * DEG
+	tail.surfaces = {0 = {name = "ruddervator", inputs = {pitch = 1, yaw = 1}, from = 0, to = 1, chord = 0.4, up = 20 * DEG, down = 20 * DEG}}
+	model := new(Model, context.temp_allocator)
+	model^ = model_make(design)
+	none, up, right := torque(model, {}), torque(model, {pitch = 0.5}), torque(model, {yaw = 0.5})
+	testing.expect(t, up.x - none.x > 500, "nose up")
+	near(t, up.z, none.z, 1, "no yaw from pitch")
+	testing.expect(t, right.z - none.z < -500, "nose right")
+	near(t, right.x, none.x, 0.2 * (up.x - none.x), "little pitch from yaw")
+
+	rudder := Control_Surface{name = "rudder", inputs = {yaw = 1}, up = 1, down = 1}
+	testing.expect_value(t, surface_angle(rudder, 1, {yaw = 0.5}), 0.5)
+	testing.expect_value(t, surface_angle(rudder, -1, {yaw = 0.5}), -0.5) // its lift direction is mirrored
+}
+
+@(test)
+the_engine_starts_and_stops :: proc(t: ^testing.T) {
+	design := TRAINER
+	design.engine.idle_speed = 700 / RPM
+	model := model_make(design)
+	state := state_make({0, 0, standing_height(&model)}, 1, 0)
+	state.engine_stopped = true
+	off := Controls{parking_brake = true, engine_off = true}
+	settle(&state, &model, off, runway(state))
+	run :: proc(state: ^State, model: ^Model, controls: Controls, seconds: f64) { for _ in 0..<int(seconds / DT) { step(state, model, controls, runway(state^), DT) } }
+	run(&state, &model, off, 1)
+	testing.expect_value(t, state.propeller_speed, 0)
+
+	off.starter = true
+	run(&state, &model, off, 3) // without fuel, it only turns
+	testing.expect(t, state.engine_stopped && state.propeller_speed * RPM > 100 && state.propeller_speed * RPM < 250, "the starter turns the engine")
+	on := Controls{parking_brake = true, starter = true}
+	run(&state, &model, on, 1)
+	testing.expect(t, !state.engine_stopped, "the engine starts")
+	on.starter = false
+	run(&state, &model, on, 4)
+	near(t, state.propeller_speed * RPM, 700, 40, "regulated idle speed")
+
+	off.starter = false
+	run(&state, &model, off, 6)
+	testing.expect_value(t, state.propeller_speed, 0)
+}
+
+@(test)
+flaps_stop_without_power :: proc(t: ^testing.T) {
+	model := model_make(TRAINER)
+	state := state_make({0, 0, standing_height(&model)}, 1, 0)
+	for _ in 0..<60 { step(&state, &model, {parking_brake = true, flaps = 1}, runway(state), DT) }
+	reached := state.surfaces.flaps
+	testing.expect(t, reached > 0 && reached < 1, "the flaps move")
+	for _ in 0..<60 { step(&state, &model, {parking_brake = true, flaps = 1, flaps_stopped = true}, runway(state), DT) }
+	testing.expect_value(t, state.surfaces.flaps, reached)
 }

@@ -100,9 +100,9 @@ shadows_create :: proc(s: ^Shadow_Maps, device: ^gpu.Device) -> gpu.Error {
 		color_formats = {.RG32_Float},
 	}) or_return
 	s.plane_pipeline = gpu.pipeline_create(device, {
-		shader         = #load("build/shaders/plane.spv", []u32),
-		vertex_entry   = "depth_vertex",
-		fragment_entry = "depth_fragment",
+		shader         = #load("build/shaders/model.spv", []u32),
+		vertex_entry   = "aircraft_depth_vertex",
+		fragment_entry = "aircraft_depth_fragment",
 		depth_format   = .D32_Float,
 		depth_compare  = .Greater,
 		depth_write    = true,
@@ -120,10 +120,10 @@ shadows_create :: proc(s: ^Shadow_Maps, device: ^gpu.Device) -> gpu.Error {
 	return nil
 }
 
-// Call before any pass that samples the shadows. `plane` has a camera-relative position. Returns the GPU address of a `Shadows`.
+// Call before any pass that samples the shadows. `at` is the camera-relative pose of `plane`, which can be nil. Returns the GPU address of a `Shadows`.
 shadows_draw :: proc(
 	s: ^Shadow_Maps, ground: ^Ground, frame: gpu.Frame, camera: Camera,
-	sun: [3]f64, plane: Plane_Constants, plane_mesh: ^Plane_Mesh, graphics: Graphics,
+	sun: [3]f64, plane: ^Aircraft_Model, at: Pose, graphics: Graphics,
 ) -> gpu.Address {
 	cmd     := frame.cmd
 	buffer  := s.buffers[frame.index]
@@ -181,23 +181,22 @@ shadows_draw :: proc(
 
 	right   := linalg.normalize(linalg.cross(sun, [3]f64{0, 0, 1} if abs(sun.z) < 0.9 else {1, 0, 0}))
 	upward  := linalg.cross(right, sun)
-	radius: f32
-	for v in plane_mesh.vertices[:plane_mesh.count] { radius = max(radius, linalg.dot(v.position, v.position)) }
-	radius = math.sqrt(radius) + 0.1
-	sh.plane_center = plane.position
+	radius  := (plane.radius if plane != nil else 0) + 0.1
+	center  := vec3_f32(at.position)
+	sh.plane_center = center
 	sh.plane_right  = vec3_f32(right)
 	sh.plane_up     = vec3_f32(upward)
 	sh.plane_radius = radius
 	sh.plane_map    = gpu.texture_index(s.device, s.plane)
 
 	sh.show_terrain = b32(graphics.terrain_shadows)
-	sh.show_plane   = b32(graphics.plane_shadows)
+	sh.show_plane   = b32(graphics.plane_shadows && plane != nil)
 
 	for level, i in s.levels {
 		level := s.unfinished if i == s.next && !everything else level
 		data.views[i] = view_from(s.axes.east, s.axes.north, s.axes.up, 0, level.size / 2, LOWEST, HIGHEST)
 	}
-	data.views[SHADOW_LEVELS] = view_from(right, upward, sun, plane.position, f64(radius), -f64(radius), f64(radius))
+	data.views[SHADOW_LEVELS] = view_from(right, upward, sun, center, f64(radius), -f64(radius), f64(radius))
 	copy(gpu.buffer_bytes(s.device, buffer), mem.ptr_to_bytes(&data))
 
 	view :: proc(address: gpu.Address, i: int) -> gpu.Address {
@@ -232,12 +231,10 @@ shadows_draw :: proc(
 		s.has_heights = true
 	}
 
-	constants := plane
-	constants.frame = view(address, SHADOW_LEVELS)
+	if plane == nil { return address }
 	gpu.cmd_begin_rendering(cmd, PLANE_SHADOW_PIXELS, {}, gpu.Depth_Target{texture = s.plane, load_op = .Clear})
 	gpu.cmd_set_pipeline(cmd, s.plane_pipeline)
-	gpu.cmd_push_constants(cmd, &constants)
-	gpu.cmd_draw(cmd, plane_mesh.count)
+	aircraft_model_draw(plane, s.device, cmd, view(address, SHADOW_LEVELS), at)
 	gpu.cmd_end_rendering(cmd)
 	return address
 }

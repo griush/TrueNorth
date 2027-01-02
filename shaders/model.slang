@@ -8,6 +8,7 @@ import atmosphere;
 import screen;
 import trees;
 import normals;
+import lamps;
 
 // 16-bit normalized attributes in pairs: x and y, z and `open`, the normal, and uv. Unpacked manually, as 16-bit shader types are not supported on all
 // GPUs.
@@ -24,15 +25,18 @@ struct Model_Constants {
 	float3           low, size;
 	float2           uv_low, uv_size;
 	uint             color, normal;
-	float            cut;
+	float            cut;    // or negative for a lamp that shines with the color of its tint
 	Tree            *trees; // see `tree_vertex`
 	Tree_Light      *lights;
 	uint             surface;
 	uint             orm;         // see `orm_at`
 	uint             average_orm; // 8 bits each
+	uint             tint;        // sRGB, 8 bits each, multiplies the color texture, if there is one
 
 	float3 average() { return float3(average_orm & 255, average_orm >> 8 & 255, average_orm >> 16 & 255) / 255; }
 };
+static const uint NO_TEXTURE = 0xFFFFFFFF;
+static const float LAMP_LUMINANCE = 6000; // cd/m², of indicators that are readable in sunlight
 static const uint FOLIAGE = 1; // as in pack.odin
 
 [[vk::push_constant]] ConstantBuffer<Model_Constants> constants;
@@ -59,10 +63,16 @@ Varyings vertex_main(uint index : SV_VulkanVertexID) {
 	return output;
 }
 
-[shader("fragment")]
-float4 fragment_main(Varyings input) : SV_Target {
+float4 color_at(float2 uv) {
+	float4 c = float4(constants.tint & 255, constants.tint >> 8 & 255, constants.tint >> 16 & 255, constants.tint >> 24) / 255;
+	c.rgb = select(c.rgb <= 0.04045, c.rgb / 12.92, pow((c.rgb + 0.055) / 1.055, 2.4));
+	return constants.color != NO_TEXTURE ? c * sample_texture(constants.color, Sampler.Sharp_Repeat, uv) : c;
+}
+
+float4 model_light(Varyings input) {
 	Frame_Constants *f = constants.frame;
-	float4 color = sample_texture(constants.color, Sampler.Sharp_Repeat, input.uv);
+	float4 color = color_at(input.uv);
+	if (constants.cut < 0) return stored(f, through_air(air_until(f, input.relative), float4(color.rgb * LAMP_LUMINANCE * CANDELA, 1)));
 	bool leaves = constants.surface == FOLIAGE;
 	if (constants.cut > 0) {
 		// Alpha test with an edge width of one pixel and dithering, resolved by TAA.
@@ -81,21 +91,45 @@ float4 fragment_main(Varyings input) : SV_Target {
 	return stored(f, tree_light(f, light, surface, input.relative, input.open));
 }
 
+[shader("fragment")]
+float4 fragment_main(Varyings input) : SV_Target { return model_light(input); }
+
+// The offset of -2 marks the aircraft, see `surface_light`.
+[shader("fragment")]
+float4 aircraft_fragment(Varyings input) : SV_Target { return model_light(input) - float4(0, 0, 0, 2); }
+
+// Depth only, for the shadow of the aircraft.
+[shader("vertex")]
+float4 aircraft_depth_vertex(uint index : SV_VulkanVertexID) : SV_Position { return vertex_main(index).position; }
+
+[shader("fragment")]
+void aircraft_depth_fragment() {}
+
+static const float INSIDE = 0.15; // the part of the sky that the rear side of glass reflects. It usually faces a dark cabin or room.
+
 // Thin glass: the texture is the tint, and its alpha the opacity. Reflections are added on top, and hide the background according to Fresnel.
 [shader("fragment")]
 float4 glass_fragment(Varyings input) : SV_Target {
 	Frame_Constants *f = constants.frame;
-	float4 color  = sample_texture(constants.color, Sampler.Sharp_Repeat, input.uv);
+	float4 color  = color_at(input.uv);
 	float3 normal = normalize(input.normal);
 	if (constants.normal != 0xFFFFFFFF) normal = bumpy(normal, sample_texture(constants.normal, Sampler.Sharp_Repeat, input.uv).xy * 2 - 1, input.relative, input.uv);
 	float  facing = -dot(normal, normalize(input.relative));
-	if (facing < 0) { normal = -normal; facing = -facing; } // the rear side is visible too
+	float  open   = input.open;
+	if (facing < 0) { normal = -normal; facing = -facing; open *= INSIDE; } // the rear side is visible too
 
-	Surface mirror  = { 0, normal, max(orm_at(constants.orm, constants.average(), input.uv).y, 0.05), 1, 0, 1 };
-	float4  light   = surface_light(f, color.rgb, input.relative, normal) * color.a + surface_light(f, mirror, input.relative);
+	Surface mirror  = { 0, normal, max(orm_at(constants.orm, constants.average(), input.uv).y, 0.05), 1, 0, open };
+	float4  light   = surface_light(f, color.rgb, input.relative, normal) * color.a * input.open + surface_light(f, mirror, input.relative);
 	float   opacity = lerp(color.a, 1, 0.04 + 0.96 * pow(1 - saturate(facing), 5));
 	light.rgb /= opacity;
 	return float4(stored(f, through_air(air_until(f, input.relative), light)).rgb, opacity);
+}
+
+// One of many copies of a fast part, whose opacity is the alpha of the tint. Rear sides are skipped, as they would count twice.
+[shader("fragment")]
+float4 blurred_fragment(Varyings input) : SV_Target {
+	if (dot(input.normal, input.relative) > 0) discard;
+	return float4(model_light(input).rgb, float(constants.tint >> 24) / 255);
 }
 
 // The same for instanced trees from the lists generated by forest.slang.

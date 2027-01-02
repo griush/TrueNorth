@@ -5,21 +5,24 @@ import "astronomy"
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
+import "core:os"
 import "core:slice"
 import "core:strings"
 import "earth"
+import "electrical"
 import "flight"
 import "forge:debug_draw"
 import "forge:debug_ui"
 import "forge:gpu"
 import "forge:input"
+import "forge:platform"
 import "pack"
 import "terrain"
 import mu "vendor:microui"
 
 // All debug panels, ordered by function key. main.odin toggles them.
 
-// ---- Flight, F1
+// ---- Aircraft, F1
 
 // Aviation units, for display only. All other code uses SI units.
 KNOTS :: 3600.0 / 1852.0 // per m/s
@@ -39,6 +42,7 @@ Force :: enum { Lift, Drag, Thrust, Weight, Ground }
 Force_View :: struct {
 	visible: bool,
 	strips:  bool,
+	design:  bool, // geometry and masses
 	wake:    bool,
 	air:     bool, // induced velocity at the tail
 	size:    f64, // m, length of the arrow that represents the weight. The others use the same scale.
@@ -77,6 +81,73 @@ draw_forces :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation
 			debug_draw.arrow(lines, position, flight.to_world(plane, s.lift + s.drag) / strip.area * meters_per_pascal, color)
 		}
 	}
+}
+
+// The design as the flight model sees it, to compare it with the exterior. What is inside of that is faint.
+draw_design :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation, plane: flight.State) {
+	if !view.design { return }
+	WING    :: [3]f32{0.1, 0.8, 0.2}
+	SURFACE :: [3]f32{1, 0.35, 0.03}
+	BODY    :: [3]f32{0.1, 0.45, 1}
+	WHEEL   :: [3]f32{1, 0.9, 0.1}
+	MASS    :: [3]f32{1, 0.1, 0.6}
+	d := &sim.design
+	origin := plane.position - flight.to_world(plane, sim.model.center)
+	world :: proc(plane: flight.State, origin, at: [3]f64) -> [3]f64 { return origin + flight.to_world(plane, at) }
+
+	for wing in d.wings[:d.wing_count] {
+		for side in ([2]f64{1, -1}) {
+			if side < 0 && !wing.mirrored { continue }
+			// `t` is from the root to the tip, and `back` from the leading to the trailing edge.
+			on_wing :: proc(wing: flight.Wing, side, t, back: f64) -> [3]f64 {
+				return flight.wing_point(wing, t, side) + flight.wing_axes(wing, t, side).forward * math.lerp(wing.root_chord, wing.tip_chord, t) * (0.25 - back)
+			}
+			patch :: proc(wing: flight.Wing, side, from, to, front: f64) -> [4][3]f64 {
+				return {on_wing(wing, side, from, front), on_wing(wing, side, to, front), on_wing(wing, side, to, 1), on_wing(wing, side, from, 1)}
+			}
+			corners := patch(wing, side, 0, 1, 0)
+			for &c in corners { c = world(plane, origin, c) }
+			debug_draw.quad(lines, corners, WING)
+			for s in wing.surfaces {
+				if s.name == "" { continue }
+				corners = patch(wing, side, s.from, s.to, 1 - s.chord)
+				for &c in corners { c = world(plane, origin, c) }
+				debug_draw.quad(lines, corners, SURFACE)
+			}
+		}
+	}
+
+	POINTS :: 24
+	before: [POINTS][3]f64
+	for s, i in d.body.sections[:d.body.section_count] {
+		outline: [POINTS][3]f64
+		for &p, j in outline {
+			sin, cos := math.sincos(f64(j) * math.TAU / POINTS)
+			x := math.sign(cos) * math.pow(abs(cos), 2 / s.roundness)
+			z := math.sign(sin) * math.pow(abs(sin), 2 / s.roundness)
+			p  = world(plane, origin, {x * s.width / 2, s.y, (s.top + s.bottom) / 2 + z * (s.top - s.bottom) / 2})
+		}
+		for p, j in outline {
+			debug_draw.line(lines, p, outline[(j + 1) % POINTS], BODY)
+			if i > 0 && j % (POINTS / 4) == 0 { debug_draw.line(lines, before[j], p, BODY) }
+		}
+		before = outline
+	}
+
+	up, forward := flight.to_world(plane, {0, 0, 1}), flight.to_world(plane, {0, 1, 0})
+	for w in d.wheels[:d.wheel_count] {
+		for side in ([2]f64{1, -1}) {
+			if side < 0 && !w.mirrored { continue }
+			at := world(plane, origin, w.position * {side, 1, 1})
+			debug_draw.circle(lines, at, forward * w.radius, up * w.radius, WHEEL)
+			debug_draw.line(lines, at, at + up * w.travel, WHEEL) // suspension travel
+		}
+	}
+	if p := d.engine.propeller; p.blades > 0 {
+		debug_draw.circle(lines, world(plane, origin, d.engine.position), flight.to_world(plane, {p.radius, 0, 0}), up * p.radius, WHEEL)
+	}
+	for m in d.masses[:d.mass_count] { debug_draw.box(lines, world(plane, origin, m.position), m.size, plane.orientation, MASS) }
+	debug_draw.point(lines, plane.position, {1, 1, 1})
 }
 
 /*
@@ -135,64 +206,143 @@ draw_air :: proc(lines: ^debug_draw.State, view: Force_View, sim: ^Simulation, g
 	}
 }
 
-// Origin of the design frame in the world. The simulation integrates the center of mass.
-plane_origin :: proc(model: flight.Model, plane: flight.State) -> [3]f64 {
-	return plane.position - flight.to_world(plane, model.center)
+// In the middle of the screen, without any controls.
+loading_window :: proc(ui: ^debug_ui.State, window: ^platform.Window) {
+	SIZE :: [2]i32{160, 44}
+	ctx  := &ui.ctx
+	from := (linalg.array_cast(window.size, i32) / i32(ui.scale) - SIZE) / 2
+	if mu.window(ctx, "Loading", {from.x, from.y, SIZE.x, SIZE.y}, {.NO_TITLE, .NO_CLOSE, .NO_RESIZE, .NO_SCROLL, .NO_INTERACT}) {
+		mu.get_current_container(ctx).rect = {from.x, from.y, SIZE.x, SIZE.y} // after a resize of the screen
+		mu.layout_row(ctx, {-1}, -1)
+		mu.draw_control_text(ctx, "Loading...", mu.layout_next(ctx), .TEXT, {.ALIGN_CENTER})
+	}
+}
+
+// Installed aircraft, and the telemetry and design of the current one.
+aircraft_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view: ^Force_View, installed: ^Installed_Aircraft) {
+	ctx := &ui.ctx
+	// Scope-deferred: the window ends with this block.
+	if mu.window(ctx, "Aircraft", {20, 20, 340, 730}, {.NO_CLOSE}) {
+		mu.layout_row(ctx, {-1})
+		if .ACTIVE in mu.header(ctx, "Installed", {.EXPANDED}) {
+			switch {
+			case installed.folder == "":
+				mu.text(ctx, "There is no data directory, see the log")
+			case len(installed.list) == 0:
+				mu.label(ctx, "No aircraft found in")
+				mu.text(ctx, installed.folder)
+			case:
+				for &entry, i in installed.list {
+					mu.label(ctx, entry.name if entry.name == entry.id else fmt.tprintf("%s (%s)", entry.name, entry.id))
+					if entry.error != "" { mu.text(ctx, entry.error) }
+					mu.push_id(ctx, entry.id)
+					for &variant, v in entry.variants {
+						m := installed.model
+						shown := m != nil && m.id == entry.id && m.variant == variant.id
+						mu.push_id(ctx, variant.id)
+						if .SUBMIT in mu.button(ctx, fmt.tprintf("%s (selected, reload)", variant.name) if shown else variant.name) { installed.wanted = {i, v, true} }
+						mu.pop_id(ctx)
+					}
+					mu.pop_id(ctx)
+				}
+				if installed.error != "" { mu.text(ctx, installed.error) }
+				mu.text(ctx, "Without an airframe and masses, an aircraft is only parked at the start position (R). Select it again after editing its files.")
+			}
+		}
+		if installed.model != nil && len(installed.model.circuit.buses) > 0 { electrical_section(ui, installed.model) }
+		if sim.has_aircraft { flight_sections(ui, sim, ground, view) }
+	}
+}
+
+@(private="file")
+electrical_section :: proc(ui: ^debug_ui.State, plane: ^Aircraft_Model) {
+	if .ACTIVE not_in mu.header(&ui.ctx, "Electrical", {.EXPANDED}) { return }
+	c, state := plane.circuit, plane.power
+	for bus, i in c.buses { debug_ui.value(ui, fmt.tprintf("Bus %s", bus), "%.1f V, %.2f A", state.buses[i].volts, state.buses[i].amps) }
+	for source, i in c.sources {
+		KINDS := [electrical.Source_Kind]string{.Constant = "Source", .Battery = "Battery", .Alternator = "Alternator"}
+		charge := fmt.tprintf(", %.1f %%", state.charges[i] * 100) if source.kind == .Battery else ""
+		debug_ui.value(ui, fmt.tprintf("%s %s", KINDS[source.kind], source.name), "%s%s", supply_text(state.sources[i]), charge)
+	}
+	for link, i in c.links { debug_ui.value(ui, fmt.tprintf("Link %s", link.name), "%.2f A", state.links[i]) }
+	for contact, i in c.switches {
+		s := state.switches[i]
+		debug_ui.value(ui, fmt.tprintf("Switch %s", contact.name), "%s, %.2f A", "tripped" if s.tripped else "closed" if s.closed else "open", s.amps)
+	}
+	for load, i in c.loads { debug_ui.value(ui, fmt.tprintf("Load %s", load.name), "%s", supply_text(state.loads[i])) }
+
+	supply_text :: proc(s: electrical.Supply) -> string { return fmt.tprintf("%.1f V, %.2f A", s.volts, s.amps) if s.volts > 0 else "off" }
+}
+
+@(private="file")
+brakes_text :: proc(c: flight.Controls) -> string {
+	if c.parking_brake { return "parking" }
+	return fmt.tprintf("left %.0f %%, right %.0f %%", c.brake_left * 100, c.brake_right * 100) if c.brake_left > 0 || c.brake_right > 0 else "off"
 }
 
 // Flight telemetry and live editing of the flight model. Sliders accept drag, or shift + click for text input.
-flight_panel :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view: ^Force_View) {
+@(private="file")
+flight_sections :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, view: ^Force_View) {
 	ctx := &ui.ctx
 	f := flight.forces(sim.current, &sim.model, sim.current.surfaces, environment_at(sim, sim.current, ground))
 	weight := sim.model.mass * flight.GRAVITY
 
-	// Scope-deferred: the window ends with this block.
-	if mu.window(ctx, "Flight", {20, 20, 340, 730}, {.NO_CLOSE}) {
-		mu.layout_row(ctx, {-1})
-		mu.checkbox(ctx, "Freeze aircraft", &sim.stopped) // allows inspection with the free camera (C)
-
-		if .ACTIVE in mu.header(ctx, "State", {.EXPANDED}) {
-			state := sim.current
-			r := flight.readings(state, environment_at(sim, state, ground).air)
-			felt := linalg.dot(f.lift + f.drag + f.thrust + f.ground, flight.to_world(state, {0, 0, 1}))
-			altitude     := earth.height(state.position)
-			above_ground := altitude - ground_height(ground, state.position)
-			climb        := linalg.dot(state.velocity, earth.axes(state.position).up)
-
-			debug_ui.value(ui, "Airspeed",        "%.1f m/s (%.0f kt)", r.airspeed, r.airspeed * KNOTS)
-			over_ground := linalg.length(state.velocity - earth.axes(state.position).up * climb)
-			debug_ui.value(ui, "Ground speed",    "%.1f m/s (%.0f kt)", over_ground, over_ground * KNOTS)
-			debug_ui.value(ui, "Altitude MSL",    "%.0f m (%.0f ft)", altitude, altitude * FEET)
-			debug_ui.value(ui, "Height AGL",      "%.0f m (%.0f ft)", above_ground, above_ground * FEET)
-			debug_ui.value(ui, "Vertical speed",  "%+.1f m/s (%+.0f ft/min)", climb, climb * FEET * 60)
-			debug_ui.value(ui, "Angle of attack", "%.1f deg%s", math.to_degrees(r.angle_of_attack), "  STALL" if is_stalled(f, r) else "")
-			debug_ui.value(ui, "Sideslip",        "%.1f deg", math.to_degrees(r.sideslip))
-			debug_ui.value(ui, "Load factor",     "%.1f g", felt / weight)
-			debug_ui.value(ui, "Throttle",        "%.0f %%", sim.controls.throttle * 100)
-			debug_ui.value(ui, "Propeller",       "%.0f rpm", state.propeller_speed * 60 / math.TAU)
-			debug_ui.value(ui, "Trim",            "%+.0f %%", sim.controls.trim * 100)
-			debug_ui.value(ui, "Flaps",           "%.0f %%", state.surfaces.flaps * 100)
-			debug_ui.value(ui, "Brakes",          "%s", "parking" if sim.parked else "on" if state.surfaces.brake > 0 else "off")
-		}
-
-		if .ACTIVE in mu.header(ctx, "Forces", {.EXPANDED}) {
-			mu.checkbox(ctx, "Force vectors", &view.visible)
-			mu.checkbox(ctx, "Blade elements", &view.strips)
-			mu.checkbox(ctx, "Trailing vortices", &view.wake)
-			mu.checkbox(ctx, "Downwash at the tail", &view.air)
-			debug_ui.slider(ui, "Vector scale", &view.size, 1, 30, "%.0f m")
-			for force, name in plane_forces(f) {
-				mu.layout_row(ctx, {12, debug_ui.NAME_WIDTH - 12 - ctx.style.spacing, -1})
-				mu.draw_rect(ctx, mu.layout_next(ctx), ui_color(FORCE_COLORS[name]))
-				mu.label(ctx, fmt.tprint(name))
-				newtons := linalg.length(force)
-				mu.label(ctx, fmt.tprintf("%.0f N (%.2f x weight)", newtons, newtons / weight))
-			}
-			mu.layout_row(ctx, {-1})
-		}
-
-		if .ACTIVE in mu.header(ctx, "Design", {.EXPANDED}) { design_section(ui, sim) }
+	mu.checkbox(ctx, "Freeze aircraft", &sim.stopped) // allows inspection with the free camera (C)
+	if sim.has_starter {
+		if .CHANGE in mu.checkbox(ctx, "Start with the engine running", &sim.starts_running) && sim.start.on_ground && linalg.length(sim.current.velocity) < 1 { simulation_restart(sim) }
 	}
+
+	// For gliders, and aircraft without an engine yet.
+	if sim.design.engine.propeller.blades == 0 {
+		if .SUBMIT in mu.button(ctx, "Push (+5 m/s)") {
+			sim.controls.parking_brake = false
+			sim.current.velocity += flight.nose(sim.current) * 5
+		}
+	}
+
+	if .ACTIVE in mu.header(ctx, "State", {.EXPANDED}) {
+		state := sim.current
+		r := flight.readings(state, environment_at(sim, state, ground).air)
+		felt := linalg.dot(f.lift + f.drag + f.thrust + f.ground, flight.to_world(state, {0, 0, 1}))
+		altitude     := earth.height(state.position)
+		above_ground := altitude - ground_height(ground, state.position)
+		climb        := linalg.dot(state.velocity, earth.axes(state.position).up)
+
+		debug_ui.value(ui, "Airspeed",        "%.1f m/s (%.0f kt)", r.airspeed, r.airspeed * KNOTS)
+		over_ground := linalg.length(state.velocity - earth.axes(state.position).up * climb)
+		debug_ui.value(ui, "Ground speed",    "%.1f m/s (%.0f kt)", over_ground, over_ground * KNOTS)
+		debug_ui.value(ui, "Altitude MSL",    "%.0f m (%.0f ft)", altitude, altitude * FEET)
+		debug_ui.value(ui, "Height AGL",      "%.0f m (%.0f ft)", above_ground, above_ground * FEET)
+		debug_ui.value(ui, "Vertical speed",  "%+.1f m/s (%+.0f ft/min)", climb, climb * FEET * 60)
+		debug_ui.value(ui, "Angle of attack", "%.1f deg%s", math.to_degrees(r.angle_of_attack), "  STALL" if is_stalled(f, r) else "")
+		debug_ui.value(ui, "Sideslip",        "%.1f deg", math.to_degrees(r.sideslip))
+		debug_ui.value(ui, "Load factor",     "%.1f g", felt / weight)
+		debug_ui.value(ui, "Throttle",        "%.0f %%", sim.controls.throttle * 100)
+		debug_ui.value(ui, "Propeller",       "%.0f rpm", state.propeller_speed * 60 / math.TAU)
+		if sim.has_starter { debug_ui.value(ui, "Engine", "%s", "running" if !state.engine_stopped else "starting" if state.surfaces.starter else "off") }
+		debug_ui.value(ui, "Trim",            "%+.0f %%", sim.controls.trim * 100)
+		debug_ui.value(ui, "Flaps",           "%.0f %%", state.surfaces.flaps * 100)
+		debug_ui.value(ui, "Brakes",          "%s", brakes_text(state.surfaces))
+	}
+
+	if .ACTIVE in mu.header(ctx, "Forces", {.EXPANDED}) {
+		mu.checkbox(ctx, "Geometry and masses", &view.design)
+		mu.checkbox(ctx, "Force vectors", &view.visible)
+		mu.checkbox(ctx, "Blade elements", &view.strips)
+		mu.checkbox(ctx, "Trailing vortices", &view.wake)
+		mu.checkbox(ctx, "Downwash at the tail", &view.air)
+		debug_ui.slider(ui, "Vector scale", &view.size, 1, 30, "%.0f m")
+		for force, name in plane_forces(f) {
+			mu.layout_row(ctx, {12, debug_ui.NAME_WIDTH - 12 - ctx.style.spacing, -1})
+			mu.draw_rect(ctx, mu.layout_next(ctx), ui_color(FORCE_COLORS[name]))
+			mu.label(ctx, fmt.tprint(name))
+			newtons := linalg.length(force)
+			mu.label(ctx, fmt.tprintf("%.0f N (%.2f x weight)", newtons, newtons / weight))
+		}
+		mu.layout_row(ctx, {-1})
+	}
+
+	if .ACTIVE in mu.header(ctx, "Design", {.EXPANDED}) { design_section(ui, sim) }
 }
 
 // Live editing of the aircraft geometry. Ranges exclude 0 where the value is a divisor.
@@ -242,6 +392,12 @@ design_section :: proc(ui: ^debug_ui.State, sim: ^Simulation) {
 		}
 	}
 	if .ACTIVE in mu.treenode(ctx, "Mass and balance") {
+		debug_ui.value(ui, "Total mass", "%.0f kg", sim.model.mass)
+		debug_ui.value(ui, "Center of mass", "y %.2f m, z %.2f m", sim.model.center.y, sim.model.center.z)
+		for w in sim.model.wheels[:sim.model.wheel_count] {
+			if w.mirrored && w.position.x + sim.model.center.x < 0 { continue } // the same as on the right
+			debug_ui.value(ui, fmt.tprintf("Load on %s", w.name), "%.0f %%", w.share / (sim.model.mass * flight.GRAVITY) * 100)
+		}
 		for &m in d.masses[:d.mass_count] {
 			mu.label(ctx, m.name)
 			debug_ui.slider(ui, "    Mass",    &m.mass,       1,  1000, "%.0f kg")
@@ -478,11 +634,11 @@ performance_panel :: proc(ui: ^debug_ui.State, p: Performance) {
 // ---- Controls, F4
 
 // Device state and bindings.
-controls_panel :: proc(ui: ^debug_ui.State, controls: ^input.State) {
+controls_panel :: proc(ui: ^debug_ui.State, controls: ^input.State, plane: ^Aircraft_Model) {
 	// Scope-deferred: the window ends with this block.
 	if mu.window(&ui.ctx, "Controls", {380, 20, 460, 670}, {.NO_CLOSE}) {
 		actions_section(ui, controls)
-		for slot in 0..<len(controls.slots) { device_section(ui, controls, slot) }
+		for slot in 0..<len(controls.slots) { device_section(ui, controls, slot, plane) }
 	}
 }
 
@@ -520,7 +676,7 @@ actions_section :: proc(ui: ^debug_ui.State, controls: ^input.State) {
 }
 
 @(private="file")
-device_section :: proc(ui: ^debug_ui.State, controls: ^input.State, s: int) {
+device_section :: proc(ui: ^debug_ui.State, controls: ^input.State, s: int, plane: ^Aircraft_Model) {
 	ctx  := &ui.ctx
 	slot := controls.slots[s]
 	if slot.profile < 0 { return }
@@ -530,6 +686,21 @@ device_section :: proc(ui: ^debug_ui.State, controls: ^input.State, s: int) {
 	profile := &controls.profiles[slot.profile]
 	mu.layout_row(ctx, {-1})
 	if .ACTIVE not_in mu.header(ctx, profile.name, {.EXPANDED} if s != input.KEYBOARD else {}) { return }
+	if plane == nil {
+		mu.layout_row(ctx, {110, 110})
+		if .SUBMIT in mu.button(ctx, "Save") { controls_save(controls, profile^, nil) }
+	} else {
+		saved: bool
+		if path, ok := controls_file(profile^, plane); ok { saved = os.is_file(path) }
+		mu.layout_row(ctx, {-90, -1})
+		mu.label(ctx, fmt.tprintf("Saved for %s" if saved else "Nothing saved for %s", plane.id))
+		if !saved { mu.label(ctx, "") } else if .SUBMIT in mu.button(ctx, "Delete") { controls_forget(controls, profile^, plane) }
+		mu.layout_row(ctx, {150, 130, 110})
+		if .SUBMIT in mu.button(ctx, "Save for this aircraft") { controls_save(controls, profile^, plane) }
+		if .SUBMIT in mu.button(ctx, "Save for all") { controls_save(controls, profile^, nil) }
+	}
+	if .SUBMIT in mu.button(ctx, "Defaults") { _ = controls_reload(controls, plane, {.Defaults}, profile.ids[0]) }
+	mu.layout_row(ctx, {-1})
 	if s != input.KEYBOARD {
 		debug_ui.value(ui, "Device", "%04x:%04x", slot.device.maker, slot.device.product)
 		device_state(ui, profile^, slot)
@@ -549,10 +720,6 @@ device_section :: proc(ui: ^debug_ui.State, controls: ^input.State, s: int) {
 		}
 	}
 	if removed >= 0 { input.unbind(controls, slot.profile, profile.bindings[removed].action) }
-
-	mu.layout_row(ctx, {110, 110})
-	if .SUBMIT in mu.button(ctx, "Save") { controls_save(controls, profile^) }
-	if .SUBMIT in mu.button(ctx, "Defaults") { controls_reset(controls, profile^) }
 }
 
 // Raw state of every axis, button and hat, bound or not, to identify their indices.
@@ -856,7 +1023,7 @@ loaded_or_label :: proc(ctx: ^mu.Context, state: Load_State) -> (ready: bool) {
 
 @(private="file")
 model_details :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, models: ^Models, inspector: ^Inspector) {
-	// Places `count` models in a row in front of the aircraft, starting at the index `first`.
+	// Places `count` models in a row in front of the aircraft, or of the camera without one, starting at the index `first`.
 	place :: proc(models: ^Models, sim: ^Simulation, ground: ^Ground, first, count: int) {
 		AWAY    :: 35.0 // m
 		SPACING :: 13.0
@@ -892,7 +1059,7 @@ model_details :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, mo
 		mu.pop_id(ctx)
 	}
 
-	mu.label(ctx, "Place in front of the aircraft")
+	mu.label(ctx, "Place in front")
 	mu.layout_row(ctx, {110, 110, -1})
 	if .SUBMIT in mu.button(ctx, "Selected")   { place(models, sim, ground, index, 1) }
 	if .SUBMIT in mu.button(ctx, "Entire pack") {

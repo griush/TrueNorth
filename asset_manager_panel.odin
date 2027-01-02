@@ -119,7 +119,7 @@ job_apply :: proc(job: ^Asset_Job) {
 }
 
 // Once per frame, before any use of the world.
-asset_manager_update :: proc(manager: ^Asset_Manager, world: World, editor: ^Pack_Editor, controls: ^input.State) -> gpu.Error {
+asset_manager_update :: proc(manager: ^Asset_Manager, world: World, editor: ^Pack_Editor, controls: ^input.State, plane: ^Aircraft_Model) -> gpu.Error {
 	job := manager.job
 	if job == nil || !thread.is_done(job.thread) { return nil }
 	if job.task != .Fetch && pack_editor_busy(editor) { return nil } // the pack editor reads and writes the same packs
@@ -140,7 +140,7 @@ asset_manager_update :: proc(manager: ^Asset_Manager, world: World, editor: ^Pac
 			world_reload_assets(world, job, job_apply) or_return
 			editor.id, editor.changing = 0, 0 // the entry selected in the F7 panel may no longer exist
 		}
-		if devices > 0 { controls_reload_devices(controls) }
+		if devices > 0 { _ = controls_reload(controls, plane, keyboard = false) }
 		if job.problem == "" {
 			for &e in manager.list.entries {
 				for path in job.paths {

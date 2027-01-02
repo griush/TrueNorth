@@ -206,7 +206,7 @@ terrain_generator_section :: proc(ui: ^debug_ui.State, panel: ^Terrain_Generator
 	case .Center:
 		debug_ui.slider(ui, "Latitude",   &panel.latitude,  -85,  85,  "%.3f")
 		debug_ui.slider(ui, "Longitude",  &panel.longitude, -180, 180, "%.3f")
-		if .SUBMIT in mu.button(ctx, "Use aircraft position") { panel.latitude, panel.longitude = latitude, longitude }
+		if .SUBMIT in mu.button(ctx, "Use current position") { panel.latitude, panel.longitude = latitude, longitude }
 		debug_ui.slider(ui, "Extent E-W", &panel.width,  MIN_EXTENT, MAX_EXTENT, "%.0f km")
 		debug_ui.slider(ui, "Extent N-S", &panel.height, MIN_EXTENT, MAX_EXTENT, "%.0f km")
 		area = area_around(panel.latitude, panel.longitude, panel.width, panel.height)
@@ -215,10 +215,10 @@ terrain_generator_section :: proc(ui: ^debug_ui.State, panel: ^Terrain_Generator
 		c := &panel.corners
 		debug_ui.slider(ui, "SW latitude",  &c.south, -85,  85,  "%.4f")
 		debug_ui.slider(ui, "SW longitude", &c.west,  -180, 180, "%.4f")
-		if .SUBMIT in mu.button(ctx, "Use aircraft position as SW") { c.south, c.west = latitude, longitude }
+		if .SUBMIT in mu.button(ctx, "Use current position as SW") { c.south, c.west = latitude, longitude }
 		debug_ui.slider(ui, "NE latitude",  &c.north, -85,  85,  "%.4f")
 		debug_ui.slider(ui, "NE longitude", &c.east,  -180, 180, "%.4f")
-		if .SUBMIT in mu.button(ctx, "Use aircraft position as NE") { c.north, c.east = latitude, longitude }
+		if .SUBMIT in mu.button(ctx, "Use current position as NE") { c.north, c.east = latitude, longitude }
 		area = c^
 		size = area_size(area)
 		debug_ui.value(ui, "Extent", "%.1f x %.1f km", size.x, size.y)

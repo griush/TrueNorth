@@ -480,7 +480,7 @@ ground_request :: proc(ground: ^Ground, tile: terrain.Tile) -> (index: int, read
 	slot^ = {tile = tile, state = .Loading, room = pop(&ground.free), last_used = ground.frame}
 	ground.loaded[tile] = index
 	ground.loading += 1
-	loader_add(ground.loader, {ground_load, ground, index})
+	loader_add(ground.loader, {run = ground_load, owner = ground, index = index})
 	return index, false
 }
 

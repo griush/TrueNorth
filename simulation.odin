@@ -1,5 +1,6 @@
 package truenorth
 
+import "aircraft"
 import "astronomy"
 import "core:log"
 import "core:math"
@@ -19,6 +20,7 @@ Rendered states are interpolated between the last two steps by `simulation_blend
 World positions are Earth-fixed, see package earth.
 */
 Simulation :: struct {
+	has_aircraft:      bool, // without one there is no flight, and `previous` and `current` are the position and heading of the free camera
 	design:            flight.Design,
 	original:          flight.Design, // unmodified by the user
 	model:             flight.Model, // derived from the design. Call `simulation_redesign` after changing that.
@@ -40,7 +42,8 @@ Simulation :: struct {
 	stopped:           bool,  // aircraft state is frozen, while time continues
 	start:             Place,
 	starts:            int,   // number of teleports to `start`, for change detection
-	parked:            bool,  // brakes set until power is applied
+	has_starter:       bool,  // of the aircraft. Otherwise its engine always runs.
+	starts_running:    bool,  // on the ground, with the engine on. In the air, it always is.
 	placing:           f64,   // s, remaining time during which the aircraft is snapped to the ground
 }
 
@@ -48,18 +51,42 @@ STEP :: 1.0 / 120 // s
 
 START_AIRSPEED   :: 60  // m/s
 MIN_START_HEIGHT :: 100 // m AGL
-PARKED_THROTTLE  :: 0.1
 PLACING_TIME     :: 1.0 // s after loading, as finer terrain levels can change the ground height
 
-simulation_create :: proc(design: flight.Design, place: Place) -> (sim: Simulation) {
-	sim.design     = design
-	sim.original   = design
+// Without an aircraft, see `simulation_set_aircraft`.
+simulation_create :: proc(place: Place) -> (sim: Simulation) {
 	sim.time       = noon_today(place)
 	sim.time_speed = 1
 	sim.weather    = weather.NORMAL
-	simulation_redesign(&sim)
 	simulation_teleport(&sim, place)
 	return
+}
+
+// Replaces the aircraft, and restarts from the last start position. The names in `design` must remain valid until the next call.
+simulation_set_aircraft :: proc(sim: ^Simulation, design: flight.Design, has_starter: bool) {
+	sim.has_starter  = has_starter
+	sim.has_aircraft = true
+	sim.design       = design
+	sim.original     = design
+	sim.made_from    = {} // its names may be freed
+	simulation_redesign(sim)
+	simulation_restart(sim)
+}
+
+simulation_remove_aircraft :: proc(sim: ^Simulation) {
+	sim.has_aircraft = false
+	sim.design, sim.original, sim.made_from = {}, {}, {}
+	sim.stopped = false
+	simulation_restart(sim)
+}
+
+// Without an aircraft, weather and terrain are centered on the free camera. Call when it moves.
+simulation_follow_camera :: proc(sim: ^Simulation, camera: Camera) {
+	if sim.has_aircraft { return }
+	level := earth.orientation(earth.axes(camera.position))
+	sim.current  = flight.state_make(camera.position, level * linalg.quaternion_angle_axis_f64(-camera.heading, {0, 0, 1}), 0)
+	sim.previous = sim.current
+	air_map_move(&sim.air_map, camera.position)
 }
 
 // Applies design changes in flight, preserving the state.
@@ -69,24 +96,28 @@ simulation_redesign :: proc(sim: ^Simulation) {
 	sim.model     = flight.model_make(sim.design)
 }
 
-// Resets the aircraft to a new position in level flight, trimmed if possible. Design and time are preserved.
+// Resets the aircraft to a new position in level flight, trimmed if possible. Design and time are preserved. Without an aircraft, this moves the camera.
 simulation_teleport :: proc(sim: ^Simulation, place: Place) {
 	sim.start    = place
 	sim.starts  += 1
 	sim.unspent  = 0
 	sim.air_map  = {position = place_position(place)}
 	simulation_weather(sim)
+	if !sim.has_aircraft {
+		sim.current  = flight.state_make(place_position(place), place_orientation(place), 0)
+		sim.previous = sim.current
+		return
+	}
 	if place.on_ground {
 		sim.current  = flight.state_make(place_position(place), place_orientation(place), 0)
-		sim.controls = {}
+		sim.controls = {parking_brake = true, engine_off = sim.has_starter && !sim.starts_running}
+		sim.current.engine_stopped = sim.controls.engine_off
 		sim.placing  = PLACING_TIME
-		sim.parked   = true
 		flight.settle(&sim.current, &sim.model, sim.controls, environment_at(sim, sim.current, nil))
 		sim.previous = sim.current
 		return
 	}
 	sim.placing  = 0
-	sim.parked   = false
 	sim.current  = flight.state_make(place_position(place), place_orientation(place), START_AIRSPEED)
 	level, ok   := flight.level_flight(&sim.model, START_AIRSPEED, {density = environment_at(sim, sim.current, nil).air.density})
 	if !ok { level = {throttle = 0.75} }
@@ -152,13 +183,10 @@ simulation_advance :: proc(sim: ^Simulation, ground: ^Ground, dt: f64) {
 	sim.time += astronomy.Time(passed * sim.time_speed)
 	simulation_look_at_valleys(sim, ground, passed)
 	simulation_weather(sim)
-	if sim.stopped {
+	if sim.stopped || !sim.has_aircraft {
 		weather.advance(&sim.weather, sim.current.position.z < 0, passed)
 		return
 	}
-
-	if sim.controls.throttle > PARKED_THROTTLE { sim.parked = false }
-	if sim.parked { sim.controls.brake = 1 }
 
 	sim.unspent += passed
 	for sim.unspent >= STEP {
@@ -205,6 +233,15 @@ simulation_put_on_ground :: proc(sim: ^Simulation, ground: ^Ground) {
 	sim.previous = sim.current
 }
 
+// What the instruments of the aircraft show.
+instruments_at :: proc(sim: ^Simulation, state: flight.State) -> (shown: [aircraft.Instrument]f64) {
+	SEA_LEVEL_DENSITY :: 1.225 // kg/m³, for which airspeed indicators are made
+	air     := environment_at(sim, state, nil).air
+	forward := max(flight.readings(state, air).velocity.y, 0) // the pitot tube points ahead
+	shown[.Airspeed] = forward * math.sqrt(air.density / SEA_LEVEL_DENSITY) * KNOTS
+	return
+}
+
 // External conditions acting on the aircraft. Without `ground`, terrain is ignored.
 environment_at :: proc(sim: ^Simulation, state: flight.State, ground: ^Ground) -> (environment: flight.Environment) {
 	height := earth.height(state.position)
@@ -224,15 +261,23 @@ environment_at :: proc(sim: ^Simulation, state: flight.State, ground: ^Ground) -
 simulation_blend :: proc(sim: Simulation) -> flight.State {
 	t := sim.unspent / STEP
 	a, b := sim.previous, sim.current
-	return {
+	blended := flight.State{
 		position         = linalg.lerp(a.position, b.position, t),
 		velocity         = linalg.lerp(a.velocity, b.velocity, t),
 		orientation      = linalg.quaternion_nlerp(a.orientation, b.orientation, t),
 		angular_velocity = linalg.lerp(a.angular_velocity, b.angular_velocity, t),
 		circulation      = b.circulation, // variation within a step is negligible
 		propeller_speed  = b.propeller_speed,
+		propeller_angle  = math.lerp(a.propeller_angle, b.propeller_angle, t),
+		engine_stopped   = b.engine_stopped,
+		wheels           = b.wheels,
 		surfaces         = b.surfaces,
 	}
+	for &wheel, i in blended.wheels {
+		wheel.turned = math.lerp(a.wheels[i].turned, wheel.turned, t)
+		wheel.angle  = math.lerp(a.wheels[i].angle, wheel.angle, t)
+	}
+	return blended
 }
 
 SECONDS_PER_DAY :: 86400

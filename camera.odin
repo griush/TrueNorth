@@ -17,9 +17,18 @@ Camera :: struct {
 	position:     [3]f64,
 	heading:      f64, // radians, clockwise from north
 	pitch:        f64, // radians, positive is up
+	roll:         f64, // radians, positive lowers the right side. Only in the cockpit.
 	fov_y:        f64, // radians, vertical
 	near:         f64, // m, near plane. The far plane is at infinity.
 }
+
+Camera_Mode :: enum {
+	Chase,   // follows the aircraft
+	Cockpit, // at the eyes of the pilot
+	Free,
+}
+
+NEAR_PLANE :: 0.05 // m. The canopy is close to the head.
 
 aspect_ratio :: proc(size: [2]int) -> f64 { return f64(size.x) / f64(size.y) }
 
@@ -36,6 +45,10 @@ camera_axes :: proc(camera: Camera) -> (axes: Camera_Axes) {
 	axes.right   = here.east * cos_h - here.north * sin_h
 	axes.forward = ahead * cos_p + here.up * sin_p
 	axes.up      = here.up * cos_p - ahead * sin_p
+	if camera.roll != 0 {
+		sin_r, cos_r := math.sincos(camera.roll)
+		axes.right, axes.up = axes.right * cos_r - axes.up * sin_r, axes.up * cos_r + axes.right * sin_r
+	}
 	return
 }
 
@@ -43,6 +56,13 @@ camera_axes :: proc(camera: Camera) -> (axes: Camera_Axes) {
 camera_extent :: proc(camera: Camera, aspect: f64) -> [2]f64 {
 	y := math.tan(camera.fov_y / 2)
 	return {y * aspect, y}
+}
+
+// Direction through a point of the image, from -1 to 1, right and up.
+camera_ray :: proc(camera: Camera, aspect: f64, at: [2]f64) -> [3]f64 {
+	axes  := camera_axes(camera)
+	place := at * camera_extent(camera, aspect)
+	return linalg.normalize(axes.forward + axes.right * place.x + axes.up * place.y)
 }
 
 // Azimuth range covered by the frustum, as a center heading and a half angle.
@@ -94,6 +114,12 @@ CAMERA_SPRINT_BOOST :: 15.0 // m/s
 CAMERA_WALK_HEIGHT :: 20.0 // m AGL. Below this the speed is constant, and above it proportional to height.
 CAMERA_SENSITIVITY :: 0.0025 // radians per unit of mouse movement, at a field of view of 60 degrees
 
+// Radians, right and up. Scaled with the field of view, for a constant angular rate on the screen.
+@(private="file")
+mouse_turn :: proc(camera: Camera, window: ^platform.Window) -> [2]f64 {
+	return window.mouse_delta * {1, -1} * CAMERA_SENSITIVITY * math.tan(camera.fov_y / 2) / math.tan(f64(math.PI) / 6)
+}
+
 /*
 Free camera. Call once per frame, with `dt` as the frame time.
 
@@ -106,11 +132,9 @@ camera_fly :: proc(camera: ^Camera, window: ^platform.Window, above_ground, dt: 
 	platform.mouse_set_captured(window, rmb)
 
 	if rmb {
-		// Scaled with the field of view, for a constant angular rate on the screen.
-		turn := CAMERA_SENSITIVITY * math.tan(camera.fov_y / 2) / math.tan(f64(math.PI) / 6)
-		camera.heading += window.mouse_delta.x * turn
-		camera.pitch   -= window.mouse_delta.y * turn
-		camera.pitch = math.clamp(camera.pitch, -math.PI / 2.0, math.PI / 2.0)
+		turn := mouse_turn(camera^, window)
+		camera.heading += turn.x
+		camera.pitch    = math.clamp(camera.pitch + turn.y, -math.PI / 2.0, math.PI / 2.0)
 	}
 
 	axes := camera_axes(camera^)
@@ -143,6 +167,68 @@ camera_fly :: proc(camera: ^Camera, window: ^platform.Window, above_ground, dt: 
 	}
 
 	camera.position += linalg.normalize(move) * dt * speed
+}
+
+// Places the free camera at a start position, looking along its heading. With an aircraft there, it is behind and beside it.
+camera_place :: proc(camera: ^Camera, ground: ^Ground, place: Place, has_aircraft: bool) {
+	EYES   :: 3.0  // m AGL
+	AWAY   :: 13.0 // m
+	BESIDE :: 40.0 // degrees
+	place := place
+	if place.on_ground { place.height = ground_height(ground, place_position(place)) + EYES }
+	camera.position = place_position(place)
+	camera.heading  = math.to_radians(place.heading)
+	camera.pitch    = 0
+	if has_aircraft {
+		camera.heading  += math.to_radians(f64(BESIDE))
+		camera.position -= camera_axes(camera^).forward * AWAY
+		camera.pitch     = -math.atan(EYES / 1.5 / AWAY)
+	}
+}
+
+// How the pilot looks around.
+Head :: struct {
+	look:   [2]f64, // radians, right and up from straight ahead
+	lean:   [3]f64, // m, right, forward and up from where the eyes usually are
+	zoom:   f64,    // 1 is none
+	zoomed: f64,    // where the zoom moves to, set by the wheel
+}
+
+HEAD_AHEAD :: Head{zoom = 1, zoomed = 1}
+
+// Turns the head with the mouse while the right button is held, leans sideways and up with the middle one, and zooms with the wheel. Call before `camera_cockpit`.
+head_move :: proc(head: ^Head, camera: Camera, window: ^platform.Window) {
+	MOST_ZOOM :: 8
+	LEAN      :: 0.0006                  // m per pixel
+	LEAST     :: [3]f64{-0.1, 0, -0.35}  // m, so that the head stays inside of the cabin
+	MOST      :: [3]f64{0.3, 0, 0.03}
+	turning := platform.mouse_down(window, .Right)
+	leaning := platform.mouse_down(window, .Middle) && !turning
+	platform.mouse_set_captured(window, turning || leaning)
+	if turning { head.look += mouse_turn(camera, window) / head.zoom }
+	if leaning { head.lean = linalg.clamp(head.lean + {window.mouse_delta.x, 0, -window.mouse_delta.y} * LEAN / head.zoom, LEAST, MOST) }
+	head.zoomed = clamp(head.zoomed * math.pow(1.15, window.scroll_delta.y), 1, MOST_ZOOM)
+}
+
+// Camera at the eyes of the pilot, which are relative to the pose of the aircraft. It turns around itself, so that looking up doesn't reach the roof. Changes the field of view if zoomed, smoothly. Call once per frame.
+camera_cockpit :: proc(camera: ^Camera, aircraft: Pose, eyes: [3]f64, head: ^Head, dt: f64) {
+	LOOK     :: [2]f64{2.8, 1.45} // radians, limits
+	ZOOM_LAG :: 0.08 // s, time constant
+	head.zoom *= math.pow(head.zoomed / head.zoom, 1 - math.exp(-dt / ZOOM_LAG)) // by factors, so that it looks equally fast at any zoom
+	head.look  = linalg.clamp(head.look, -LOOK, LOOK)
+	turned   := linalg.quaternion_angle_axis_f64(-head.look.x, {0, 0, 1}) * linalg.quaternion_angle_axis_f64(head.look.y, {1, 0, 0})
+	camera.position = aircraft.position + linalg.mul(aircraft.rotation, eyes + head.lean)
+	camera.fov_y    = 2 * math.atan(math.tan(camera.fov_y / 2) / head.zoom)
+
+	rotation := aircraft.rotation * turned
+	view     := linalg.mul(rotation, [3]f64{0, 1, 0})
+	right    := linalg.mul(rotation, [3]f64{1, 0, 0})
+	here     := earth.axes(camera.position)
+	camera.heading = earth.heading(here, view)
+	camera.pitch   = math.asin(clamp(linalg.dot(view, here.up), -1, 1))
+	camera.roll    = 0
+	level         := camera_axes(camera^)
+	camera.roll    = math.atan2(-linalg.dot(right, level.up), linalg.dot(right, level.right))
 }
 
 CHASE_DISTANCE :: 15.0 // m, behind the plane
