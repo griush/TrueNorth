@@ -193,6 +193,15 @@ aircraft_controls_read :: proc(plane: aircraft.Aircraft, variant: aircraft.Varia
 	return
 }
 
+// Puts them where they are at a start, with the engine on or off.
+aircraft_controls_reset :: proc(plane: ^Aircraft_Model, running: bool) {
+	for control, i in plane.controls.list {
+		plane.targets[i] = control.running if running else control.start
+		plane.values[i]  = plane.targets[i]
+	}
+	electrical.state_reset(plane.circuit, &plane.power)
+}
+
 // Moves the controls of the aircraft, and what depends on them. Call after `input.update`.
 aircraft_controls_update :: proc(plane: ^Aircraft_Model, controls: ^input.State, dt: f64) {
 	back := len(plane.controls.list)
@@ -216,6 +225,7 @@ aircraft_controls_update :: proc(plane: ^Aircraft_Model, controls: ^input.State,
 		n := built_in_control(plane, lever)
 		plane.values[n] += clamp(plane.targets[n] - plane.values[n], -dt / LEVER_TIME, dt / LEVER_TIME)
 	}
+	if plane.powers.flaps >= 0 { plane.power.resting[plane.powers.flaps] = plane.motion.surfaces.flaps == plane.targets[built_in_control(plane, .Flaps)] }
 	electrical.update(plane.circuit, &plane.power, plane.values, plane.motion.propeller_speed * 60 / math.TAU, dt)
 	// The button of a tripped breaker pops out.
 	for state, i in plane.power.switches {
@@ -262,6 +272,13 @@ flight_controls :: proc(controls: ^input.State, last: flight.Controls, plane: ^A
 		flaps    = flaps,
 	}
 	if plane != nil {
+		now.flaps_stopped = plane.powers.flaps >= 0 && plane.power.loads[plane.powers.flaps].volts == 0
+		now.starter       = plane.powers.starter >= 0 && plane.power.loads[plane.powers.starter].volts > 0
+		for needed in plane.powers.engine {
+			powered := false
+			for load in needed { powered ||= plane.power.loads[load].volts > 0 }
+			if !powered { now.engine_off = true }
+		}
 		// What moves with them in the cockpit.
 		positions := [aircraft.Built_In]f64{
 			.Flaps = flaps, .Parking_Brake = 1 if parking else 0, .Throttle = now.throttle, .Pitch = now.pitch, .Roll = now.roll, .Yaw = now.yaw, .Trim = now.trim,

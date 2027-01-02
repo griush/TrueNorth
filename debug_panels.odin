@@ -288,6 +288,9 @@ flight_sections :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, 
 	weight := sim.model.mass * flight.GRAVITY
 
 	mu.checkbox(ctx, "Freeze aircraft", &sim.stopped) // allows inspection with the free camera (C)
+	if sim.has_starter {
+		if .CHANGE in mu.checkbox(ctx, "Start with the engine running", &sim.starts_running) && sim.start.on_ground && linalg.length(sim.current.velocity) < 1 { simulation_restart(sim) }
+	}
 
 	// For gliders, and aircraft without an engine yet.
 	if sim.design.engine.propeller.blades == 0 {
@@ -316,6 +319,7 @@ flight_sections :: proc(ui: ^debug_ui.State, sim: ^Simulation, ground: ^Ground, 
 		debug_ui.value(ui, "Load factor",     "%.1f g", felt / weight)
 		debug_ui.value(ui, "Throttle",        "%.0f %%", sim.controls.throttle * 100)
 		debug_ui.value(ui, "Propeller",       "%.0f rpm", state.propeller_speed * 60 / math.TAU)
+		if sim.has_starter { debug_ui.value(ui, "Engine", "%s", "running" if !state.engine_stopped else "starting" if state.surfaces.starter else "off") }
 		debug_ui.value(ui, "Trim",            "%+.0f %%", sim.controls.trim * 100)
 		debug_ui.value(ui, "Flaps",           "%.0f %%", state.surfaces.flaps * 100)
 		debug_ui.value(ui, "Brakes",          "%s", brakes_text(state.surfaces))

@@ -129,12 +129,7 @@ lights_read :: proc(r: ^Reader, allocator: runtime.Allocator) -> (lights: []Ligh
 		})
 		light.name = strings.clone(name, allocator)
 		light.load = strings.clone(load, allocator)
-		switch color {
-		case "red":   light.color = .Red
-		case "green": light.color = .Green
-		case "white": light.color = .White
-		case: fail(r, "color", "must be red, green or white")
-		}
+		light.color = light_color(r, color)
 		if enter(r, "sector", optional = true) {
 			from, to := element(r, 1, -360, 360), element(r, 2, -360, 360)
 			if count(r) != 2 || from >= to || to - from > 360 { fail(r, "", "must be {{ from, to }}, in degrees clockwise from the nose, with from below to") }
@@ -257,4 +252,16 @@ dial_read :: proc(r: ^Reader) -> (dial: Dial) {
 	}
 	leave(r)
 	return
+}
+
+// The field `color` of the current table, which has the value `name`.
+@(private)
+light_color :: proc(r: ^Reader, name: string) -> Light_Color {
+	switch name {
+	case "red":   return .Red
+	case "green": return .Green
+	case "white": return .White
+	}
+	fail(r, "color", "must be red, green or white")
+	return .White
 }

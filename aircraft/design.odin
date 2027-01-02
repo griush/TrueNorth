@@ -280,6 +280,7 @@ engine_read :: proc(folder, file: string, design: ^flight.Design, allocator := c
 	append(&all, ..[]Field{
 		{name = "max_power", to = &e.max_power, low = 1, high = 1e8, optional = true},
 		{name = "max_speed", to = &e.max_speed, low = 10, high = 20_000, optional = true},
+		{name = "idle_speed", to = &e.idle_speed, low = 10, high = 10_000, optional = true},
 		{name = "cruise_speed", to = &design.cruise_speed, low = 5, high = 400, optional = true},
 		{name = "propeller", to = Table{}},
 	})
@@ -301,7 +302,9 @@ engine_read :: proc(folder, file: string, design: ^flight.Design, allocator := c
 		if e.max_power == 0 { fail(&r, "max_power", "is missing, it is required with a propeller") }
 		if e.max_speed == 0 { fail(&r, "max_speed", "is missing, it is required with a propeller") }
 	}
-	e.max_speed *= math.TAU / 60 // from rpm
+	if e.idle_speed > 0.6 * e.max_speed { fail(&r, "idle_speed", "must be at most 60%% of max_speed") }
+	e.max_speed  *= math.TAU / 60 // from rpm
+	e.idle_speed *= math.TAU / 60
 	for other in design.masses[:design.mass_count] {
 		if other.name == m.name { fail(&r, "mass", "is also in the masses, as %s. Remove it there", other.name) }
 	}

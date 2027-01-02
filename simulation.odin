@@ -42,6 +42,8 @@ Simulation :: struct {
 	stopped:           bool,  // aircraft state is frozen, while time continues
 	start:             Place,
 	starts:            int,   // number of teleports to `start`, for change detection
+	has_starter:       bool,  // of the aircraft. Otherwise its engine always runs.
+	starts_running:    bool,  // on the ground, with the engine on. In the air, it always is.
 	placing:           f64,   // s, remaining time during which the aircraft is snapped to the ground
 }
 
@@ -61,7 +63,8 @@ simulation_create :: proc(place: Place) -> (sim: Simulation) {
 }
 
 // Replaces the aircraft, and restarts from the last start position. The names in `design` must remain valid until the next call.
-simulation_set_aircraft :: proc(sim: ^Simulation, design: flight.Design) {
+simulation_set_aircraft :: proc(sim: ^Simulation, design: flight.Design, has_starter: bool) {
+	sim.has_starter  = has_starter
 	sim.has_aircraft = true
 	sim.design       = design
 	sim.original     = design
@@ -107,7 +110,8 @@ simulation_teleport :: proc(sim: ^Simulation, place: Place) {
 	}
 	if place.on_ground {
 		sim.current  = flight.state_make(place_position(place), place_orientation(place), 0)
-		sim.controls = {parking_brake = true}
+		sim.controls = {parking_brake = true, engine_off = sim.has_starter && !sim.starts_running}
+		sim.current.engine_stopped = sim.controls.engine_off
 		sim.placing  = PLACING_TIME
 		flight.settle(&sim.current, &sim.model, sim.controls, environment_at(sim, sim.current, nil))
 		sim.previous = sim.current
@@ -265,6 +269,7 @@ simulation_blend :: proc(sim: Simulation) -> flight.State {
 		circulation      = b.circulation, // variation within a step is negligible
 		propeller_speed  = b.propeller_speed,
 		propeller_angle  = math.lerp(a.propeller_angle, b.propeller_angle, t),
+		engine_stopped   = b.engine_stopped,
 		wheels           = b.wheels,
 		surfaces         = b.surfaces,
 	}

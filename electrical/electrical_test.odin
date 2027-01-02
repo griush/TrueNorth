@@ -148,3 +148,31 @@ breakers_trip :: proc(t: ^testing.T) {
 	update(c, &state, {0}, 0, 0.1) // and is pressed again
 	testing.expect(t, state.switches[0].closed && state.loads[0].volts == 28)
 }
+
+@(test)
+a_relay_follows_its_load :: proc(t: ^testing.T) {
+	c := Circuit{
+		buses    = {"main"},
+		switches = {{name = "key", control = 0}, {name = "starter_relay", control = -1, relay = 0}},
+		sources  = {{name = "supply", bus = 0, volts = 20}},
+		loads    = {{name = "coil", bus = 0, watts = 20, through = {0}}, {name = "starter", bus = 0, watts = 2000, through = {1}}},
+	}
+	state := state_create(c, context.temp_allocator)
+	for _ in 0..<2 { update(c, &state, {0}, 0, 0) }
+	near(t, state.loads[1], {})
+	for _ in 0..<2 { update(c, &state, {1}, 0, 0) }
+	near(t, state.loads[1], {20, 100})
+	testing.expect_value(t, state.switches[0].amps, 1) // the key only carries the coil
+	for _ in 0..<2 { update(c, &state, {0}, 0, 0) }
+	near(t, state.loads[1], {})
+}
+
+@(test)
+a_resting_load_has_power :: proc(t: ^testing.T) {
+	c := Circuit{buses = {"main"}, sources = {{name = "supply", bus = 0, volts = 28}}, loads = {{name = "flaps", bus = 0, watts = 56}, {name = "clock", bus = 0, watts = 14}}}
+	state := state_create(c, context.temp_allocator)
+	state.resting[0] = true
+	update(c, &state, nil, 0, 0)
+	near(t, state.loads[0], {28, 0})
+	near(t, state.sources[0], {28, 0.5})
+}

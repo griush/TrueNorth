@@ -101,6 +101,7 @@ Engine :: struct {
 	position:  [3]f64, // propeller hub. Thrust is along the longitudinal axis.
 	max_power: f64,    // W, at sea level and `max_speed`
 	max_speed: f64,    // rad/s
+	idle_speed: f64,   // rad/s, which it holds with the throttle closed, or 0 if that is not regulated
 	propeller: Propeller,
 }
 

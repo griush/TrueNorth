@@ -36,6 +36,7 @@ Aircraft_Model :: struct {
 	instruments:       [aircraft.Instrument]f64, // what they show, in the units of their dials. Set it before drawing.
 	circuit:           electrical.Circuit,
 	power:             electrical.State, // of that circuit
+	powers:            aircraft.Powers, // its loads that others depend on
 	lights:            []Aircraft_Light,
 	motion:            flight.State, // of the moving parts: surfaces, wheels and propeller. Set it before drawing.
 	eyes:              Maybe([3]f64), // of the pilot, if it has an interior
@@ -65,6 +66,8 @@ Aircraft_Part :: struct {
 	slide:           f64,    // m, the same
 	axis:            [3]f64, // hinge
 	blurred:         bool,   // when it turns fast
+	lamp:            Maybe(aircraft.Lamp), // it shines while `lamp_load` has power
+	lamp_load:       int,
 }
 
 // Triangles with a common material.
@@ -133,7 +136,7 @@ aircraft_model_load :: proc(device: ^gpu.Device, loader: ^Loader, plane: aircraf
 	}
 	model.values, model.targets = make([]f64, len(model.controls.list) + len(aircraft.Built_In), allocator), make([]f64, len(model.controls.list) + len(aircraft.Built_In), allocator)
 	for control, i in model.controls.list { model.values[i], model.targets[i] = control.start, control.start }
-	if model.circuit, error = aircraft.electrical_read(plane.folder, variant.files[.Electrical], model.controls, allocator); error != "" {
+	if model.circuit, model.powers, error = aircraft.electrical_read(plane.folder, variant.files[.Electrical], model.controls, allocator); error != "" {
 		error = fmt.tprint(error)
 		aircraft_model_destroy(device, model)
 		return nil, error
@@ -179,6 +182,12 @@ aircraft_model_load :: proc(device: ^gpu.Device, loader: ^Loader, plane: aircraf
 		if error = aircraft_model_connect(model, parts, f); error != "" {
 			aircraft_model_destroy(device, model)
 			return nil, error
+		}
+		if n == 1 {
+			if error = aircraft_lamps_connect(model, parts, inside, interior.lamps); error != "" {
+				aircraft_model_destroy(device, model)
+				return nil, error
+			}
 		}
 		first_part     += len(parts)
 		first_material += len(f.scene.materials)
@@ -267,6 +276,18 @@ aircraft_model_connect :: proc(model: ^Aircraft_Model, parts: []Aircraft_Part, f
 		part.side    = moving.side if moving.side != 0 else 1
 		part.axis    = moving.axis
 		part.blurred = moving.blurred
+	}
+	return ""
+}
+
+@(private="file")
+aircraft_lamps_connect :: proc(model: ^Aircraft_Model, parts: []Aircraft_Part, file: string, lamps: []aircraft.Lamp) -> (error: string) {
+	for lamp in lamps {
+		part := part_find(parts, lamp.object)
+		if part == nil { return fmt.tprintf("%s: lamps.%s: the model has no object with this name", file, lamp.object) }
+		part.lamp, part.lamp_load = lamp, -1
+		for load, i in model.circuit.loads { if load.name == lamp.load { part.lamp_load = i } }
+		if part.lamp_load < 0 { return fmt.tprintf("%s: lamps.%s.load: the electrical file has no load %s", file, lamp.object, lamp.load) }
 	}
 	return ""
 }
@@ -369,8 +390,24 @@ aircraft_model_draw :: proc(model: ^Aircraft_Model, device: ^gpu.Device, cmd: ^g
 	for part, i in model.parts {
 		if part.blurred && blur_angle(model) > 0 { continue }
 		constants := part_constants(model, device, part, frame, at, poses[i])
-		for range in part.ranges { if range.glass == glass { range_draw(model, cmd, &constants, range) } }
+		lit       := lamp_lit(model, part)
+		if lit { constants.cut = -1 }
+		for range in part.ranges {
+			if range.glass != glass { continue }
+			range := range
+			if lit { for c in 0..<3 { range.tint[c] = unorm8(pack.from_linear(LIGHT_COLORS[part.lamp.?.color][c])) } }
+			range_draw(model, cmd, &constants, range)
+		}
 	}
+}
+
+@(private="file")
+lamp_lit :: proc(model: ^Aircraft_Model, part: Aircraft_Part) -> bool {
+	CLOSE :: 0.01 // of their travel
+	lamp, is_lamp := part.lamp.?
+	if !is_lamp || model.power.loads[part.lamp_load].volts == 0 { return false }
+	flaps, depends := lamp.flaps.?
+	return !depends || abs(model.motion.surfaces.flaps - flaps) < CLOSE
 }
 
 // Parts that turn fast, averaged over the time that a frame is visible, as many transparent copies. The pipeline must be `Models.blurred`, after the glass.

@@ -5,8 +5,18 @@ import "core:slice"
 import "core:strings"
 import "../electrical"
 
+// Loads that other systems depend on. -1 if it works without.
+Powers :: struct {
+	flaps:   int,
+	starter: int,
+	engine:  [][]int, // it runs while at least one load of each list has power
+}
+
+NO_POWERS :: Powers{flaps = -1, starter = -1}
+
 // `folder` is that of the aircraft, and `file` a path in it, or empty if it has none. The switches refer to the controls by their index.
-electrical_read :: proc(folder, file: string, controls: Controls, allocator := context.allocator) -> (circuit: electrical.Circuit, error: string) {
+electrical_read :: proc(folder, file: string, controls: Controls, allocator := context.allocator) -> (circuit: electrical.Circuit, powers: Powers, error: string) {
+	powers = NO_POWERS
 	if file == "" { return }
 	r: Reader
 	defer reader_destroy(&r)
@@ -19,7 +29,9 @@ electrical_read :: proc(folder, file: string, controls: Controls, allocator := c
 		{name = "sources", to = Table{}},
 		{name = "links", to = Table{}},
 		{name = "loads", to = Table{}},
+		{name = "powers", to = Table{}},
 	})
+	relays: []string // of the switches
 
 	if enter(&r, "buses") {
 		circuit.buses = make([]string, count(&r), allocator)
@@ -34,6 +46,7 @@ electrical_read :: proc(folder, file: string, controls: Controls, allocator := c
 	if enter(&r, "switches", optional = true) {
 		list := names(&r, 256)
 		circuit.switches = make([]electrical.Switch, len(list), allocator)
+		relays = make([]string, len(list), context.temp_allocator)
 		for name, i in list {
 			if !enter(&r, name) { break }
 			control: string
@@ -41,16 +54,18 @@ electrical_read :: proc(folder, file: string, controls: Controls, allocator := c
 			to^ = {name = strings.clone(name, allocator), control = -1, from = 0.5}
 			fields(&r, {
 				{name = "control", to = &control, optional = true},
+				{name = "load", to = &relays[i], optional = true},
 				{name = "opens", to = &to.opens, optional = true},
 				{name = "from", to = &to.from, low = 0.01, high = 0.99, optional = true},
 				{name = "amps", to = &to.amps, low = 0.1, high = 10_000, optional = true},
 			})
 			if control == "" {
-				if to.amps == 0 { fail(&r, "", "needs a control, or amps if it is a fuse") }
-				if to.opens     { fail(&r, "opens", "is only for switches with a control") }
+				if relays[i] == "" && to.amps == 0 { fail(&r, "", "needs a control, a load if it is a relay, or amps if it is a fuse") }
+				if relays[i] == "" && to.opens     { fail(&r, "opens", "is only for switches with a control or load") }
 				leave(&r)
 				continue
 			}
+			if relays[i] != "" { fail(&r, "load", "can't be combined with a control") }
 			for c, n in controls.list { if c.name == control { to.control = n } }
 			if to.control < 0 { fail(&r, "control", "is %s, but the controls file has no control with this name", control) }
 			leave(&r)
@@ -120,7 +135,41 @@ electrical_read :: proc(folder, file: string, controls: Controls, allocator := c
 		}
 		leave(&r)
 	}
-	return circuit, strings.clone(r.error, allocator)
+	if enter(&r, "switches", optional = true) {
+		for name, i in relays {
+			if name == "" || !enter(&r, circuit.switches[i].name) { continue }
+			circuit.switches[i].relay = load_index(&r, circuit, "load", name)
+			leave(&r)
+		}
+		leave(&r)
+	}
+	if enter(&r, "powers", optional = true) {
+		flaps, starter: string
+		fields(&r, {{name = "flaps", to = &flaps, optional = true}, {name = "starter", to = &starter, optional = true}, {name = "engine", to = Table{}}})
+		if flaps != ""   { powers.flaps   = load_index(&r, circuit, "flaps", flaps) }
+		if starter != "" { powers.starter = load_index(&r, circuit, "starter", starter) }
+		if enter(&r, "engine", optional = true) {
+			if starter == "" { fail(&r, "", "needs a starter, or it could never run again") }
+			powers.engine = make([][]int, count(&r), allocator)
+			for &list, i in powers.engine {
+				if !enter_element(&r, i + 1) { break }
+				list = make([]int, count(&r), allocator)
+				if len(list) == 0 { fail(&r, "", "must be a list of loads") }
+				for &load, l in list { load = load_index(&r, circuit, "", text_element(&r, l + 1)) }
+				leave(&r)
+			}
+			leave(&r)
+		}
+		leave(&r)
+	}
+	return circuit, powers, strings.clone(r.error, allocator)
+}
+
+@(private="file")
+load_index :: proc(r: ^Reader, circuit: electrical.Circuit, field, name: string) -> int {
+	for load, i in circuit.loads { if load.name == name { return i } }
+	if r.error == "" { fail(r, field, "has %s, which is not in loads", name) }
+	return -1
 }
 
 @(private="file")

@@ -182,11 +182,19 @@ reads_the_interior :: proc(t: ^testing.T) {
 	interior, error = read("return { eyes = { 0, 0, 0 }, model = 'a.glb', replaces = { 'seat', 'floor' }, moving = { key = { control = 'key', axis = 'z', angle = 90 } } }")
 	testing.expect_value(t, error, "")
 	testing.expect_value(t, len(interior.moving), 1)
+	interior, error = read("return { eyes = { 0, 0, 0 }, model = 'a.glb', lamps = { up = { load = 'flap_lights', color = 'green', flaps = 0 }, oil = { load = 'oil', color = 'red' } } }")
+	testing.expect_value(t, error, "")
+	if testing.expect_value(t, len(interior.lamps), 2) {
+		testing.expect_value(t, interior.lamps[0], Lamp{"oil", "oil", .Red, nil})
+		testing.expect_value(t, interior.lamps[1], Lamp{"up", "flap_lights", .Green, 0.0})
+	}
+	interior, error = read("return { eyes = { 0, 0, 0 }, model = 'a.glb', replaces = { 'seat', 'floor' } }")
 	if testing.expect_value(t, len(interior.replaces), 2) { testing.expect_value(t, interior.replaces[1], "floor") }
 	for c in ([][2]string{
 		{"return {}", "eyes is missing"},
 		{"return { eyes = { 0, 0, 0 }, model = 'b.glb' }", "model is b.glb, which was not found"},
 		{"return { eyes = { 0, 0, 0 }, model = 'a.glb', replaces = { 1 } }", "replaces.1 must be a text"},
+		{"return { eyes = { 0, 0, 0 }, model = 'a.glb', lamps = { up = { load = 'a', color = 'blue' } } }", "lamps.up.color must be red, green or white"},
 		{"return { eyes = { 0, 0, 0 }, moving = { key = { control = 'key', axis = 'z', angle = 90 } } }", "moving needs a model"},
 	}) {
 		_, error = read(c[0])

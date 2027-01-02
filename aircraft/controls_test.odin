@@ -22,7 +22,7 @@ reads_controls :: proc(t: ^testing.T) {
 	if testing.expect_value(t, len(controls.flaps), 3) { testing.expect_value(t, controls.flaps[1], 0.5) }
 	if testing.expect_value(t, len(controls.list), 2) {
 		testing.expect_value(t, controls.list[0], Control{name = "door", time = 2, keys = "L"})
-		testing.expect_value(t, controls.list[1], Control{name = "heat", kind = .Lever, start = 0.5})
+		testing.expect_value(t, controls.list[1], Control{name = "heat", kind = .Lever, start = 0.5, running = 0.5})
 	}
 	controls, error = read("return { controls = { cap = {}, fire = { guard = 'cap' } } }")
 	testing.expect_value(t, error, "")
@@ -37,6 +37,7 @@ reads_controls :: proc(t: ^testing.T) {
 		{"return { controls = { door = { guard = 'cap' } } }", "controls.door.guard is cap, but there is no other control"},
 		{"return { controls = { pitch = {} } }", "needs another name"},
 		{"return { controls = { door = { start = 0.5 } } }", "controls.door.start must be 0 or 1"},
+		{"return { controls = { door = { running = 0.5 } } }", "controls.door.running must be 0 or 1"},
 		{"return { controls = { door = { key = 'L' } } }", "controls.door.key is not a known field"},
 	}) {
 		_, error = read(c[0])

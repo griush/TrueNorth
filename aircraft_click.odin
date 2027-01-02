@@ -78,10 +78,12 @@ aircraft_control_click :: proc(model: ^Aircraft_Model, clicked: Clickable) {
 
 /*
 A click above the middle of the travel of a part moves it up, and one below moves it down, as the pilot sees it. If its front can't move like that, because it
-turns like a key or a knob, the right side turns it clockwise. `value` is where it is. The ray is in the axes of the aircraft.
+turns like a key or a knob, the right side turns it clockwise. At an end of its travel, all of it moves it back. `value` is where it is. The ray is in the axes
+of the aircraft.
 */
 @(private="file")
 part_side :: proc(part: Aircraft_Part, value: f64, pose: Pose, from, direction: [3]f64) -> (by: int, cursor: platform.Cursor) {
+	END  :: 0.01
 	KNOB :: 0.5 // m/m, how little its middle moves per distance from the hinge
 	axis   := linalg.mul(pose.rotation, part.axis)
 	middle := linalg.mul(pose.rotation, linalg.array_cast(part.low + part.size / 2, f64)) // from the hinge, with the control at 0.5
@@ -93,11 +95,14 @@ part_side :: proc(part: Aircraft_Part, value: f64, pose: Pose, from, direction: 
 	if part.angle != 0 {
 		moves = linalg.cross(axis, middle) * math.sign(part.angle)
 		if linalg.length(moves) < KNOB * linalg.length(middle) {
-			beyond := away.x > 0
-			return 1 if beyond == (axis.y * part.angle > 0) else -1, .Right if beyond else .Left
+			clockwise := 1 if axis.y * part.angle > 0 else -1
+			by = clockwise if away.x > 0 else -clockwise
+			if value < END { by = 1 } else if value > 1 - END { by = -1 }
+			return by, .Right if by == clockwise else .Left
 		}
 	}
 	by = 1 if linalg.dot(away, moves) > 0 else -1
+	if value < END { by = 1 } else if value > 1 - END { by = -1 }
 	moves *= f64(by)
 	if abs(moves.z) >= abs(moves.x) { return by, .Up if moves.z > 0 else .Down }
 	return by, .Right if moves.x > 0 else .Left

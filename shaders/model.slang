@@ -8,6 +8,7 @@ import atmosphere;
 import screen;
 import trees;
 import normals;
+import lamps;
 
 // 16-bit normalized attributes in pairs: x and y, z and `open`, the normal, and uv. Unpacked manually, as 16-bit shader types are not supported on all
 // GPUs.
@@ -24,7 +25,7 @@ struct Model_Constants {
 	float3           low, size;
 	float2           uv_low, uv_size;
 	uint             color, normal;
-	float            cut;
+	float            cut;    // or negative for a lamp that shines with the color of its tint
 	Tree            *trees; // see `tree_vertex`
 	Tree_Light      *lights;
 	uint             surface;
@@ -35,6 +36,7 @@ struct Model_Constants {
 	float3 average() { return float3(average_orm & 255, average_orm >> 8 & 255, average_orm >> 16 & 255) / 255; }
 };
 static const uint NO_TEXTURE = 0xFFFFFFFF;
+static const float LAMP_LUMINANCE = 6000; // cd/m², of indicators that are readable in sunlight
 static const uint FOLIAGE = 1; // as in pack.odin
 
 [[vk::push_constant]] ConstantBuffer<Model_Constants> constants;
@@ -70,6 +72,7 @@ float4 color_at(float2 uv) {
 float4 model_light(Varyings input) {
 	Frame_Constants *f = constants.frame;
 	float4 color = color_at(input.uv);
+	if (constants.cut < 0) return stored(f, through_air(air_until(f, input.relative), float4(color.rgb * LAMP_LUMINANCE * CANDELA, 1)));
 	bool leaves = constants.surface == FOLIAGE;
 	if (constants.cut > 0) {
 		// Alpha test with an edge width of one pixel and dithering, resolved by TAA.

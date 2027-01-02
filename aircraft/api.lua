@@ -124,6 +124,13 @@
 ---@field model? string path of the .glb file
 ---@field replaces? string[] objects of the exterior that are not drawn, because the interior has them in more detail
 ---@field moving? table<string, Moving> parts of this model that move, as in the exterior. Those with a switch or button of the controls file can be clicked.
+---@field lamps? table<string, Lamp> parts of this model that light up. The keys are the names of the objects in Blender.
+
+-- An object that shines in its color while its electrical load has power, such as an indicator on the panel. Otherwise it has its material, which should be dark.
+---@class Lamp
+---@field load string name of a load in the electrical file
+---@field color "red"|"green"|"white"
+---@field flaps? number only while the flaps are at this position, as a fraction of their full deflection. They are also dark while the flaps move.
 
 -- A position or size in meters, as { x, y, z }: x is right, y is forward and z is up, from the same origin as the exterior.
 ---@alias Vector number[]
@@ -227,6 +234,7 @@
 ---@class Engine: Mass
 ---@field max_power? number W, at sea level and max_speed. Required with a propeller.
 ---@field max_speed? number rpm of the propeller, also if the engine has a gearbox. Required with a propeller.
+---@field idle_speed? number rpm of the propeller with the throttle closed, which the engine holds by itself. Without it, there is only a little fuel left at idle.
 ---@field cruise_speed? number m/s, only for the trim of ailerons and rudder, see above. Without it, there is none.
 ---@field propeller? Propeller
 
@@ -265,7 +273,8 @@
 ---@field positions? integer of a selector, 2 to 32, evenly spaced: with 3, they are 0, 0.5 and 1
 ---@field returns? boolean for a selector: its last position returns to the one before when released, such as the START of a key
 ---@field time? number s, to move from one end to the other. At once by default.
----@field start? number initial value. 0 by default.
+---@field start? number initial value, for a cold and dark aircraft. 0 by default.
+---@field running? number the same, when a flight starts with the engine running, which includes all that start in the air. As `start` by default.
 ---@field guard? string name of the control of its cover. While that is at 0, a click on this one moves the cover instead, as it may be visible through an opening. Keys still move it.
 ---@field keys? string default keys, until the pilot saves others. For a lever, two keys for up and down, and the change per second. For a selector, a step forwards. The one for a step backwards has the same name with _back in the Controls panel.
 
@@ -307,13 +316,27 @@
 ---@field sources? table<string, Source> others, which never run out, such as external power. Up to 32.
 ---@field links? table<string, Link> connections between buses, up to 64
 ---@field loads? table<string, Load> what consumes power, up to 256
+---@field powers? Powers what needs power to work
+
+-- Names of loads that the flaps and the engine depend on:
+--
+--     powers = { flaps = "flap_motor", starter = "starter", engine = { { "ecu_a", "ecu_b" }, { "fuel_pump" } } }
+--
+-- With a starter, flights on the ground start with the engine off, unless the pilot chooses otherwise in F1. It starts after nearly a second of turning.
+---@class Powers
+---@field flaps? string load of their motor. They stop where they are without power. It only uses its watts while they move.
+---@field starter? string load of the starter, which turns the engine while it has power. Without it, the engine always runs.
+---@field engine? string[][] the engine needs one load of each list. In flight, the propeller can keep turning, and restart it once they have power again.
 
 -- It is closed while its control is beyond the middle, regardless of whether the mouse, a key or a device moved it. Several can follow the same control.
 --
 -- With `amps`, it is a breaker, which trips if more flows through it: after 2 s at twice as much, at once at ten times, and never below 10% too much. Then its
 -- control moves to the open position, and moving it back resets it. Without a control it is a fuse, which remains open.
+--
+-- With `load`, it is a relay: closed while that load, its coil, has power. So a small switch can connect something strong, like a starter.
 ---@class Contact
----@field control? string name of a control in the controls file. Required without `amps`.
+---@field control? string name of a control in the controls file. Required without `load` or `amps`.
+---@field load? string name of a load, for a relay
 ---@field opens? boolean the opposite: it is open while its control is beyond the middle. For breakers, whose button is pulled out to open them, and for switches that disconnect something.
 ---@field from? number position of the control beyond which it counts, 0.5 by default. For a selector with OFF, ON and START, 0.25 is from ON, and 0.75 only START.
 ---@field amps? number rating of a breaker or fuse

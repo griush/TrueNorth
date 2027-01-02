@@ -169,11 +169,41 @@ lift_in_stream :: proc(velocity, wash: [3]f64) -> f64 {
 
 /*
 Piston engine: torque is proportional to the manifold air density and nearly independent of speed, minus constant friction. Power decreases with
-altitude accordingly.
+altitude accordingly. Below the idle speed, a governor adds fuel.
 */
-engine_torque :: proc(engine: Engine, throttle, density: f64) -> f64 {
-	full := engine.max_power / engine.max_speed
-	return full * ((IDLE + (1 - IDLE) * throttle) * (1 + FRICTION) * density / 1.225 - FRICTION)
+engine_torque :: proc(engine: Engine, throttle, speed, density: f64) -> f64 {
+	GOVERNOR :: 3.0 // torque relative to the maximum, per relative deviation from the idle speed
+	STRONGEST :: 0.5
+	full   := engine.max_power / engine.max_speed
+	torque := (IDLE + (1 - IDLE) * throttle) * (1 + FRICTION) * density / 1.225 - FRICTION
+	if engine.idle_speed > 0 { torque = max(torque, min(GOVERNOR * (1 - speed / engine.idle_speed), STRONGEST)) }
+	return full * torque
+}
+
+// The same for an engine that may be stopped. Then friction holds the propeller, unless the starter or the wind turn it. `load` is that of the propeller.
+@(private)
+engine_output :: proc(engine: Engine, state: State, controls: Controls, load, density: f64) -> f64 {
+	STARTER  :: 0.5 // torque relative to the maximum
+	CRANKING :: 0.1 // speed relative to the maximum, without friction
+	if !state.engine_stopped { return engine_torque(engine, controls.throttle, state.propeller_speed, density) }
+	friction := FRICTION * engine.max_power / engine.max_speed
+	starter: f64
+	if controls.starter { starter = max(STARTER * (1 - state.propeller_speed / (CRANKING * engine.max_speed)), 0) * engine.max_power / engine.max_speed }
+	if state.propeller_speed == 0 && abs(starter - load) <= friction { return load }
+	return starter - friction
+}
+
+// Starts and stops it.
+@(private)
+engine_run :: proc(state: ^State, engine: Engine, controls: Controls, dt: f64) {
+	SLOWEST :: 0.04 // relative to the maximum speed
+	FIRES   :: 0.8  // s of turning
+	turns := state.propeller_speed > SLOWEST * engine.max_speed
+	switch {
+	case controls.engine_off || !turns: state.cranked = 0
+	case state.engine_stopped:          state.cranked += dt
+	}
+	if controls.engine_off { state.engine_stopped = true } else if state.cranked > FIRES { state.engine_stopped = false }
 }
 
 // Throttle setting for a given torque. Exceeds 1 if it is not achievable.
@@ -185,11 +215,10 @@ throttle_for :: proc(engine: Engine, torque, density: f64) -> f64 {
 
 // Equilibrium speed, where the engine torque equals the propeller load.
 propeller_speed_for :: proc(engine: Engine, velocity: [3]f64, throttle, density: f64) -> f64 {
-	torque := engine_torque(engine, throttle, density)
 	low, high := 0.0, 2 * engine.max_speed
 	for _ in 0..<16 {
 		speed := (low + high) / 2
-		if propeller_make(engine.propeller, velocity, speed, density).load < torque { low = speed } else { high = speed }
+		if propeller_make(engine.propeller, velocity, speed, density).load < engine_torque(engine, throttle, speed, density) { low = speed } else { high = speed }
 	}
 	return (low + high) / 2
 }

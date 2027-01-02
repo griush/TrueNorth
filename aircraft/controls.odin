@@ -14,6 +14,7 @@ Control :: struct {
 	kind:      Control_Kind,
 	time:      f64,    // s, from one end to the other
 	start:     f64,    // 0 to 1
+	running:   f64,    // the same, if the flight starts with the engine running
 	positions: int,    // of a selector, evenly spaced from 0 to 1
 	returns:   bool,   // from the last position to the one before, when released
 	keys:      string, // default binding of the keyboard, as in a device profile, or empty
@@ -82,12 +83,14 @@ controls_read :: proc(folder, file: string, allocator := context.allocator) -> (
 				}
 			}
 			kind := "switch"
+			control.running = -1 // missing
 			keys: string
 			positions: f64
 			fields(&r, {
 				{name = "kind", to = &kind, optional = true},
 				{name = "time", to = &control.time, low = 0, high = 600, optional = true},
 				{name = "start", to = &control.start, low = 0, high = 1, optional = true},
+				{name = "running", to = &control.running, low = 0, high = 1, optional = true},
 				{name = "positions", to = &positions, low = 2, high = 32, optional = true},
 				{name = "returns", to = &control.returns, optional = true},
 				{name = "keys", to = &keys, optional = true},
@@ -103,15 +106,22 @@ controls_read :: proc(folder, file: string, allocator := context.allocator) -> (
 			case "selector": control.kind = .Selector
 			case: fail(&r, "kind", "must be switch, button, lever or selector")
 			}
-			if control.kind == .Switch && control.start != 0 && control.start != 1 { fail(&r, "start", "must be 0 or 1 for a switch") }
 			if control.kind == .Selector {
 				if control.positions == 0 { fail(&r, "positions", "is missing. It is how many a selector has.") }
 				if control.returns && control.positions == 2 { fail(&r, "returns", "needs at least 3 positions. With 2, use a button.") }
-				between := control.start * f64(control.positions - 1)
-				if abs(between - math.round(between)) > 0.01 { fail(&r, "start", "must be one of the positions, which are evenly spaced from 0 to 1") }
 			} else if control.positions != 0 || control.returns { fail(&r, "", "has positions or returns, which are only for a selector") }
 			for taken in BUILT_IN { if name == taken { fail(&r, "", "needs another name, as all aircraft have this one") } }
-			if control.kind == .Button && control.start != 0 { fail(&r, "start", "must be 0 for a button") }
+			if control.running < 0 { control.running = control.start }
+			for value, which in ([2]f64{control.start, control.running}) {
+				field := "start" if which == 0 else "running"
+				#partial switch control.kind {
+				case .Switch: if value != 0 && value != 1 { fail(&r, field, "must be 0 or 1 for a switch") }
+				case .Button: if value != 0 { fail(&r, field, "must be 0 for a button") }
+				case .Selector:
+					between := value * f64(control.positions - 1)
+					if abs(between - math.round(between)) > 0.01 { fail(&r, field, "must be one of the positions, which are evenly spaced from 0 to 1") }
+				}
+			}
 			if guards[i] != "" {
 				for other, n in list { if other == guards[i] && n != i { control.guard = n } }
 				if control.guard == nil { fail(&r, "guard", "is %s, but there is no other control with this name", guards[i]) }

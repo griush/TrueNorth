@@ -210,7 +210,7 @@ settle :: proc(state: ^State, model: ^Model, controls: Controls, environment: En
 	state.surfaces = controls
 	if model.engine.propeller.blades > 0 {
 		velocity, air := velocity_through_air(state^, model.engine.position, environment)
-		state.propeller_speed = propeller_speed_for(model.engine, velocity, controls.throttle, air.density)
+		state.propeller_speed = propeller_speed_for(model.engine, velocity, controls.throttle, air.density) if !state.engine_stopped else 0
 	}
 	settle_circulation(state, model, controls, environment)
 }

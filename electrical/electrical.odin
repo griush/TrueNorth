@@ -24,6 +24,7 @@ Switch :: struct {
 	opens:   bool, // the opposite: open with it beyond that
 	from:    f64,  // 0 to 1
 	amps:    f64,  // trips with more than this, or 0 if it never does
+	relay:   Maybe(int), // closed while this load has power, or the opposite with `opens`
 }
 
 Source :: struct {
@@ -65,6 +66,7 @@ State :: struct {
 	links:    []f64,    // A, from the first to the second bus. 0 if there is also another way, as its share is unknown.
 	loads:    []Supply, // without volts they don't work
 	charges:  []f64,    // of the sources that are batteries, 0 to 1
+	resting:  []bool,   // loads that use nothing for now, such as a motor at its end. They still have power. Set by the caller.
 }
 
 Supply :: struct { volts, amps: f64 }
@@ -86,6 +88,7 @@ state_create :: proc(c: Circuit, allocator := context.allocator) -> (state: Stat
 		links    = make([]f64, len(c.links), allocator),
 		loads    = make([]Supply, len(c.loads), allocator),
 		charges  = make([]f64, len(c.sources), allocator),
+		resting  = make([]bool, len(c.loads), allocator),
 	}
 	state_reset(c, &state)
 	return
@@ -107,6 +110,7 @@ update :: proc(c: Circuit, state: ^State, controls: []f64, rpm, dt: f64) {
 		to   := &state.switches[i]
 		open := s.control >= 0 && (controls[s.control] > s.from) == s.opens
 		if open { to.tripped = false }
+		if load, relay := s.relay.?; relay { open = (state.loads[load].volts > 0) == s.opens } // from the last update
 		to.closed = !open && !to.tripped
 		to.amps   = 0
 	}
@@ -193,7 +197,7 @@ group_solve :: proc(c: Circuit, state: ^State, group: Buses, rpm: f64) {
 		}
 	}
 	watts: f64
-	for load in c.loads { if load.bus in group && all_closed(state^, load.through) { watts += load.watts } }
+	for load, i in c.loads { if load.bus in group && !state.resting[i] && all_closed(state^, load.through) { watts += load.watts } }
 
 	// The highest voltage feeds the loads. Alternators that can't deliver enough are supported by the batteries, or their voltage falls.
 	volts := max(highest[.Constant], highest[.Alternator], highest[.Battery])
@@ -245,7 +249,7 @@ group_solve :: proc(c: Circuit, state: ^State, group: Buses, rpm: f64) {
 	for &bus, b in state.buses { if b in group { bus.volts = volts } }
 	for load, i in c.loads {
 		if load.bus not_in group || !all_closed(state^, load.through) { continue }
-		state.loads[i] = {volts, load.watts / watts * amps if watts > 0 else 0}
+		state.loads[i] = {volts, load.watts / watts * amps if watts > 0 && !state.resting[i] else 0}
 		state.buses[load.bus].amps += state.loads[i].amps
 	}
 }

@@ -61,7 +61,7 @@ installed_aircraft_update :: proc(installed: ^Installed_Aircraft, visible: bool,
 		return
 	}
 	// Before the previous one is freed, as the simulation refers to its names.
-	if model.has_design { simulation_set_aircraft(sim, model.design) } else { simulation_remove_aircraft(sim) }
+	if model.has_design { simulation_set_aircraft(sim, model.design, model.powers.starter >= 0) } else { simulation_remove_aircraft(sim) }
 	gpu.device_wait_idle(device)
 	aircraft_model_destroy(device, installed.model)
 	installed.model = model

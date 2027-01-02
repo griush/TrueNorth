@@ -883,3 +883,42 @@ surfaces_follow_several_inputs :: proc(t: ^testing.T) {
 	testing.expect_value(t, surface_angle(rudder, 1, {yaw = 0.5}), 0.5)
 	testing.expect_value(t, surface_angle(rudder, -1, {yaw = 0.5}), -0.5) // its lift direction is mirrored
 }
+
+@(test)
+the_engine_starts_and_stops :: proc(t: ^testing.T) {
+	design := TRAINER
+	design.engine.idle_speed = 700 / RPM
+	model := model_make(design)
+	state := state_make({0, 0, standing_height(&model)}, 1, 0)
+	state.engine_stopped = true
+	off := Controls{parking_brake = true, engine_off = true}
+	settle(&state, &model, off, runway(state))
+	run :: proc(state: ^State, model: ^Model, controls: Controls, seconds: f64) { for _ in 0..<int(seconds / DT) { step(state, model, controls, runway(state^), DT) } }
+	run(&state, &model, off, 1)
+	testing.expect_value(t, state.propeller_speed, 0)
+
+	off.starter = true
+	run(&state, &model, off, 3) // without fuel, it only turns
+	testing.expect(t, state.engine_stopped && state.propeller_speed * RPM > 100 && state.propeller_speed * RPM < 250, "the starter turns the engine")
+	on := Controls{parking_brake = true, starter = true}
+	run(&state, &model, on, 1)
+	testing.expect(t, !state.engine_stopped, "the engine starts")
+	on.starter = false
+	run(&state, &model, on, 4)
+	near(t, state.propeller_speed * RPM, 700, 40, "regulated idle speed")
+
+	off.starter = false
+	run(&state, &model, off, 6)
+	testing.expect_value(t, state.propeller_speed, 0)
+}
+
+@(test)
+flaps_stop_without_power :: proc(t: ^testing.T) {
+	model := model_make(TRAINER)
+	state := state_make({0, 0, standing_height(&model)}, 1, 0)
+	for _ in 0..<60 { step(&state, &model, {parking_brake = true, flaps = 1}, runway(state), DT) }
+	reached := state.surfaces.flaps
+	testing.expect(t, reached > 0 && reached < 1, "the flaps move")
+	for _ in 0..<60 { step(&state, &model, {parking_brake = true, flaps = 1, flaps_stopped = true}, runway(state), DT) }
+	testing.expect_value(t, state.surfaces.flaps, reached)
+}

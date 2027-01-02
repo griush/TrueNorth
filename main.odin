@@ -9,7 +9,6 @@ import "core:os"
 @(require) import "core:mem" // only used in debug builds
 import "core:time"
 import "earth"
-import "electrical"
 import "flight"
 import "folders"
 import "generator"
@@ -325,7 +324,7 @@ draw_loop :: proc(window: ^platform.Window) -> gpu.Error {
 			// After a teleport, reset the camera instead of interpolating from the previous direction.
 			last_start      = sim.starts
 			wake^           = {}
-			if installed.model != nil { electrical.state_reset(installed.model.circuit, &installed.model.power) }
+			if installed.model != nil { aircraft_controls_reset(installed.model, !sim.current.engine_stopped) }
 			input.set_lever(controls, Action.Throttle, sim.controls.throttle)
 			input.set_lever(controls, Action.Trim, (sim.controls.trim + 1) / 2)
 			if sim.has_aircraft {

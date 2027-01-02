@@ -37,7 +37,7 @@ Aircraft_Light_Constants :: struct {
 }
 
 // Linear, of the light behind the filters.
-@(private="file", rodata)
+@(rodata)
 LIGHT_COLORS := [aircraft.Light_Color][3]f32{
 	.Red   = {1, 0.03, 0.015},
 	.Green = {0.03, 0.8, 0.3},
